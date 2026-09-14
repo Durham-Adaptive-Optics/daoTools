@@ -1,0 +1,18 @@
+#!/bin/bash
+# __NAME__TwinStart — start the __NAME__ OOPAO numerical twin
+#
+# The twin reads /tmp/__NAME__DmCmd.im.shm and writes /tmp/__NAME__WfsRaw.im.shm,
+# so the pipeline's __NAME__CreateShm.py must have run first (start the pipeline
+# with '-sim', or on the same host before the twin).
+#
+# Usage: __NAME__TwinStart [--atm]   (turbulence starts OFF by default)
+
+ATM_ARG="$*"
+
+if [ ! -e /tmp/__NAME__DmCmd.im.shm ] || [ ! -e /tmp/__NAME__WfsRaw.im.shm ]; then
+    echo "error: /tmp/__NAME__{DmCmd,WfsRaw}.im.shm missing — start the pipeline (with -sim) first" >&2
+    exit 1
+fi
+
+daoTmux __NAME__Twin "__NAME__Twin.py $ATM_ARG"
+echo "__NAME__ twin started (tmux session __NAME__Twin)."

@@ -1,0 +1,72 @@
+#!/bin/bash
+# __NAME__Start — start the __NAME__ baseline pyramid WFS pipeline
+#
+#   [source] -> daoCalIntensityNorm -> daoMvM (I2M)
+#            -> daoLeakyIntegrator -> daoMvM (M2A) -> DM cmd
+#
+# WFS-source options (pick one):
+#   (default)   run the OOPAO twin (__NAME__Twin.py) as the image source
+#   -random     use daoRandImageU16Write  (random noise; pure pipeline benchmark)
+#   -sim        start no source at all; something else feeds __NAME__WfsRaw
+#               (e.g. __NAME__TwinStart on this or another host)
+#
+# Other options:
+#   -g          use daoMvMGPU for the big I2M matrix-vector multiply if CUDA is
+#               available, otherwise warn and fall back to daoMvM
+#
+# Every stage is a generic daoTools binary; nothing is instrument-specific yet.
+# Replace the WFS FF/Bg/Ref/mask SHMs with real calibration data and the
+# I2M/M2A zero placeholders with calibrated matrices before real use.
+
+FREQ_HZ=100
+SOURCE=twin        # twin | random | none
+USE_GPU=0
+
+for arg in "$@"; do
+    case "$arg" in
+        -random) SOURCE=random ;;
+        -sim)    SOURCE=none ;;
+        -g)      USE_GPU=1 ;;
+        *) echo "unknown option: $arg" >&2; exit 2 ;;
+    esac
+done
+
+if [ "$SOURCE" = twin ] && ! command -v __NAME__Twin.py >/dev/null 2>&1; then
+    echo "WARNING: __NAME__Twin.py not found (generate the twin with 'daoNewPipeline.py --twin')." >&2
+    echo "         Falling back to -random for the WFS source." >&2
+    SOURCE=random
+fi
+
+MVM_BIG=daoMvM
+if [ "$USE_GPU" = 1 ]; then
+    if command -v daoMvMGPU >/dev/null 2>&1; then
+        MVM_BIG=daoMvMGPU
+    else
+        echo "WARNING: -g requested but daoMvMGPU not found (daoTools built without CUDA)." >&2
+        echo "         Continuing with daoMvM on the CPU." >&2
+    fi
+fi
+
+echo "Creating __NAME__ shared memory..."
+__NAME__CreateShm.py
+sleep 1
+
+echo "Starting __NAME__ pipeline (source: $SOURCE, I2M MVM: $MVM_BIG)..."
+
+daoTmux __NAME___0_CLOCK   "daoClock -S /tmp/__NAME__Clock.im.shm /tmp/__NAME__ClockFreq.im.shm $FREQ_HZ -L"
+sleep 0.2
+case "$SOURCE" in
+    twin)   daoTmux __NAME___1_SOURCE "__NAME__Twin.py" ;;
+    random) daoTmux __NAME___1_SOURCE "daoRandImageU16Write -S /tmp/__NAME__WfsRaw.im.shm /tmp/__NAME__Clock.im.shm -L" ;;
+    none)   echo "  (no source stage — feed /tmp/__NAME__WfsRaw.im.shm yourself)" ;;
+esac
+daoTmux __NAME___2_EXTRACT "daoCalIntensityNorm -S /tmp/__NAME__WfsRaw.im.shm /tmp/__NAME__WfsFF.im.shm /tmp/__NAME__WfsBg.im.shm /tmp/__NAME__WfsRef.im.shm /tmp/__NAME__WfsValidPix.im.shm /tmp/__NAME__WfsIllumPix.im.shm /tmp/__NAME__WfsSignal.im.shm -L"
+daoTmux __NAME___3_I2M     "$MVM_BIG -S /tmp/__NAME__WfsSignal.im.shm /tmp/__NAME__I2M.im.shm /tmp/__NAME__Modes.im.shm -s 1 -L"
+daoTmux __NAME___4_LOOP    "daoLeakyIntegrator -S /tmp/__NAME__Modes.im.shm /tmp/__NAME__LoopOffset.im.shm /tmp/__NAME__LoopCmd.im.shm /tmp/__NAME__LoopEnable.im.shm /tmp/__NAME__LoopGain.im.shm /tmp/__NAME__LoopLeak.im.shm -L"
+daoTmux __NAME___5_M2A     "daoMvM -S /tmp/__NAME__LoopCmd.im.shm /tmp/__NAME__M2A.im.shm /tmp/__NAME__DmCmd00.im.shm -s 1 -L"
+# Sum the 4 DM channels (00 loop, 01 GUI pokes, 02 flat, 03 disturbance) into
+# __NAME__DmCmd, so the closed loop and the twin/GUI drive the DM at the same time.
+daoTmux __NAME___6_DMCOMB  "daoShmCombiner -S /tmp/__NAME__DmCmd.im.shm 4 -L"
+
+echo "__NAME__ pipeline started."
+echo "I2M/M2A are zero placeholders: the loop runs but the DM command stays zero until you calibrate them."

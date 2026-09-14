@@ -1,0 +1,35 @@
+project:
+  name: __NAME__
+
+wfs:
+  type: shack_hartmann
+  nbSuba: 16          # subapertures per side
+  subaSize: 16        # pixels per subaperture (WFS image is nbSuba*subaSize square)
+  sizeX: 256          # = nbSuba * subaSize
+  sizeY: 256          # = nbSuba * subaSize
+  nSignal: 512        # = 2 * nbSuba * nbSuba  (x/y slope per subaperture)
+  nModes: 100         # number of reconstructed modes
+
+dm:
+  nActuators: 97
+  # 2-D actuator map (1 = valid); default is the ALPAO DM97-15 layout.
+  map:
+  - [0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0]
+  - [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0]
+  - [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0]
+  - [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  - [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  - [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  - [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  - [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  - [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0]
+  - [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0]
+  - [0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0]
+
+sci:
+  pixels: 256         # science-camera SHM size (square)
+  psfSampling: 4      # twin PSF sampling (pixels per lambda/D)
+
+loop:
+  gain: 0.3
+  leak: 0.999

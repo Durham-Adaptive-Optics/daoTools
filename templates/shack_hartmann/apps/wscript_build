@@ -1,0 +1,2 @@
+# No C sources in this baseline. Add bld.program(...) targets here if this
+# pipeline grows custom C apps (see rama/apps/wscript_build for an example).

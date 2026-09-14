@@ -1,0 +1,21 @@
+#!/bin/bash
+# __NAME__Stop — stop all __NAME__ processes and clean up shared memory
+
+echo "Sending Ctrl-C to __NAME__ tmux sessions..."
+for session in $(tmux ls -F '#{session_name}' 2>/dev/null | grep '^__NAME__'); do
+    echo "  -> $session"
+    tmux send-keys -t "$session" C-c ""
+done
+
+sleep 2
+
+echo "Killing __NAME__ tmux sessions..."
+for session in $(tmux ls -F '#{session_name}' 2>/dev/null | grep '^__NAME__'); do
+    tmux kill-session -t "$session"
+done
+
+echo "Removing __NAME__ shared memory..."
+rm -f /tmp/__NAME__*.im.shm
+rm -f /dev/shm/sem.__NAME__*
+
+echo "Done."

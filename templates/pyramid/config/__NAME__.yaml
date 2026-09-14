@@ -1,0 +1,33 @@
+project:
+  name: __NAME__
+
+wfs:
+  type: pyramid       # pyramid | shack_hartmann
+  sizeX: 256          # WFS image width  (pixels)
+  sizeY: 256          # WFS image height (pixels)
+  nSignal: 4096       # number of valid pixels used for the WFS signal
+  nModes: 100         # number of reconstructed modes
+
+dm:
+  nActuators: 97
+  # 2-D actuator map (1 = valid); default is the ALPAO DM97-15 layout.
+  map:
+  - [0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0]
+  - [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0]
+  - [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0]
+  - [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  - [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  - [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  - [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  - [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  - [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0]
+  - [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0]
+  - [0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0]
+
+sci:
+  pixels: 256         # science-camera SHM size (square)
+  psfSampling: 4      # twin PSF sampling (pixels per lambda/D)
+
+loop:
+  gain: 0.3
+  leak: 0.999

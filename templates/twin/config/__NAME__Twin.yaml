@@ -1,0 +1,60 @@
+# __NAME__ numerical twin — OOPAO model parameters.
+#
+# The wfs / dm / sci blocks mirror the pipeline's config/__NAME__.yaml
+# (daoNewPipeline.py keeps them in sync). sim / atm are twin-only.
+
+project:
+  name: __NAME__
+
+wfs:
+  type: pyramid          # pyramid | shack_hartmann  (set by daoNewPipeline.py)
+  sizeX: 256
+  sizeY: 256
+  nSignal: 4096
+  nModes: 100
+  nbSuba: 16             # shack_hartmann only
+  subaSize: 16           # shack_hartmann only
+
+dm:
+  nActuators: 97
+  map:
+  - [0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0]
+  - [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0]
+  - [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0]
+  - [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  - [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  - [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  - [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  - [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  - [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0]
+  - [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0]
+  - [0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0]
+
+sci:
+  pixels: 256                  # science-camera SHM size (square)
+  psfSampling: 4               # PSF sampling [pixels per lambda/D]
+
+sim:
+  telescopeDiameter: 8.0       # [m]
+  centralObstruction: 0.1      # fraction of the diameter
+  samplingTime: 0.001          # [s]  (twin step ~ AO loop period)
+  sourceBand: I                # OOPAO photometric band
+  sourceMagnitude: 8
+  sciBand: K                   # science-path photometric band
+  mechCoupling: 0.35           # DM influence-function coupling
+  lightRatio: 0.5              # WFS valid sub-aperture / pixel threshold
+  pupilPixels: null            # telescope resolution [pix]; null = auto from WFS
+  # pyramid only:
+  modulation: 3.0              # [lambda/D]
+  pyrPupilResElements: 32
+  pyrPixSeparation: 2
+
+atm:
+  enable: false                # start with turbulence OFF (toggle: __NAME__TwinSetAtm.py on)
+  r0: 0.15                     # [m] @ 500 nm
+  L0: 25                       # [m]
+  fractionalR0: [1.0]
+  windSpeed: [10.0]            # [m/s]
+  windDirection: [0.0]         # [deg]
+  altitude: [0.0]              # [m]
+  seed: 10                     # phase-screen seed (null = random)
