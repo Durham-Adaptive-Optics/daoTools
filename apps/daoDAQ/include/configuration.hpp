@@ -21,22 +21,22 @@
 
 /* Supported data formats for saving smem samples to the disk.
 */
-#define FITS_STREP  "fits"
-
 namespace Dao::DAQ
 {
-    enum class SinkFormat { FITS };
+    enum class SinkFormat { FITS, MUDPI_1 };
 
     static
         std::unordered_map<SinkFormat, std::string> const sinkToStr
     {
-        { SinkFormat::FITS, FITS_STREP },
+        { SinkFormat::FITS, "fits" },
+        { SinkFormat::MUDPI_1, "mudpi-1" },
     };
 
     static
         std::unordered_map<std::string, SinkFormat> const strToSink
     {
-        { FITS_STREP, SinkFormat::FITS },
+        { "fits", SinkFormat::FITS },
+        { "mudpi-1", SinkFormat::MUDPI_1 },
     };
 };
 
@@ -98,17 +98,26 @@ namespace Dao::DAQ
     };
 
     struct SmemParameters {
+        // smem general settings..
         Required<std::string> absPath;
-        Optional<bool> metadataOnly { false };
         Optional<size_t> nSamples;
         Optional<SinkFormat> format { SinkFormat::FITS };
-        Optional<size_t> fileRollover;
         Optional<CoreID> sinkThreadAffinity;
         Optional<CoreID> daqThreadAffinity;
         Optional<size_t> bufferLimit;
         Optional<bool> eagerStart { true };
-
         std::string localName; // parsed from absolute path.
+        
+        // sink-specific settings..
+
+        // FITS
+        Optional<size_t> fileRollover;
+
+
+        // MUDPI-1
+        Optional<std::string> netAddress { "127.0.0.1" };
+        Required<std::uint16_t> netPort;
+        Required<std::int32_t> topic;
     };
 
     /* ---------------------------------------------------------------- */
@@ -187,7 +196,17 @@ namespace Dao::DAQ
             }
 
             try {
+                // yaml-cpp's Node::as<T>() default-constructs a local `T t;` in
+                // impl.h before assigning into it; with some T/optimization
+                // combinations GCC can't prove that path always initializes it
+                // before use, and warns here at the (inlined) call site rather
+                // than in yaml-cpp's own header. Known false positive, not a
+                // real uninitialized read -- narrowly silenced around just
+                // this statement.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
                 store = parameter.as<typename UnwrapOptional<T>::type>();
+#pragma GCC diagnostic pop
             } catch (YAML::BadConversion const& e) {
                 auto const err = fmt::format("(server.config) parameter '{}' has incorrect value-type", name);
                 throw std::runtime_error(err);
@@ -206,7 +225,12 @@ namespace Dao::DAQ
                 }
 
                 try {
+                    // See the matching comment in loadRequired() above: known
+                    // GCC + yaml-cpp template false positive, not a real bug.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
                     store = parameter.as<typename UnwrapOptional<T>::type>();
+#pragma GCC diagnostic pop
                 } catch (YAML::BadConversion const& e) {
                     auto const err = fmt::format("(server.config) parameter '{}' has incorrect value-type", name);
                     throw std::runtime_error(err);

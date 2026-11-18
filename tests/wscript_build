@@ -1,0 +1,83 @@
+#! /usr/bin/env python
+import os
+import platform
+
+# The window centroider, CPU (not installed): build/tests/testCentroidWindows
+bld.program(
+	source = 'testCentroidWindows.c',
+	target = 'testCentroidWindows',
+	includes = ['../include', os.getenv('DAOROOT')+'/include/'],
+	linkflags = ['-Lsrc', '-L'+os.getenv('DAOROOT')+'/lib/','-L'+os.getenv('DAOROOT')+'/lib64/'],
+	ldflags = ['-ldao', '-lm'],
+	use = ['daoTools'],
+	# -fno-tree-vectorize: GCC 12 on aarch64 hits an internal compiler error
+	# (vect_transform_reduction) on main(); the test does not need vectorizing.
+	cflags = ['-O2', '-fno-tree-vectorize', '-Wall', '-Wextra', '-pipe'],
+	install_path = None,
+	)
+
+# daoCentroidSpotsRelativeFast vs daoCentroidSpotsRelative, bit for bit, and their
+# times (not installed): build/tests/testCentroidRelativeFast (exit 1 on a difference)
+bld.program(
+	source = 'testCentroidRelativeFast.c',
+	target = 'testCentroidRelativeFast',
+	includes = ['../include', os.getenv('DAOROOT')+'/include/'],
+	linkflags = ['-Lsrc', '-L'+os.getenv('DAOROOT')+'/lib/','-L'+os.getenv('DAOROOT')+'/lib64/'],
+	ldflags = ['-ldao', '-lm'],
+	use = ['daoTools'],
+	cflags = ['-O2', '-Wall', '-Wextra', '-pipe'],
+	install_path = None,
+	)
+
+# OMGI: the pseudo open loop and the modal gain fit (not installed): build/tests/testModalGain
+bld.program(
+	source = 'testModalGain.c',
+	target = 'testModalGain',
+	includes = ['../include', os.getenv('DAOROOT')+'/include/'],
+	linkflags = ['-Lsrc', '-L'+os.getenv('DAOROOT')+'/lib/','-L'+os.getenv('DAOROOT')+'/lib64/'],
+	ldflags = ['-ldao', '-lm'],
+	use = ['daoTools'],
+	cflags = ['-O2', '-Wall', '-Wextra', '-pipe'],
+	install_path = None,
+	)
+
+# GPU stages vs the CPU daoTools code (not installed): build/tests/testGpuStages
+if bld.env.CUDA_AVAILABLE and platform.system() != "Darwin":
+
+	# This program depends on daoCentroidSpotsCorrelationFFT (and thus FFTW)
+	if bld.env.FFTW_AVAILABLE:
+		bld.program(
+			source = 'testGpuStages.cpp',
+			target = 'testGpuStages',
+			includes = ['../include', os.getenv('DAOROOT')+'/include/'] + bld.env.INCLUDES_CUDA,
+			linkflags = ['-Lsrc', '-L'+os.getenv('DAOROOT')+'/lib/','-L'+os.getenv('DAOROOT')+'/lib64/'] + ['-L' + p for p in bld.env.LIBPATH_CUDA],
+			ldflags = ['-ldao', '-lcudart'],
+			use = ['daoTools', 'daoToolsGpu'],
+			cxxflags = ['-O2', '-Wall', '-pipe'],
+			install_path = None,
+			)
+
+	# example daoGpuPipeline plugin (stage type "scale"), used by test_gpu_plugin.py
+	bld.shlib(
+		features = 'cxx cxxshlib',
+		source = 'gpuPluginExample.cu',
+		target = 'gpuPluginExample',
+		includes = ['../include', os.getenv('DAOROOT')+'/include/'] + bld.env.INCLUDES_CUDA,
+		linkflags = ['-Lsrc', '-L'+os.getenv('DAOROOT')+'/lib/','-L'+os.getenv('DAOROOT')+'/lib64/'] + ['-L' + p for p in bld.env.LIBPATH_CUDA],
+		ldflags = ['-ldao', '-lcudart'],
+		use = ['daoToolsGpu'],
+		install_path = None,
+		)
+
+# example daoCpuPipeline plugin (stage type "scale"), used by test_cpu_plugin.py:
+# links with libdaoTools (the stage registry) and libdao only
+bld.shlib(
+	source = 'cpuPluginExample.c',
+	target = 'cpuPluginExample',
+	includes = ['../include', os.getenv('DAOROOT')+'/include/'],
+	linkflags = ['-Lsrc', '-L'+os.getenv('DAOROOT')+'/lib/','-L'+os.getenv('DAOROOT')+'/lib64/'],
+	ldflags = ['-ldao'],
+	use = ['daoTools'],
+	cflags = ['-O2', '-Wall', '-Wextra', '-pipe'],
+	install_path = None,
+	)

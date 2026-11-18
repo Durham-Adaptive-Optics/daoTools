@@ -1,6 +1,6 @@
 posix_ipc
 zmq
-protobuf==3.20.0
+protobuf>=3.20
 astropy
 python-statemachine
 statemachine
@@ -9,3 +9,5 @@ sphinx
 screeninfo
 pytest
 pyqtgraph
+PyQt5
+psutil

@@ -9,11 +9,55 @@
 #include <configuration.hpp>
 #include <fmt/format.h>
 #include <daoTools.h>
+#include <cstdlib>
+#include <cctype>
 
  /* ---------------------------------------------------------------- */
 
 namespace Dao::DAQ
 {
+    /* Expands $NAME and ${NAME} environment variables in a path, so that
+     * configurations can say e.g. `root_storage: ${DAODATA}`. Throws if a
+     * referenced variable is not set.
+    */
+    static std::string expandEnvironment(std::string const& path) {
+        std::string out;
+        for (size_t i = 0; i < path.size(); ++i) {
+            if (path[i] != '$') {
+                out += path[i];
+                continue;
+            }
+
+            size_t start = i + 1, end = start;
+            bool const braced = start < path.size() && path[start] == '{';
+            if (braced) {
+                end = path.find('}', ++start);
+                if (end == std::string::npos) {
+                    throw std::runtime_error(fmt::format("(server.config) unterminated '${{' in '{}'", path));
+                }
+            } else {
+                while (end < path.size() && (std::isalnum(static_cast<unsigned char>(path[end])) || path[end] == '_'))
+                    ++end;
+            }
+
+            std::string const name = path.substr(start, end - start);
+            if (name.empty()) {
+                out += '$';
+                continue;
+            }
+
+            char const* value = std::getenv(name.c_str());
+            if (!value) {
+                throw std::runtime_error(
+                    fmt::format("(server.config) environment variable '{}' used in '{}' is not set", name, path)
+                );
+            }
+            out += value;
+            i = braced ? end : end - 1;
+        }
+        return out;
+    }
+
     URIClass DAQConfiguration::classFromURI(URI const& uri) const {
         auto const splitPos = uri.find("://");
         if (splitPos == std::string::npos) {
@@ -66,14 +110,27 @@ namespace Dao::DAQ
     }
 
     void DAQConfiguration::loadSmemParams(YAML::Node const& sourceNode, SmemParameters& params) {
-        loadOptional(params.metadataOnly, "metadata_only", sourceNode);
+        // load smem settings..
         loadOptional(params.nSamples, "samples", sourceNode);
-        loadOptional(params.format, "format", sourceNode);
-        loadOptional(params.fileRollover, "file_rollover", sourceNode);
         loadOptional(params.daqThreadAffinity, "daq_affinity", sourceNode);
         loadOptional(params.sinkThreadAffinity, "sink_affinity", sourceNode);
         loadOptional(params.bufferLimit, "buffer_limit", sourceNode);
         loadOptional(params.eagerStart, "eager_start", sourceNode);
+        loadOptional(params.format, "format", sourceNode);
+        // @TODO add decimation settings..
+
+        // load sink specific settings..
+        switch(params.format.value()) {
+            case SinkFormat::FITS:
+                loadOptional(params.fileRollover, "file_rollover", sourceNode);
+                break;
+
+            case SinkFormat::MUDPI_1:
+                loadRequired(params.netPort, "port", sourceNode);
+                loadRequired(params.topic, "topic", sourceNode);
+                loadOptional(params.netAddress, "ip", sourceNode);
+                break;
+        }
 
         int buffLen {};
         if (DAO_SUCCESS != daoToolsLocalName(params.absPath.c_str(), nullptr, &buffLen)) {
@@ -94,6 +151,7 @@ namespace Dao::DAQ
     void DAQConfiguration::load(YAML::Node const& ymlDoc) {
         // load session policies..
         loadRequired(sessionParams_.rootStorage, "root_storage", ymlDoc);
+        sessionParams_.rootStorage = expandEnvironment(sessionParams_.rootStorage);
 
         // load source policies..
         if (auto const& sourcesNode = ymlDoc["sources"]; sourcesNode) {

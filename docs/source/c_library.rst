@@ -6,8 +6,10 @@ The ``daoTools`` C library (``daoTools.h`` / ``daoTools.c``) provides low-level 
 Source locations:
 
 - ``include/daoTools.h``
+- ``include/daoCpuStages.h``
 - ``include/daoProfile.hpp``
 - ``src/c/daoTools.c``
+- ``src/c/daoCpuStages.c``
 
 
 daoTools Core (C)
@@ -31,7 +33,22 @@ Extracts the local (basename) portion of a shared memory file path, stripping th
                                      const char* prefix,
                                      char* final_string);
 
-Inserts a prefix into an SHM name, preserving the directory path and extension. Useful for generating paired SHM files (e.g. ``camera.im.shm`` → ``refcamera.im.shm``).
+Inserts a prefix into an SHM name, preserving the directory path and extension. Useful for generating paired SHM files (e.g. ``camera.im.shm`` → ``refcamera.im.shm``). It writes at most 128 bytes; ``daoToolsInsertShmNamePrefixN`` takes the buffer size and returns ``DAO_ERROR`` if the name does not fit.
+
+.. code-block:: c
+
+    int  daoToolsInsertShmNamePrefixN(const char* base_string, const char* prefix,
+                                      char* final_string, size_t size);
+    void daoToolsArgName(char* dst, size_t size, const char* arg);
+    void daoToolsShmOpen(const char* name, IMAGE* image);
+
+SHM names are at most ``DAO_SHM_NAME_LEN - 1`` characters (``dao.h``; with an
+older ``dao.h``, the size of ``IMAGE.name``): name buffers are
+``char name[DAO_SHM_NAME_LEN]``. ``daoToolsArgName`` copies a name given on the
+command line and exits with an error if it does not fit, rather than
+overflowing the buffer. ``daoToolsShmOpen`` is ``daoShmOpen`` exiting with an
+error when the SHM cannot be opened, rather than letting a tool run on an
+unopened ``IMAGE``.
 
 
 Network Utilities
@@ -72,6 +89,24 @@ Constants:
 
 - ``RES_MAX_VAL`` = 8192 — maximum actuator/subaperture count
 - ``FILTER_ORDER`` = 3 — IIR filter order
+
+
+CPU Stage Plugins
+-----------------
+
+``daoCpuStages.h`` is the interface of the stage types written outside daoTools
+and run by ``daoCpuPipeline``; the registry is in libdaoTools, so a plugin links
+with ``-ldaoTools -ldao``.
+
+.. code-block:: c
+
+   int daoCpuRegisterStage(const char *type, daoCpuStageFactory factory);
+   daoCpuStageFactory daoCpuFindStage(const char *type);
+
+A plugin exports ``void daoCpuPluginRegister(void)``, which registers its types.
+The factory gets the stage's arguments (``daoCpuStageArgs``: its YAML values, the
+SHMs they name) and fills a ``daoCpuStageDesc`` (its input and output SHMs, its
+``run``, ``post`` and ``destroy`` functions). See :ref:`cpu-pipeline-plugins`.
 
 
 daoProfile (C++ Header-Only)

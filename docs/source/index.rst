@@ -1,6 +1,6 @@
 .. raw:: html
 
-   <div style="background: linear-gradient(135deg, #68246D 0%, #4a1a50 100%); color: white; padding: 60px 40px; margin-bottom: 40px; border-radius: 8px;">
+  <div style="background: linear-gradient(135deg, #68246D 0%, #00AEEF 100%); color: white; padding: 60px 40px; margin-bottom: 40px; border-radius: 8px;">
      <div style="display: flex; align-items: center; gap: 30px; flex-wrap: wrap;">
        <div>
          <h1 style="color: white; font-size: 2.8em; margin: 0 0 10px 0;">daoTools</h1>
@@ -91,6 +91,18 @@
 
    </div>
 
+Project Links
+=============
+
+.. raw:: html
+
+  <div class="repo-badges">
+    <a href="https://github.com/Durham-Adaptive-Optics/daoBase" class="repo-badge">daoBase on GitHub</a>
+    <a href="https://github.com/Durham-Adaptive-Optics/daoTools" class="repo-badge">daoTools on GitHub</a>
+    <a href="https://daobase.readthedocs.io/en/latest/" class="repo-badge">daoBase Documentation</a>
+    <a href="https://daotools.readthedocs.io/en/latest/" class="repo-badge">daoTools Documentation</a>
+  </div>
+
 daoTools Documentation
 ======================
 
@@ -114,6 +126,9 @@ daoTools Documentation
    :caption: Applications & GUIs
 
    apps
+   gpu_pipeline
+   cpu_pipeline
+   realtime
    gui
 
 .. toctree::
@@ -122,3 +137,9 @@ daoTools Documentation
 
    daoDAQ
    daoDAQParser
+
+.. toctree::
+  :maxdepth: 1
+  :caption: Project
+
+  cite

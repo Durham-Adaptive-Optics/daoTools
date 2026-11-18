@@ -12,61 +12,81 @@ APPNAME='daoTools'
 
 top = '.'
 
-from waflib import Configure, Logs, Utils, Context
+from waflib import Configure, Logs, Utils, Context, Task, TaskGen
+from waflib.Tools import c_preproc
 #Configure.autoconfig = True # True/False/'clobber'
+
+# CUDA sources (.cu) compiled by nvcc (same as waf's optional extras/cuda.py);
+# flags in env.CUDAFLAGS, set where the GPU library is built (src/wscript_build).
+class cuda(Task.Task):
+	run_str = '${NVCC} ${CUDAFLAGS} ${CPPPATH_ST:INCPATHS} ${DEFINES_ST:DEFINES} -c ${SRC} -o ${TGT}'
+	color = 'GREEN'
+	ext_in = ['.h']
+	vars = ['CCDEPS']
+	scan = c_preproc.scan
+	shell = False
+
+@TaskGen.extension('.cu')
+def cuda_hook(self, node):
+	return self.create_compiled_task('cuda', node)
 
 def options(opt):
 	opt.load('compiler_c compiler_cxx gnu_dirs')
+	opt.add_option('--without-rust', dest='without_rust', default=False, action='store_true',
+	               help='do not build the Rust tools (daoShmTui) even when cargo is found')
 
 def configure(conf):
 	conf.load('compiler_c compiler_cxx gnu_dirs')
 	conf.write_config_header('config.h')
 	print('→ prefix is ' + conf.options.prefix)
 
-	conf.check_cfg( package='protobuf',
-				args='--cflags --libs',
-				uselib_store='PROTOBUF'
-				)
- 
-	conf.check_cfg( package='cfitsio',
-				args='--cflags --libs',
-				uselib_store='cfitsio'
-				)
- 
-	conf.check_cfg(package='yaml-cpp',
-				args='--cflags --libs',
-				uselib_store='YAMLCPP'
-				)
- 
-	conf.check_cfg(package='fmt',
-				args='--cflags --libs',
-				uselib_store='FMT'
-				)
- 
-	# Check for ZeroMQ
-	conf.check_cfg(package='libzmq',
-				args='--cflags --libs',
-				uselib_store='ZMQ'
-				)
- 
+	# -march=native, only if its code runs here: some VMs (UTM on Apple silicon)
+	# advertise SVE but fault on it (SIGILL).
+	conf.env.MARCH_NATIVE = ['-march=native'] if conf.check_cc(
+		fragment="""#ifdef __ARM_FEATURE_SVE
+#include <arm_sve.h>
+int main(void) { return svcntw() == 0; }
+#else
+int main(void) { return 0; }
+#endif""",
+		cflags=['-march=native'], execute=True, mandatory=False,
+		msg='Checking that -march=native code runs') else []
+
+	# Optional C++ application dependencies must not block the core C tools.
+	for package, uselib in (
+		('protobuf', 'PROTOBUF'),
+		('cfitsio', 'cfitsio'),
+		('yaml-cpp', 'YAMLCPP'),
+		('fmt', 'FMT'),
+		('libzmq', 'ZMQ'),
+	):
+		conf.env[uselib.upper() + '_AVAILABLE'] = bool(conf.check_cfg(
+			package=package, args='--cflags --libs',
+			uselib_store=uselib, mandatory=False))
+
+	# daoDAQ requires CFITSIO's unsigned 64-bit image/data constants.
+	# A .pc file alone may refer to headers that are too old or shadowed.
+	if conf.env.CFITSIO_AVAILABLE:
+		conf.env.CFITSIO_AVAILABLE = bool(conf.check_cxx(
+			fragment="""#include <fitsio.h>
+int main() {
+    float version;
+    fits_get_version(&version);
+    return TULONGLONG == 0 || ULONGLONG_IMG == 0;
+}""",
+			uselib='cfitsio', mandatory=False,
+			msg='Checking for usable CFITSIO with unsigned 64-bit support'))
+
 	# Enable draft API support
 	conf.env.CFLAGS += ['-DZMQ_BUILD_DRAFT_API']
 	conf.env.CXXFLAGS += ['-DZMQ_BUILD_DRAFT_API']
 
-	# --- CLI11 (header-only) ---
-	conf.env.HAVE_CLI11 = False
-	# Try pkg-config if the distro provides it (some do)
-	try:
-		conf.check_cfg(package='CLI11', args='--cflags --libs', uselib_store='CLI11')
-		conf.env.HAVE_CLI11 = True
-	except:
-		# Fallback: just verify the header exists from libcli11-dev
-		if conf.check_cxx(header_name='CLI11.hpp', mandatory=False):
-			conf.env.HAVE_CLI11 = True
-		elif conf.check_cxx(header_name='CLI/CLI.hpp', mandatory=False):
-			conf.env.HAVE_CLI11 = True
-		else:
-			conf.fatal('CLI11 not found. Install libcli11-dev or provide CLI11.hpp')
+	# Both consumers include CLI/CLI.hpp; verify that exact include path,
+	# even when pkg-config reports CLI11 as installed.
+	conf.check_cfg(package='CLI11', args='--cflags --libs',
+		uselib_store='CLI11', mandatory=False)
+	conf.env.HAVE_CLI11 = bool(conf.check_cxx(
+		header_name='CLI/CLI.hpp', uselib='CLI11', mandatory=False))
 
 	# Check for CUDA
 	conf.env.CUDA_AVAILABLE = False  # Default to False
@@ -91,14 +111,25 @@ def configure(conf):
 	except Exception as e:
 		print('CUDA not found or incomplete: skipping GPU.', e)
 
-	# Check for BLAS
+	# Check for BLAS. Prefer 'openblas': daoMvM calls openblas_set_num_threads,
+	# and a generic 'blas' .pc may resolve to reference BLAS (-lblas).
 	conf.env.BLAS_AVAILABLE = False  # Default to False
 	try:
-		conf.check_cfg(package='blas', args='--cflags --libs', uselib_store='BLAS')
+		conf.check_cfg(package='openblas', args='--cflags --libs', uselib_store='BLAS')
 		conf.env.BLAS_AVAILABLE = True
-		print("BLAS detected: enabling BLAS build.")
+		print("OpenBLAS detected: enabling BLAS build.")
 	except:
-		print("BLAS not found: skipping BLAS.")
+		try:
+			conf.check_cfg(package='blas', args='--cflags --libs', uselib_store='BLAS')
+			conf.env.BLAS_AVAILABLE = True
+			print("BLAS detected: enabling BLAS build.")
+		except:
+			print("BLAS not found: skipping BLAS.")
+	# Homebrew's openblas.pc exports -fopenmp, which Apple clang rejects;
+	# callers only need the cblas headers, not OpenMP.
+	if Utils.unversioned_sys_platform() == 'darwin':
+		for var in ('CFLAGS_BLAS', 'CXXFLAGS_BLAS'):
+			conf.env[var] = [f for f in conf.env[var] if f != '-fopenmp']
 
 	# Check for FFTW (single- and double-precision; both required to enable
 	# the FFT-based correlation centroider, daoToolsCorrFFT).
@@ -111,10 +142,29 @@ def configure(conf):
 	except:
 		print("FFTW not found (need both fftw3f and fftw3): skipping FFT correlation centroider.")
 
+	# Rust tools (gui/<name>/Cargo.toml: daoShmTui), built by cargo when it is found and recent
+	# enough; never required.
+	conf.env.RUST_AVAILABLE = False  # Default to False
+	if getattr(conf.options, 'without_rust', False):
+		print("--without-rust: skipping daoShmTui.")
+	else:
+		try:
+			conf.find_program('cargo', var='CARGO')
+			conf.find_program('rustc', var='RUSTC')
+			out = conf.cmd_and_log(conf.env.RUSTC + ['--version'], quiet=Context.BOTH)   # "rustc 1.75.0 (...)"
+			ver = tuple(int(x) for x in out.split()[1].split('-')[0].split('.')[:2])
+			if ver < RUST_MIN:
+				raise ValueError('rustc %s < %d.%d' % (('.'.join(map(str, ver)),) + RUST_MIN))
+			conf.env.RUST_AVAILABLE = True
+			print("Rust %s detected: building daoShmTui (gui/daoShmTui)." % '.'.join(map(str, ver)))
+		except Exception as e:
+			print("Rust (cargo, rustc >= 1.75) not found: skipping daoShmTui.", e)
+
 def build(bld):
 	bld.env.DEFINES=['WAF=1']
 	bld.recurse('src')
 	bld.recurse('apps')
+	bld.recurse('tests')
 
 	# include
 	files = glob.glob('include/*.h')
@@ -141,10 +191,73 @@ def build(bld):
 	files = glob.glob('gui/*.py')
 	for file in files:
 		bld.install_files(bld.env.PREFIX+'/bin', file, chmod=0o0755, relative_trick=False)
+	# daoShmWebViewer.py's page
+	files = glob.glob('gui/web/daoShmViewer/*')
+	for file in files:
+		bld.install_files(bld.env.PREFIX+'/data/web/daoShmViewer', file, relative_trick=False)
+	# config
+	files = glob.glob('config/daq/*.yaml')
+	for file in files:
+		bld.install_files(bld.env.PREFIX+'/config/daq', file, relative_trick=False)
+	# default daoDAQ root_storage (config/daq/default.yaml): ${DAOROOT}/telemetry
+	if bld.cmd == 'install':
+		bld.add_post_fun(make_telemetry_dir)
 	# script
 	files = glob.glob('scripts/*')
 	for file in files:
 		bld.install_files(bld.env.PREFIX+'/bin', file, chmod=0o0755, relative_trick=False)
+	# Rust tools: cargo builds them (its own incremental build: nothing to do when nothing
+	# changed); a failed cargo build (offline, crates never fetched) warns, it does not stop
+	# the rest. Installed after the build, when built.
+	if bld.env.RUST_AVAILABLE and bld.cmd in ('build', 'install'):
+		for name in RUST_TOOLS:
+			bld(rule=cargo_build, name=name, always=True, rust_tool=name)
+		if bld.cmd == 'install':
+			bld.add_post_fun(install_rust_tools)
+
+RUST_MIN = (1, 75)              # gui/<name>/Cargo.toml rust-version
+RUST_TOOLS = ['daoShmTui']      # gui/<name>, binary <name>
+
+def rust_target_dir(ctx):
+	return os.path.join(ctx.bldnode.abspath(), 'cargo')
+
+def cargo_build(task):
+	gen = task.generator
+	name = gen.rust_tool
+	manifest = os.path.join(gen.bld.srcnode.abspath(), 'gui', name, 'Cargo.toml')
+	cmd = gen.env.CARGO + ['build', '--release', '--locked', '--manifest-path', manifest,
+	                       '--target-dir', rust_target_dir(gen.bld)]
+	try:
+		gen.bld.cmd_and_log(cmd, quiet=Context.BOTH, output=Context.BOTH)
+	except Exception as e:
+		tail = '\n'.join((getattr(e, 'stderr', '') or str(e)).strip().splitlines()[-6:])
+		Logs.warn('%s not built (cargo failed; offline? build it later with: cd gui/%s && '
+		          'cargo build --release --locked):\n%s' % (name, name, tail))
+	return 0
+
+def install_rust_tools(ctx):
+	import shutil
+	from waflib import Options
+	bindir = os.path.join(ctx.env.PREFIX, 'bin')
+	if Options.options.destdir:
+		bindir = os.path.join(Options.options.destdir, bindir.lstrip(os.sep))
+	for name in RUST_TOOLS:
+		src = os.path.join(rust_target_dir(ctx), 'release', name)
+		if not os.path.isfile(src):
+			continue                    # not built (said why during the build)
+		os.makedirs(bindir, exist_ok=True)
+		dst = os.path.join(bindir, name)
+		shutil.copy2(src, dst + '.tmp')
+		os.chmod(dst + '.tmp', 0o755)
+		os.replace(dst + '.tmp', dst)   # replaces a running binary safely
+		Logs.info('+ install %s (from %s)' % (dst, src))
+
+def make_telemetry_dir(ctx):
+	from waflib import Options
+	path = os.path.join(ctx.env.PREFIX, 'telemetry')
+	if Options.options.destdir:
+		path = os.path.join(Options.options.destdir, path.lstrip(os.sep))
+	os.makedirs(path, exist_ok=True)
 
 docs = 'docs'
 

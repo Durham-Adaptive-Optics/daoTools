@@ -11,7 +11,6 @@
 #include <string.h>
 #include <math.h>
 #include <semaphore.h>
-#include <sched.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -22,11 +21,8 @@
 #include <limits.h>
 #include <sys/file.h>
 #include <errno.h>
-#include <sys/mman.h>
-#include <sched.h>
 #include <semaphore.h>
 #include <sys/time.h>
-#include <pthread.h>
 
 #include "dao.h"
 #include "daoTools.h"
@@ -43,15 +39,15 @@ struct timespec tnow;
 double tnowdouble;
 double tlastupdatedouble;
 
-char inShmName[32];
-char refShmName[32];
-char centroidShmName[32];
-char thresholdShmName[32];
-char pixIdShmName[32];
-char pixIdMapShmName[32];
-char fluxShmName[32];
+char inShmName[DAO_SHM_NAME_LEN];
+char refShmName[DAO_SHM_NAME_LEN];
+char centroidShmName[DAO_SHM_NAME_LEN];
+char thresholdShmName[DAO_SHM_NAME_LEN];
+char pixIdShmName[DAO_SHM_NAME_LEN];
+char pixIdMapShmName[DAO_SHM_NAME_LEN];
+char fluxShmName[DAO_SHM_NAME_LEN];
 int nbPix;
-int semNb = 0;
+int semNb = DAO_SEM_AUTO;   // -s: a fixed semaphore; default: one of its own
 
 static int   		end     = 0;		           // termination flag
 // termination function for SIGINT callback
@@ -66,16 +62,16 @@ static char	*sArgv0=NULL;					/* name of executable */
 
 static void ShowHelp(void)
 {
-    daoInfo("%s of " __DATE__ " at " __TIME__ "\n",sArgv0);
-    daoInfo("   arguments:\n");
-    daoInfo("   -h               display this message and exit\n");
-    daoInfo("   -d               display program debug output\n");
-    daoInfo("   -S               list of SHM (full path separated by space) + nb pixels\n");
-    daoInfo("   -s               semaphore number\n");
-    daoInfo("   -L               start real-time loop\n");
-    daoInfo("   usage:\n");
-    daoInfo("   -S <input SHM> <ref SHM> <centroid SHM> <threshold SHM> <nbPix> -s <semNb> -L\n");
-    daoInfo("\n");
+    printf("%s of " __DATE__ " at " __TIME__ "\n", sArgv0);
+    printf("   arguments:\n");
+    printf("   -h               display this message and exit\n");
+    printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
+    printf("   -S               list of SHM (full path separated by space) + nb pixels\n");
+    printf("   -s <semNb>       a fixed semaphore to wait on (default: one of its own)\n");
+    printf("   -L               start the real-time loop (after the other options)\n");
+    printf("   usage:\n");
+    printf("   -S <input SHM> <centroid SHM> <ref SHM> <threshold SHM> <pixId SHM> <pixIdMap SHM> <flux SHM> <nbPix> [-s <semNb>] -L\n");
+    printf("\n");
 }
 
 
@@ -84,7 +80,7 @@ static void ShowHelp(void)
 static int realTimeLoop()
 {
     // register interrupt signal to terminate the main loop
-    signal(SIGINT, endme);
+    daoToolsOnExitSignals(endme);   // Ctrl+C, kill, tmux kill-session
 
     daoInfo("Starting loop, %s/%s/%s/%s \n", inShmName, refShmName, centroidShmName, thresholdShmName);
     fflush(stdout);
@@ -95,32 +91,24 @@ static int realTimeLoop()
     IMAGE *pixIdShm = (IMAGE*) malloc(sizeof(IMAGE));
     IMAGE *pixIdMapShm = (IMAGE*) malloc(sizeof(IMAGE));
     IMAGE *fluxShm = (IMAGE*) malloc(sizeof(IMAGE));
-    daoShmShm2Img(inShmName, &inShm[0]);
-    daoShmShm2Img(centroidShmName, &centroidShm[0]);
-    daoShmShm2Img(refShmName, &refShm[0]);
-    daoShmShm2Img(thresholdShmName, &thresholdShm[0]);
-    daoShmShm2Img(pixIdShmName, &pixIdShm[0]);
-    daoShmShm2Img(pixIdMapShmName, &pixIdMapShm[0]);
-    daoShmShm2Img(fluxShmName, &fluxShm[0]);
+    daoToolsShmOpen(inShmName, &inShm[0]);
+    daoToolsShmOpen(centroidShmName, &centroidShm[0]);
+    daoToolsShmOpen(refShmName, &refShm[0]);
+    daoToolsShmOpen(thresholdShmName, &thresholdShm[0]);
+    daoToolsShmOpen(pixIdShmName, &pixIdShm[0]);
+    daoToolsShmOpen(pixIdMapShmName, &pixIdMapShm[0]);
+    daoToolsShmOpen(fluxShmName, &fluxShm[0]);
 
     int inSize = inShm[0].md[0].size[0]/2;
     int pupilSize = pixIdShm[0].md[0].size[0]*pixIdShm[0].md[0].size[1];
-    struct timespec t[3];
-    struct timespec timeout;
-    double elapsedTime;
-    double compTime;
-    int cnt=0;
-    clock_gettime(CLOCK_REALTIME, &t[1]);
     usleep(2000000);
+    daoToolsLoopStatus status;
+    daoToolsLoopStatusInit(&status);
     while (end ==0)
     {
-        t[0] = t[1];
-        // Wait for new image
-        clock_gettime(CLOCK_REALTIME, &timeout);
-        timeout.tv_sec += 1; // 1 second timeout
-        if (daoShmWaitForSemaphoreTimeout(inShm, semNb, &timeout) != DAO_TIMEOUT)
+        if (daoToolsWait(inShm, semNb, 1.0) == DAO_SUCCESS)
         {
-            clock_gettime(CLOCK_REALTIME, &t[2]);
+            daoToolsLoopStatusStart(&status);
             // New image, insert something here
             centroidShm[0].md[0].cnt2 = inShm[0].md[0].cnt2;
 
@@ -134,36 +122,28 @@ static int realTimeLoop()
                            inSize,
                            pupilSize);
 
-            daoShmImagePart2ShmFinalize(&centroidShm[0]); 
+            daoShmSetDataPartFinalize(&centroidShm[0]);
 
-            clock_gettime(CLOCK_REALTIME, &t[1]);
-            elapsedTime = (t[1].tv_sec - t[0].tv_sec) * 1e3;
-            elapsedTime += (t[1].tv_nsec - t[0].tv_nsec) / 1e6;
-            compTime = (t[1].tv_sec - t[0].tv_sec) * 1e3;
-            compTime += (t[1].tv_nsec - t[0].tv_nsec) / 1e6;
-            printf("\rcompTime = %.3f us, fps = %8.3f Hz, %d in=[%6.3f,%6.3f,...,%6.3f], out[%6.3f, %6.3f,...,%6.3f]", compTime, 1e6/(1000*elapsedTime), 
-                                                                                  inSize, (float)inShm[0].array.UI8[0],
-                                                                                  (float)inShm[0].array.UI8[1],
-                                                                                  (float)inShm[0].array.UI8[inSize],
-                                                                                  centroidShm[0].array.F[0],
-                                                                                  centroidShm[0].array.F[1],
-                                                                                  centroidShm[0].array.F[2]);
-            fflush(stdout);
+            daoToolsLoopStatusEnd(&status, NULL);
         }
         else
         {
-            printf("\r WAIT %d", cnt);
-            fflush(stdout);
-            cnt++;
+            daoToolsLoopStatusWait(&status);
         }
     }
+    printf("\n");
 
 
     daoInfo("EXITING MAIN LOOP\n");
-    fflush(stdout);
 
 
-
+    daoToolsShmRelease(&inShm);
+    daoToolsShmRelease(&centroidShm);
+    daoToolsShmRelease(&refShm);
+    daoToolsShmRelease(&thresholdShm);
+    daoToolsShmRelease(&pixIdShm);
+    daoToolsShmRelease(&pixIdMapShm);
+    daoToolsShmRelease(&fluxShm);
     return 0;
 }
 
@@ -193,28 +173,27 @@ static void DecodeArgs(int argc, char **argv)
             case 'h':	
                         ShowHelp(); 
                         exit(0);
-            case 'd':	
-                        (void)sscanf(*argv++,"%d",&daoLogLevel); argc -= 1;
-                        break;
+            case 'd':
+                daoLogLevel = daoToolsArgInt(&argc, &argv, str);
+                break;
             case 'l':
-                        daoInfo("%s\n",*argv);
-                        argv += 1; argc -= 1;
-                        break;
+                daoInfo("%s\n", daoToolsArgValue(&argc, &argv, str));
+                break;
             case 'u':
-                        (void)sscanf(*argv++,"%d",&a1); argc -= 1;
-                        daoDebug("will sleep for %d usec\n",a1);
-                        (void)usleep(a1);
-                        break;
+                a1 = daoToolsArgInt(&argc, &argv, str);
+                daoDebug("will sleep for %d usec\n", a1);
+                (void)usleep(a1);
+                break;
             case 'S':
                         daoInfo("Simple filter from SHM real time control\n");
-                    	(void)sscanf(*argv++,"%s", inShmName); argc -= 1;
-                    	(void)sscanf(*argv++,"%s", centroidShmName); argc -= 1;
-                    	(void)sscanf(*argv++,"%s", refShmName); argc -= 1;
-                    	(void)sscanf(*argv++,"%s", thresholdShmName); argc -= 1;
-                    	(void)sscanf(*argv++,"%s", pixIdShmName); argc -= 1;
-                    	(void)sscanf(*argv++,"%s", pixIdMapShmName); argc -= 1;
-                    	(void)sscanf(*argv++,"%s", fluxShmName); argc -= 1;
-                    	(void)sscanf(*argv++,"%d", &nbPix); argc -= 1;
+                        daoToolsArgNameNext(&argc, &argv, str, inShmName, sizeof inShmName);
+                        daoToolsArgNameNext(&argc, &argv, str, centroidShmName, sizeof centroidShmName);
+                        daoToolsArgNameNext(&argc, &argv, str, refShmName, sizeof refShmName);
+                        daoToolsArgNameNext(&argc, &argv, str, thresholdShmName, sizeof thresholdShmName);
+                        daoToolsArgNameNext(&argc, &argv, str, pixIdShmName, sizeof pixIdShmName);
+                        daoToolsArgNameNext(&argc, &argv, str, pixIdMapShmName, sizeof pixIdMapShmName);
+                        daoToolsArgNameNext(&argc, &argv, str, fluxShmName, sizeof fluxShmName);
+                        nbPix = daoToolsArgInt(&argc, &argv, str);
                         daoInfo("inShmName = %s\n", inShmName);
                         daoInfo("centroidShmName = %s\n", centroidShmName);
                         daoInfo("refShmName = %s\n", refShmName);
@@ -224,12 +203,15 @@ static void DecodeArgs(int argc, char **argv)
                         daoInfo("fluxShmName = %s\n", fluxShmName);
                         daoInfo("nbPix = %d\n", nbPix);
                         break;
-            case 's':	
-                        (void)sscanf(*argv++,"%d", &semNb); argc -= 1;
-                        daoInfo("inputShm sem     : %d \n", semNb);
-                        break;                        
+            case 's':
+                semNb = daoToolsArgInt(&argc, &argv, str);
+                daoInfo("inputShm sem     : %d \n", semNb);
+                break;                        
             case 'L':
-                        realTimeLoop();
+                if (realTimeLoop() != 0)         /* could not start, or failed (see above) */
+                {
+                    exit(EXIT_FAILURE);
+                }
                         break;
             default:
                         daoError("Do not know arg '%s'\n",str);
@@ -247,15 +229,16 @@ int main(int argc, char **argv)
      **	Fetch the arguments and do what is requested
      */
 {
-    int RT_priority = 93; //any number from 0-99
-    struct sched_param schedpar;
-
-    schedpar.sched_priority = RT_priority;
     // r = seteuid(euid_called); //This goes up to maximum privileges
-    sched_setscheduler(0, SCHED_FIFO, &schedpar); //other option is SCHED_RR, might be faster
+    daoThreadSetRtPriority(NULL, 93); //any number from 0-99; falls back + warns if not permitted
     // r = seteuid(euid_real);//Go back to normal privileges
 
     sArgv0 = *argv;
+    if (argc < 2)
+    {                    /* nothing to do: say how */
+        ShowHelp();
+        return 1;
+    }
 
     DecodeArgs(argc,argv);
 

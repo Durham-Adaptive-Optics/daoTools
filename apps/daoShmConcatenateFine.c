@@ -11,7 +11,6 @@
 #include <string.h>
 #include <math.h>
 #include <semaphore.h>
-#include <sched.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -22,13 +21,9 @@
 #include <limits.h>
 #include <sys/file.h>
 #include <errno.h>
-#include <sys/mman.h>
-#include <sched.h>
 #include <semaphore.h>
 #include <sys/time.h>
 #include <termios.h>
-#include <pthread.h>
-#include <ncurses.h>
 
 // DAO header
 #include "dao.h" 
@@ -58,22 +53,20 @@ double tlastupdatedouble;
 #define CONCATENATE_MAX 16
 
 IMAGE *shmOut;
-char shmOutName[32];
+char shmOutName[DAO_SHM_NAME_LEN];
 int nbShm;
 int masterChannel=-1;
 // Max 16 different SHM to combine
 IMAGE *shmIn[CONCATENATE_MAX];
-char shmName[CONCATENATE_MAX][32];
+char shmName[CONCATENATE_MAX][DAO_SHM_NAME_LEN];
 int updateCnt[CONCATENATE_MAX];
 int shmPos[CONCATENATE_MAX];
 
 float frequency;
 
 // Thread
-pthread_t controllerThread[CONCATENATE_MAX];
+daoThread *controllerThread[CONCATENATE_MAX];
 int threadIdCtrl = 0;
-pthread_t finalCtrlThread;
-int threadIdFinalCtrl = 0;
 
 struct arg_struct {
     int shmId;
@@ -93,98 +86,69 @@ static char	*sArgv0=NULL;					/* name of executable */
 
 static void ShowHelp(void)
 {
-    daoInfo("%s of " __DATE__ " at " __TIME__ "\n",sArgv0);
-    daoInfo("   arguments:\n");
-    daoInfo("   -h               display this message and exit\n");
-    daoInfo("   -d               display program debug output\n");
-    daoInfo("   -n               number of SHM to concanenate\n");
-    daoInfo("   -O               name of output SHM\n");
-    daoInfo("   -S               list of SHM (full path separated by space)\n");
-    daoInfo("   -s               semaphore number\n");
-    daoInfo("   -L               start real-time loop\n");
-    daoInfo("   usage:\n");
-    daoInfo("      -n <nbShm> -O <SHM> -S <SHM1>..<SHMnbShm> -L\n");
-    daoInfo("\n");
+    printf("%s of " __DATE__ " at " __TIME__ "\n", sArgv0);
+    printf("   arguments:\n");
+    printf("   -h               display this message and exit\n");
+    printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
+    printf("   -n <nb>          number of SHMs to concatenate (1 to 16), before -S\n");
+    printf("   -O <SHM>         the output SHM (holds all the inputs, one after the other)\n");
+    printf("   -S               list of SHM (full path separated by space)\n");
+    printf("   -L               start the real-time loop (after the other options)\n");
+    printf("   usage:\n");
+    printf("      -n <nbShm> -O <SHM> -S <SHM1>..<SHMnbShm> -L\n");
+    printf("\n");
 }
 /*--------------------------------------------------------------------------*/
+// The inputs' updates, counted under a mutex: the output is published when each input
+// was updated once since the last publication (an input updated twice starts over).
+static daoMutex concatMutex = DAO_MUTEX_INIT;
+static daoToolsLoopStatus loopStatus;
+
 void * shmNRealTimeLoop(void *thread_data)
 {
     struct arg_struct *args = (struct arg_struct *)thread_data;
-    daoInfo("ThreadId=%d ENTERING LOOP\n", args->shmId);
-
-    fflush(stdout);
-    struct timespec t[2];
-    clock_gettime(CLOCK_REALTIME, &t[1]);
-    int nbVal = shmIn[args->shmId][0].md[0].size[0] * shmIn[args->shmId][0].md[0].size[1];
-    struct timespec timeout;
-    clock_gettime(CLOCK_REALTIME, &t[0]);
-    while (end==0) 
-    {
-        // Wait for SHM semaphore
-        clock_gettime(CLOCK_REALTIME, &timeout);
-        timeout.tv_sec +=1;
-        if (daoShmWaitForSemaphoreTimeout(shmIn[args->shmId], 0, &timeout) != -1)
-        {
-            daoShmCopyToPosition(shmIn[args->shmId], shmOut, nbVal, shmPos[args->shmId], 0);
-            clock_gettime(CLOCK_REALTIME, &t[0]);
-            updateCnt[args->shmId] ++;
-        }
-    }
-
-    daoInfo("EXITING MAIN LOOP\n");
-    fflush(stdout);
-
-    return DAO_SUCCESS;
-}
-    
-void * finalizeRealTimeLoop(void *thread_data)
-{
-    daoInfo("ThreadId=%p\n", thread_data);
-    fflush(stdout);
-    struct timespec tStart, tEnd;
-    clock_gettime(CLOCK_REALTIME, &tStart);
-    int sum = 0;
+    int id = args->shmId;
+    daoInfo("ThreadId=%d ENTERING LOOP\n", id);
+    int nbVal = shmIn[id][0].md[0].size[0] * shmIn[id][0].md[0].size[1];
     int k;
-    int cnt = 0; // Counter for the number of concatenations
-    double elapsedTimeMs, frequency;
-    while (end == 0) 
+    while (end == 0)
     {
-        sum = 0; // Reset sum at the start of each iteration
+        if (daoToolsWait(shmIn[id], DAO_SEM_AUTO, 1.0) != DAO_SUCCESS)
+        {
+            if (id == 0)                          /* one thread reports the waits */
+            {
+                daoMutexLock(&concatMutex);
+                daoToolsLoopStatusWait(&loopStatus);
+                daoMutexUnlock(&concatMutex);
+            }
+            continue;
+        }
+        daoMutexLock(&concatMutex);
+        daoToolsLoopStatusStart(&loopStatus);
+        daoShmCopyToPosition(shmIn[id], shmOut, nbVal, shmPos[id], 0);
+        if (++updateCnt[id] > 1)
+        {
+            daoWarning("overcount for shm%d (%d), resetting only this SHM\n", id + 1, updateCnt[id]);
+            updateCnt[id] = 0;
+        }
+        int all = 1;
         for (k = 0; k < nbShm; k++)
         {
-            if (updateCnt[k] == 1)
-            {
-                sum += 1; // Count SHMs that are updated
-            }
-            else if (updateCnt[k] > 1)
-            {
-                daoWarning("overcount for shm%d (%d), resetting only this SHM\n", k + 1, updateCnt[k]);
-                updateCnt[k] = 0; // Reset only the overcounted SHM
-            }
+            all &= (updateCnt[k] == 1);
         }
-        if (sum == nbShm) // Check if all SHMs are updated
+        if (all)
         {
             for (k = 0; k < nbShm; k++)
             {
-                updateCnt[k] = 0; // Reset counters after finalizing
+                updateCnt[k] = 0;
             }
-            daoShmImagePart2ShmFinalize(&shmOut[0]);
-            cnt++; // Increment the counter
-
-            // Calculate time spent and frequency
-            clock_gettime(CLOCK_REALTIME, &tEnd);
-            elapsedTimeMs = ((tEnd.tv_sec - tStart.tv_sec) * 1000.0) + ((tEnd.tv_nsec - tStart.tv_nsec) / 1e6);
-            frequency = 1000.0 / elapsedTimeMs; // Frequency in Hz (1 / elapsed time in seconds)
-
-            printf("\r concatenate finalized: %d, time spent: %.3f ms, frequency: %.3f Hz", cnt, elapsedTimeMs, frequency);
-            fflush(stdout);
-
-            clock_gettime(CLOCK_REALTIME, &tStart); // Reset start time for the next iteration
+            daoShmSetDataPartFinalize(&shmOut[0]);
+            daoToolsLoopStatusEnd(&loopStatus, ", %d inputs", nbShm);
         }
+        daoMutexUnlock(&concatMutex);
     }
-    daoInfo("EXITING Finalizer LOOP\n");
-    fflush(stdout);
-    return DAO_SUCCESS;
+    daoInfo("EXITING MAIN LOOP (thread %d)\n", id);
+    return NULL;
 }
 
 /*--------------------------------------------------------------------------*/
@@ -193,17 +157,22 @@ static int prepRealTime()
     int status;
     int k;
     // register interrupt signal to terminate the main loop
-    signal(SIGINT, endme);
+    daoToolsOnExitSignals(endme);   // Ctrl+C, kill, tmux kill-session
 
+    if (nbShm < 1 || nbShm > CONCATENATE_MAX)
+    {
+        daoError("-n: 1 to %d inputs\n", CONCATENATE_MAX);
+        exit(2);
+    }
     shmOut = (IMAGE*) malloc(sizeof(IMAGE));
-    daoShmShm2Img(shmOutName, &shmOut[0]);
+    daoToolsShmOpen(shmOutName, &shmOut[0]);
     daoInfo("%s shm created\n", shmOutName);
     
     // create shm (/tmp/<shmName><nameId>.im.shm)
     for (k=0; k<nbShm; k++)
     {
         shmIn[k] = (IMAGE *)malloc(sizeof(IMAGE));
-        daoShmShm2Img(shmName[k], &shmIn[k][0]);
+        daoToolsShmOpen(shmName[k], &shmIn[k][0]);
         daoInfo("%s shm created\n", shmName[k]);
         updateCnt[k] = 0;
         if (k==0)
@@ -216,6 +185,10 @@ static int prepRealTime()
         }
         daoInfo("SHM%d to position %d\n", k, shmPos[k]);
     }
+    // the output holds every input, one after the other
+    long total = shmPos[nbShm - 1] + (long)shmIn[nbShm - 1][0].md[0].size[0] * shmIn[nbShm - 1][0].md[0].size[1];
+    daoToolsShmCheck(shmOut, shmOutName, -1, total);
+    daoToolsLoopStatusInit(&loopStatus);
 
     clock_t launch, done;
     double diff;
@@ -235,7 +208,7 @@ static int prepRealTime()
     {
         daoInfo("Starting Thread %d\n", threadCounter);
         args[threadCounter].shmId = threadCounter;
-        threadVal[threadCounter] = pthread_create(&controllerThread[threadCounter],
+        threadVal[threadCounter] = daoThreadCreate(&controllerThread[threadCounter],
                                                      NULL,
                                                      shmNRealTimeLoop,
                                                      (void *)&args[threadCounter]);
@@ -245,15 +218,17 @@ static int prepRealTime()
             return DAO_ERROR;
         }
     }
-    // Create finalizer Thread
-    if (pthread_create(&finalCtrlThread, NULL, finalizeRealTimeLoop, (void *)&threadIdFinalCtrl) != 0)
+    for (k = 0; k < nbShm; k++)
     {
-        daoError("Cannot create finalizer controller thead\n");
-        return DAO_ERROR;
+        daoThreadJoin(controllerThread[k], NULL);
     }
-    // join last thread
-    pthread_join(finalCtrlThread, NULL);
 
+    printf("\n");
+    daoToolsShmRelease(&shmOut);
+    for (k = 0; k < nbShm; k++)
+    {
+        daoToolsShmRelease(&shmIn[k]);
+    }
     return DAO_SUCCESS;
 }
 
@@ -284,38 +259,43 @@ static void DecodeArgs(int argc, char **argv)
             case 'h':	
                         ShowHelp(); 
                         exit(0);
-	        case 'd':	
-			            (void)sscanf(*argv++,"%d",&daoLogLevel); 
-                        argc -= 1;
-			            break;
+	        case 'd':
+                    daoLogLevel = daoToolsArgInt(&argc, &argv, str);
+                    break;
             case 'l':
-                        daoInfo("%s\n",*argv);
-                        argv += 1; argc -= 1;
-                        break;
+                daoInfo("%s\n", daoToolsArgValue(&argc, &argv, str));
+                break;
             case 'u':
-                        (void)sscanf(*argv++,"%d",&a1); argc -= 1;
-                        daoDebug("will sleep for %d usec\n",a1);
-                        (void)usleep(a1);
-                        break;
-            case 'n':	
-                        (void)sscanf(*argv++,"%d",&nbShm); 
-                        daoInfo("nbShm  : %d \n", nbShm);
-                        argc -= 1;	
-                        break;
+                a1 = daoToolsArgInt(&argc, &argv, str);
+                daoDebug("will sleep for %d usec\n", a1);
+                (void)usleep(a1);
+                break;
+            case 'n':
+                nbShm = daoToolsArgInt(&argc, &argv, str);
+                daoInfo("nbShm  : %d \n", nbShm);
+                break;
             case 'O':
-                        (void)sscanf(*argv++,"%s", shmOutName);
-                        daoInfo("shmOutName: %s \n", shmOutName);
-                        break;
+                daoToolsArgNameNext(&argc, &argv, str, shmOutName, sizeof shmOutName);
+                daoInfo("shmOutName: %s \n", shmOutName);
+                break;
             case 'S':
+                if (nbShm < 1 || nbShm > CONCATENATE_MAX)
+                {
+                    daoError("-S: give -n <nb inputs> (1 to %d) first\n", CONCATENATE_MAX);
+                    exit(2);
+                }
                         for (k=0; k<nbShm; k++)
                         {
-                            (void)sscanf(*argv++,"%s", shmName[k]);
+                            daoToolsArgNameNext(&argc, &argv, str, shmName[k], sizeof shmName[k]);
                             daoInfo("shm%dName: %s \n", k, shmName[k]);
                         }
                         break;
             case 'L':
                         daoInfo("SHM Combiner real time control\n");
-                        prepRealTime();
+                        if (prepRealTime() != 0)         /* could not start, or failed (see above) */
+                        {
+                            exit(EXIT_FAILURE);
+                        }
                         break;
             default:
                         daoError("Do not know arg '%s'\n",str);
@@ -332,15 +312,16 @@ int main(int argc, char **argv)
      **	Fetch the arguments and do what is requested
      */
 {
-    int RT_priority = 93; //any number from 0-99
-    struct sched_param schedpar;
-
-    schedpar.sched_priority = RT_priority;
     // r = seteuid(euid_called); //This goes up to maximum privileges
-    sched_setscheduler(0, SCHED_FIFO, &schedpar); //other option is SCHED_RR, might be faster
+    daoThreadSetRtPriority(NULL, 93); //any number from 0-99; falls back + warns if not permitted
     // r = seteuid(euid_real);//Go back to normal privileges
 
     sArgv0 = *argv;
+    if (argc < 2)
+    {                    /* nothing to do: say how */
+        ShowHelp();
+        return 1;
+    }
 
     DecodeArgs(argc,argv);
 

@@ -5,6 +5,8 @@ daoTools ships a comprehensive set of command-line applications covering centroi
 
 Source: ``apps/``
 
+Each real-time loop waits for new data on a semaphore of its own, picked by daoBase: no two readers of an SHM share one, so no number to choose. ``-s <semNb>`` still forces a given semaphore, for older scripts.
+
 
 Wavefront Sensing & Centroiding
 --------------------------------
@@ -26,6 +28,30 @@ Variants:
 - ``daoComputeCentroids.py`` — Python reference implementation
 - ``daoComputeCentroidsSlow.py`` — Slow (debug) Python centroider
 - ``daoComputeIntensityPws.c`` — Pyramid WFS intensity measurement
+
+daoComputeCentroidCorrelation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Cross-correlates each sub-aperture spot against a reference template (instead of a centre-of-gravity). The reference SHM holds one ``subaSize``x``subaSize`` template per sub-aperture, stacked row-wise; the correlation peak is found by an integer-pixel windowed shift search out to ``searchRange``.
+
+.. code-block:: bash
+
+    daoComputeCentroidCorrelation -S <in> <centroid> <subApCentres> <refImage> <threshold> \
+                                   <subaSize> <nbSuba> <searchRange> [-s <semNb>] [-a <alpha>] -L
+
+``-a <alpha>`` enables an optional running-average (EMA) update of the reference: after each frame's centroids are published, the just-observed spot (re-aligned by that frame's own centroid) is blended into the reference at rate ``alpha`` in ``(0, 1]``, so the reference tracks slow drift instead of staying fixed at its initial calibration. Runs strictly after the centroid SHM is published, off the real-time critical path. Disabled (``alpha=0``) by default.
+
+daoComputeCentroidCorrelationFFT
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Same correlation-centroiding idea, but computes the full periodic correlation surface for each sub-aperture via FFT instead of a windowed shift search — the whole box is searched for the price of one FFT round trip, so no ``searchRange`` argument is needed. Precision (float32 vs float64) is auto-detected from the input image SHM's ``atype``; all 5 SHMs must share that atype. Requires FFTW (see the top-level README) — built only when available.
+
+.. code-block:: bash
+
+    daoComputeCentroidCorrelationFFT -S <in> <centroid> <subApCentres> <refImage> <threshold> \
+                                      <subaSize> <nbSuba> [-s <semNb>] [-a <alpha>] -L
+
+Same ``-a <alpha>`` running-average reference update as ``daoComputeCentroidCorrelation``.
 
 daoPrepCentroidLut.py
 ~~~~~~~~~~~~~~~~~~~~~
@@ -55,7 +81,12 @@ High-performance matrix-vector multiply reconstructor. Multiplies the control ma
     daoMvM -m <CM_shm> -v <slopes_shm> -o <dm_shm>
 
 - ``daoMvM.py`` — Python reference implementation (slower, for debugging)
-- ``daoMvMGPU.c`` — GPU-accelerated MVM via CUDA (requires CUDA build)
+- ``daoMvMGPU.c`` — GPU-accelerated MVM via CUDA (requires CUDA build). GPU SHMs
+  (daoBase ``daoShmCreateGpu``) are used in place, with no host copy; the loop
+  then runs on their GPU.
+
+To run several steps on the GPU as one process (calibration, centroiding, MVM,
+gain...), see :doc:`gpu_pipeline`.
 
 
 Pixel Calibration
@@ -68,7 +99,9 @@ Applies flat-field and background correction to a raw camera stream:
 
 .. code-block:: bash
 
-    daoPixelCalibrate -L <raw_shm> <flat_shm> <background_shm> <output_shm>
+    daoPixelCalibrate -S <raw_shm> <flat_shm> <background_shm> <output_shm> [-s <semNb>] [-C <cpu>] -L
+
+``-C <cpu>`` pins the real-time thread to a CPU core. The loop also locks memory (``mlockall``), pre-warms the calibration buffers before entering the loop, and throttles its telemetry print to once every 2000 frames — all to keep page-fault and I/O jitter off the real-time path.
 
 - ``daoPixelCalibratePws.c`` — Pyramid WFS variant with additional corrections
 
@@ -132,6 +165,23 @@ Measures and prints the update rate of a SHM stream:
 
     daoShmRate.py <shm_file>
 
+daoShmSlice
+~~~~~~~~~~~
+
+Each time the input SHM is published, copies a range of its values into the
+output SHM (from its first value) and publishes it, with the input's ``cnt2``.
+Both SHMs have the same data type; the input may be a GPU SHM (its host copy is
+read).
+
+.. code-block:: bash
+
+    daoShmSlice -S <in_shm> <out_shm> [-o <offset>] [-n <count>] [-s <semNb>] -L
+
+``-o`` is the first input value copied (default 0), ``-n`` the number of values
+(default: the size of the output SHM). For example, the first half of a
+centroid vector (the slopes) as a separate measurement vector:
+``daoShmSlice -S centroids.im.shm slopes.im.shm -s 2 -L``.
+
 SHM Arithmetic
 ~~~~~~~~~~~~~~
 
@@ -188,6 +238,62 @@ Standalone leaky integrator: accumulates an input SHM stream with configurable g
 
 - ``daoLeakyIntegratorMap.c`` — Per-actuator gain/leak map variant
 
+OMGI: daoPseudoOpenLoop and daoModalGainOptimizer
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The optimized modal gain integrator: ``daoLeakyIntegrator -m`` (one gain per mode), its
+gains fitted while the loop runs. ``daoPseudoOpenLoop`` rebuilds, every frame, what the
+sensor would see with the DM flat, ``pol(t) = residual(t) - command(t - delay)``;
+``daoModalGainOptimizer`` replays, on batches of it, an integrator with the loop delay for
+every mode and every gain tried, and writes the best gain of each mode to the integrator's
+gain SHM. The fit does not depend on the gains the data was taken with; the loop delay
+(``-k``) must be the real one.
+
+.. code-block:: bash
+
+    daoLeakyIntegrator -S <modes> <offset> <command> <loopCmd> <gain> <leak> -m -P -L
+    daoPseudoOpenLoop -S <modes> <command> <pol> -k <delay> -L
+    daoModalGainOptimizer -S <pol> <gain> -k <delay> [-n 1000] [-K <leak>] -L
+
+When the per-mode gains are applied before a scalar integrator (``daoApplyGain -m`` then
+``daoLeakyIntegrator``), write them to ``daoApplyGain``'s gain SHM and pass the scalar
+gain with ``-G``: the gains written are divided by it. ``build/tests/testModalGain`` checks
+both against a closed loop.
+
+daoFastAndFurious.py
+~~~~~~~~~~~~~~~~~~~~
+
+Fast & Furious focal-plane wavefront sensing (Keller 2012, Korkiakoski 2014, Bos 2020):
+sequential phase diversity on a non-coronagraphic PSF, the diversity being F&F's own last
+correction. The odd part of the pupil phase comes from the odd part of the image, the even
+part's magnitude from its even part and its sign from the previous image. Modal: the phase
+is solved on the M2A modes, through a reconstructor from the focal-plane fields of the
+modes, computed once (``daoFastAndFuriousLib.py``).
+
+The correction ``theta`` is written as an offset on the output SHM, ``out = out0 + T theta``,
+``T`` picked from the SHM's size: a modal channel (identity), a DM actuator channel
+(``-z`` M2A) or a WFS reference (``-I`` modal interaction matrix: F&F with the AO loop
+closed, which then puts the correction on the DM).
+
+.. code-block:: bash
+
+    # the pupil phase of the M2A modes: Gaussian influence functions on the DM map
+    daoFastAndFurious.py basis ffBasis.npz -m <dmMap> -z <M2A> -M 50 [-D <pupil in pitches>]
+    # PSF centre, camera orientation (8 transposes/flips), basis sign and scale, from pokes
+    daoFastAndFurious.py calibrate ffCalib.npz -i <camera> -o <output> -B ffBasis.npz \
+                         -q <px per lambda/D> -N 63 -a <poke> [-f]
+    # the loop
+    daoFastAndFurious.py run -i <camera> -o <output> -B ffBasis.npz -C ffCalib.npz \
+                         -N 63 -g 0.3 -l 0.97 [-n <frames>] [-d <skip>] [-e <enable>]
+
+A basis file is an npz with ``pupil`` (nPup x nPup), ``basis`` (nModes x nPup x nPup, rad
+per unit command) and optionally ``pupDiam``: an exact basis (a numerical twin's) can
+replace the Gaussian one. ``daoFastAndFurious.py sim`` is a simulated camera reading a
+modal command SHM, for end-to-end checks. Requirements: unsaturated PSF, sampled at
+FWHM >= 2 pixels (``-q`` >= 2), narrow band, phase below ~1 rad rms, a centrosymmetric
+pupil (its symmetric part is used). ``tests/test_daoFastAndFurious.py`` checks the
+calibration and the loop's convergence on the simulator.
+
 daoClock
 ~~~~~~~~
 
@@ -216,6 +322,20 @@ Filters the DM command SHM through a user-supplied transfer function.
 Timing & Latency
 ----------------
 
+daoTimeDiff
+~~~~~~~~~~~
+
+Measures the latency between two SHM timestamps and now computes the running average and RMS automatically over a sliding window of ``popSize`` samples:
+
+.. code-block:: bash
+
+    daoTimeDiff -S <SHM1> <SHM2> <measurement_shm> [-n <popSize>] [-m] -L
+
+- waits on a semaphore of its own, so it never takes frames from the pipeline's readers (semaphore numbers after the two SHMs, from older command lines, are ignored with a warning)
+- ``-n <popSize>`` — sliding-window size for the AVG/RMS computation (default 100)
+- ``-m`` — verbose mode: also print each pair's frame IDs and raw diff (off by default; without it the print is a fixed-width, ~1 Hz-throttled line so per-iteration ``fflush`` stays off the critical path)
+- Publishes ``<measurement>Avg`` and ``<measurement>Rms`` scalar SHMs plus a ``<measurement>Array`` SHM holding the sliding window in chronological order, for GUIs (e.g. ``daoShmViewer``'s "SHM Latency" tab) to plot directly without re-measuring anything themselves.
+
 .. list-table::
    :widths: 30 70
    :header-rows: 1
@@ -223,14 +343,11 @@ Timing & Latency
    * - Tool
      - Description
 
-   * - ``daoTimeDiff``
-     - Measures the latency between two SHM timestamps.
-
    * - ``daoTimeDiffNCurse``
      - ``ncurses`` live display of SHM latency.
 
    * - ``daoTimeDiffStat``
-     - Statistical summary (min/max/mean/std) of SHM latency over N frames.
+     - Statistical summary (min/max/mean/std) of SHM latency over N frames. Kept as a separate tool for other uses now that ``daoTimeDiff`` computes AVG/RMS itself.
 
    * - ``daoSetLatency``
      - Injects a fixed artificial latency into a SHM stream for testing.
@@ -253,10 +370,15 @@ Data Conversion & I/O
      - Write a NumPy ``.npy`` file into a SHM stream.
 
    * - ``daoTakeDataCubeFITS.py``
-     - Record N frames from a SHM stream to a FITS cube.
+     - Record an ROI from N frames from a SHM stream to a FITS cube. Usage is
+       ``<shm> <nFrames> <description> <width> <cx> <cy>``. The output is
+       written below ``$DAODATA/data`` and includes ``FPS``, ``DIT``,
+       ``Nframes``, ``ROI``, ``CX``, and ``CY`` FITS header values.
 
    * - ``daoTakeDataCubeNPY.py``
-     - Record N frames to a NumPy ``.npy`` file.
+     - Record an ROI from N frames to a NumPy ``.npy`` file. Usage is
+       ``<shm> <nFrames> <description> <width> <cx> <cy>``; output is written
+       below ``$DAODATA/data``.
 
    * - ``daoDescrambleOcam2``
      - Reorder pixels from OCAM2k's scrambled readout format.

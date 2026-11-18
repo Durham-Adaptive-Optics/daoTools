@@ -10,20 +10,34 @@
 #include <string.h>
 #include <math.h>
 #include <errno.h>
-#include <sched.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <unistd.h>
 #include <stdarg.h>
 #include <fcntl.h>
 #include <time.h>
 #include <sys/stat.h>
-#include <pthread.h>
+#include <signal.h>
 #if defined(__x86_64__) || defined(__i386__)
 #include <xmmintrin.h>
 #include <pmmintrin.h>
 #endif
 #include "daoTools.h"
+
+/* Strict IEEE floating point for a region of functions, whatever the flags of
+ * the library (-Ofast / -ffast-math): no reassociation, no reciprocal, no fused
+ * multiply-add, so the results follow the source order exactly and are the same
+ * on every CPU (amd64, arm64). Used by daoCentroidSpotsRelative and
+ * daoCentroidSpotsRelativeFast, which must give identical results. */
+#if defined(__clang__)
+#define DAO_STRICT_FP_BEGIN _Pragma("float_control(precise, on, push)") _Pragma("STDC FP_CONTRACT OFF")
+#define DAO_STRICT_FP_END   _Pragma("float_control(pop)")
+#elif defined(__GNUC__)
+#define DAO_STRICT_FP_BEGIN _Pragma("GCC push_options") _Pragma("GCC optimize(\"no-fast-math\", \"fp-contract=off\", \"no-trapping-math\", \"no-math-errno\")")
+#define DAO_STRICT_FP_END   _Pragma("GCC pop_options")
+#else
+#define DAO_STRICT_FP_BEGIN
+#define DAO_STRICT_FP_END
+#endif
 
 /* @brief Extracts the local name from a shared memory absolute path
  * (format: '/.../<localName>.im.shm'). Pass NULL for 'localName' with
@@ -128,18 +142,224 @@ unsigned daoToolsIp2Int(const char* ip) {
  */
 void daoToolsInsertShmNamePrefix(const char* base_string, const char* prefix, char* final_string) {
     daoTrace("\n");
+    daoToolsInsertShmNamePrefixN(base_string, prefix, final_string, 128);
+}
+
+int daoToolsInsertShmNamePrefixN(const char* base_string, const char* prefix,
+                                 char* final_string, size_t size) {
+    daoTrace("\n");
     const char* suffix = ".im.shm";
     size_t suffix_length = strlen(suffix);
     size_t base_string_length = strlen(base_string);
 
     if (base_string_length <= suffix_length) {
         printf("Invalid string format.\n");
-        return;
+        return DAO_ERROR;
     }
 
     size_t prefix_index = base_string_length - suffix_length;
 
-    snprintf(final_string, 128, "%.*s%s%s", (int)prefix_index, base_string, prefix, suffix);
+    int n = snprintf(final_string, size, "%.*s%s%s", (int)prefix_index, base_string, prefix, suffix);
+    if (n < 0 || (size_t)n >= size) {
+        daoError("SHM name %.*s%s%s is too long (max %zu characters)\n",
+                 (int)prefix_index, base_string, prefix, suffix, size - 1);
+        return DAO_ERROR;
+    }
+    return DAO_SUCCESS;
+}
+
+void daoToolsArgName(char* dst, size_t size, const char* arg) {
+    if (strlen(arg) >= size) {
+        daoError("Name %s is too long (max %zu characters)\n", arg, size - 1);
+        exit(EXIT_FAILURE);
+    }
+    strcpy(dst, arg);
+}
+
+void daoToolsShmOpen(const char* name, IMAGE* image) {
+    if (name == NULL || name[0] == '\0')
+    {
+        daoError("no SHM given (see -S and -h)\n");
+        exit(EXIT_FAILURE);
+    }
+    if (daoShmOpen(name, image) != DAO_SUCCESS) {
+        daoError("Cannot open SHM %s\n", name);
+        exit(EXIT_FAILURE);
+    }
+}
+
+const char* daoToolsArgValue(int* argc, char*** argv, const char* opt)
+{
+    if (*argc <= 0 || **argv == NULL)
+    {
+        daoError("%s needs a value (see -h)\n", opt);
+        exit(2);
+    }
+    const char* value = **argv;
+    (*argv)++;
+    (*argc)--;
+    return value;
+}
+
+long daoToolsArgInt(int* argc, char*** argv, const char* opt)
+{
+    const char* value = daoToolsArgValue(argc, argv, opt);
+    char* end;
+    errno = 0;
+    long x = strtol(value, &end, 10);
+    if (end == value || *end != '\0' || errno != 0)
+    {
+        daoError("%s: '%s' is not a whole number\n", opt, value);
+        exit(2);
+    }
+    return x;
+}
+
+double daoToolsArgDouble(int* argc, char*** argv, const char* opt)
+{
+    const char* value = daoToolsArgValue(argc, argv, opt);
+    char* end;
+    errno = 0;
+    double x = strtod(value, &end);
+    if (end == value || *end != '\0' || errno != 0)
+    {
+        daoError("%s: '%s' is not a number\n", opt, value);
+        exit(2);
+    }
+    return x;
+}
+
+void daoToolsArgNameNext(int* argc, char*** argv, const char* opt, char* dst, size_t size)
+{
+    daoToolsArgName(dst, size, daoToolsArgValue(argc, argv, opt));
+}
+
+void daoToolsOnExitSignals(void (*handler)(int))
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;          /* as signal(): the waits of the loop still return */
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGHUP, &sa, NULL);
+}
+
+void daoToolsShmRelease(IMAGE** image)
+{
+    if (image == NULL || *image == NULL)
+    {
+        return;
+    }
+    daoShmClose(*image);
+    free(*image);
+    *image = NULL;
+}
+
+static double daoToolsElapsed(const struct timespec* from, const struct timespec* to)
+{
+    return (double)(to->tv_sec - from->tv_sec) + (double)(to->tv_nsec - from->tv_nsec) * 1e-9;
+}
+
+int daoToolsWait(IMAGE* shm, int semNb, double seconds)
+{
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    long ns = until.tv_nsec + (long)((seconds - (long)seconds) * 1e9);
+    until.tv_sec += (time_t)seconds + ns / 1000000000L;
+    until.tv_nsec = ns % 1000000000L;
+    int r = daoShmWaitSemTimeout(shm, semNb, &until);
+    if (r == DAO_SUCCESS || r == DAO_TIMEOUT)
+    {
+        return r;
+    }
+    daoError("cannot wait for the frames of %s (see above)\n", shm->md ? shm->md[0].name : "?");
+    exit(EXIT_FAILURE);
+}
+
+long daoToolsShmValues(IMAGE* shm)
+{
+    return (long)shm->md[0].nelement;
+}
+
+void daoToolsShmCheck(IMAGE* shm, const char* name, int atype, long minValues)
+{
+    if (atype >= 0 && shm->md[0].atype != atype)
+    {
+        daoError("%s: data type %d, %d expected\n", name, shm->md[0].atype, atype);
+        exit(EXIT_FAILURE);
+    }
+    if (daoToolsShmValues(shm) < minValues)
+    {
+        daoError("%s: %ld values, at least %ld needed\n", name, daoToolsShmValues(shm), minValues);
+        exit(EXIT_FAILURE);
+    }
+}
+
+void daoToolsLoopStatusInit(daoToolsLoopStatus* st)
+{
+    memset(st, 0, sizeof *st);
+    clock_gettime(CLOCK_MONOTONIC, &st->tPrint);
+}
+
+void daoToolsLoopStatusStart(daoToolsLoopStatus* st)
+{
+    clock_gettime(CLOCK_MONOTONIC, &st->tStart);
+    if (st->waits > 0)
+    {                 /* the frames come back: count from here */
+        st->waits = 0;
+        st->tPrint = st->tStart;
+    }
+}
+
+void daoToolsLoopStatusEnd(daoToolsLoopStatus* st, const char* fmt, ...)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    double us = daoToolsElapsed(&st->tStart, &now) * 1e6;
+    st->sumUs += us;
+    if (us > st->maxUs)
+    {
+        st->maxUs = us;
+    }
+    st->frames++;
+    double since = daoToolsElapsed(&st->tPrint, &now);
+    if (since < 1.0)
+    {
+        return;
+    }
+    char extra[256] = "";
+    if (fmt != NULL)
+    {
+        va_list args;
+        va_start(args, fmt);
+        vsnprintf(extra, sizeof extra, fmt, args);
+        va_end(args);
+    }
+    printf("\rcomp %8.2f us (max %8.2f us), %9.1f Hz%s    ",
+        st->sumUs / st->frames, st->maxUs, st->frames / since, extra);
+    fflush(stdout);
+    st->sumUs = st->maxUs = 0.0;
+    st->frames = 0;
+    st->tPrint = now;
+}
+
+void daoToolsLoopStatusWait(daoToolsLoopStatus* st)
+{
+    st->waits++;
+    printf("\rwaiting for data (%ld s)                                                  ", st->waits);
+    fflush(stdout);
+    st->sumUs = st->maxUs = 0.0;
+    st->frames = 0;
+    clock_gettime(CLOCK_MONOTONIC, &st->tPrint);
+}
+
+/* Deprecated: daoThreadSetRtPriority (daoThread.h, daoBase) does it, the same on every platform
+ * (the fallback to this user's rtprio limit and the warnings included). */
+void daoToolsSetRtPriority(int priority)
+{
+    daoThreadSetRtPriority(NULL, priority);
 }
 
 #define DAO_LOG_TAG_LEN            32
@@ -156,7 +376,7 @@ typedef struct {
 
 static DaoLogThrottleEntry gDaoLogThrottleTable[DAO_LOG_MAX_TAGS];
 static int gDaoLogThrottleCount = 0;
-static pthread_mutex_t gDaoLogThrottleMutex = PTHREAD_MUTEX_INITIALIZER;
+static daoMutex gDaoLogThrottleMutex = DAO_MUTEX_INIT;
 
 /* djb2 hash, used only to distinguish which file a tag's throttle state
    belongs to (see daoLogToFile()) -- collisions just mean two different
@@ -238,7 +458,7 @@ int_fast8_t daoLogToFile(const char *fileName, const char *errorId, const char *
     int shouldWrite = 0;
     unsigned long suppressedCount = 0;
 
-    pthread_mutex_lock(&gDaoLogThrottleMutex);
+    daoMutexLock(&gDaoLogThrottleMutex);
     DaoLogThrottleEntry *entry = NULL;
     for (int i = 0; i < gDaoLogThrottleCount; i++) {
         if (gDaoLogThrottleTable[i].pathHash == pathHash &&
@@ -266,7 +486,7 @@ int_fast8_t daoLogToFile(const char *fileName, const char *errorId, const char *
     } else {
         entry->suppressed++;
     }
-    pthread_mutex_unlock(&gDaoLogThrottleMutex);
+    daoMutexUnlock(&gDaoLogThrottleMutex);
 
     va_list args;
     va_start(args, fmt);
@@ -383,7 +603,7 @@ int_fast8_t daoToolsShmCalibrate(IMAGE* inShm, IMAGE* ffShm, IMAGE* bgShm, IMAGE
             calShm[0].array.F[k] = ((float)inShm[0].array.D[k] - bgShm[0].array.F[k]) * ffShm[0].array.F[k];
         }
     }
-    daoShmImagePart2ShmFinalize(&calShm[0]);
+    daoShmSetDataPartFinalize(&calShm[0]);
 
     return DAO_SUCCESS;
 }
@@ -457,7 +677,7 @@ int_fast8_t daoToolsShmCalibrate64(IMAGE* inShm, IMAGE* ffShm, IMAGE* bgShm, IMA
             calShm[0].array.D[k] = ((double)inShm[0].array.D[k] - bgShm[0].array.D[k]) * ffShm[0].array.D[k];
         }
     }
-    daoShmImagePart2ShmFinalize(&calShm[0]);
+    daoShmSetDataPartFinalize(&calShm[0]);
 
     return DAO_SUCCESS;
 }
@@ -557,7 +777,7 @@ int_fast8_t daoToolsShmCalibratePws(IMAGE* inShm, IMAGE* ffShm, IMAGE* bgShm, IM
             }
         }
     }
-    daoShmImagePart2ShmFinalize(&calShm[0]);
+    daoShmSetDataPartFinalize(&calShm[0]);
 
     return DAO_SUCCESS;
 }
@@ -787,6 +1007,133 @@ int_fast8_t daoToolsLeakyModalIntegratorDouble(double* command, int nbVal, doubl
     return DAO_SUCCESS;
 }
 
+int_fast8_t daoToolsPolInit(daoToolsPolHistory* h, int nbVal, int delay) {
+    memset(h, 0, sizeof *h);
+    if (delay < 1 || nbVal < 1) {
+        daoError("pseudo open loop: delay %d and %d values, at least 1 each\n", delay, nbVal);
+        return DAO_ERROR;
+    }
+    h->command = calloc((size_t)(delay + 1) * nbVal, sizeof(float));
+    if (h->command == NULL) {
+        return DAO_ERROR;
+    }
+    h->nbVal = nbVal;
+    h->delay = delay;
+    return DAO_SUCCESS;
+}
+
+void daoToolsPolFree(daoToolsPolHistory* h) {
+    free(h->command);
+    h->command = NULL;
+}
+
+int daoToolsPseudoOpenLoop(daoToolsPolHistory* h, const float* residual, const float* command, float* pol) {
+    int ring = h->delay + 1;
+    memcpy(h->command + (h->frames % ring) * h->nbVal, command, h->nbVal * sizeof(float));
+    h->frames++;
+    if (h->frames <= h->delay) {
+        return 0;
+    }
+    // command(t - delay): the slot after the one just written
+    const float* applied = h->command + (h->frames % ring) * h->nbVal;
+    int pp;
+    for (pp = 0; pp < h->nbVal; pp++) {
+        pol[pp] = residual[pp] - applied[pp];
+    }
+    return 1;
+}
+
+/* The replay of one mode: polMode[nbFrames] contiguous, ring[delay+1] scratch.
+ * command is the opposite of daoToolsLeakyModalIntegrator's output (the turbulence's sign). */
+static double modalGainReplay(const float* polMode, int nbFrames, int delay, double leak, double gain,
+                              int skip, double* ring) {
+    int ringLen = delay + 1;
+    int t;
+    double cost = 0.0;
+    memset(ring, 0, ringLen * sizeof(double));
+    for (t = 0; t < nbFrames; t++) {
+        double residual = polMode[t] - ring[t % ringLen];
+        double next = leak * ring[(t + delay - 1) % ringLen] + gain * residual;
+        if (!(fabs(next) < 1e30)) {    // diverged (or NaN in pol)
+            return INFINITY;
+        }
+        ring[(t + delay) % ringLen] = next;
+        if (t >= skip) {
+            cost += residual * residual;
+        }
+    }
+    return cost / (nbFrames - skip);
+}
+
+/* Copy mode m of pol (frame after frame) into polMode, contiguous. */
+static void modalGainColumn(const float* pol, int nbModes, int nbFrames, int m, float* polMode) {
+    int t;
+    for (t = 0; t < nbFrames; t++) {
+        polMode[t] = pol[(long)t * nbModes + m];
+    }
+}
+
+int_fast8_t daoToolsModalGainCost(const float* pol, int nbModes, int nbFrames, int delay,
+                                  const float* leak, const float* gain, int skip, double* cost) {
+    if (delay < 1 || nbFrames < 3) {
+        return DAO_ERROR;
+    }
+    if (skip > nbFrames / 3) {
+        skip = nbFrames / 3;
+    }
+    float* polMode = malloc(nbFrames * sizeof(float));
+    double* ring = malloc((delay + 1) * sizeof(double));
+    if (polMode == NULL || ring == NULL) {
+        free(polMode);
+        free(ring);
+        return DAO_ERROR;
+    }
+    int m;
+    for (m = 0; m < nbModes; m++) {
+        modalGainColumn(pol, nbModes, nbFrames, m, polMode);
+        cost[m] = modalGainReplay(polMode, nbFrames, delay, leak ? leak[m] : 1.0, gain[m], skip, ring);
+    }
+    free(polMode);
+    free(ring);
+    return DAO_SUCCESS;
+}
+
+int_fast8_t daoToolsModalGainFit(const float* pol, int nbModes, int nbFrames, int delay,
+                                 const float* leak, const float* gains, int nbGains,
+                                 int skip, float* bestGain, double* bestCost) {
+    if (delay < 1 || nbFrames < 3 || nbGains < 1) {
+        return DAO_ERROR;
+    }
+    if (skip > nbFrames / 3) {
+        skip = nbFrames / 3;
+    }
+    float* polMode = malloc(nbFrames * sizeof(float));
+    double* ring = malloc((delay + 1) * sizeof(double));
+    if (polMode == NULL || ring == NULL) {
+        free(polMode);
+        free(ring);
+        return DAO_ERROR;
+    }
+    int m, g;
+    for (m = 0; m < nbModes; m++) {
+        modalGainColumn(pol, nbModes, nbFrames, m, polMode);
+        double best = INFINITY;
+        for (g = 0; g < nbGains; g++) {
+            double c = modalGainReplay(polMode, nbFrames, delay, leak ? leak[m] : 1.0, gains[g], skip, ring);
+            if (c < best) {
+                best = c;
+                bestGain[m] = gains[g];
+            }
+        }
+        if (bestCost != NULL) {
+            bestCost[m] = best;
+        }
+    }
+    free(polMode);
+    free(ring);
+    return DAO_SUCCESS;
+}
+
 /**
  * @brief Compute spot centroids using center-of-mass with thresholding.
  *
@@ -810,12 +1157,14 @@ int_fast8_t daoToolsLeakyModalIntegratorDouble(double* command, int nbVal, doubl
  *
  * - `cent[0 .. nSuba-1]`           : X centroids (cx), relative to ref X
  * - `cent[nSuba .. 2*nSuba-1]`     : Y centroids (cy), relative to ref Y
- * - `cent[2*nSuba .. 3*nSuba-1]`   : Total flux (denominator after thresholding)
+ * - `cent[2*nSuba .. 3*nSuba-1]`   : Flux = sum of the raw pixels of the subaperture
+ *                                    (no threshold): the light in it
  *
  * ### Notes
  * - Pixel coordinates are treated as integer indices.
  * - Subaperture bounds are closed intervals `[x1..x2]` and `[y1..y2]`.
- * - If the flux in a subaperture is zero, the centroid is set to `(0, 0)`.
+ * - No light (no pixel above @p threshold), or a flux below @p minFlux: the
+ *   centroid is `(0, 0)` -- no information, rather than noise.
  * - No bounds checking is performed on image edges.
  *
  * @param[in]  image      Pointer to the input image (row-major, float)
@@ -824,6 +1173,8 @@ int_fast8_t daoToolsLeakyModalIntegratorDouble(double* command, int nbVal, doubl
  * @param[in]  boxSize    Size of the square subaperture (pixels)
  * @param[in]  nSuba      Number of subapertures
  * @param[in]  threshold  Absolute pixel intensity threshold
+ * @param[in]  minFlux    Minimum flux of a subaperture (sum of its raw pixels) to
+ *                        compute its centroid; below it, `(0, 0)`. <= 0: no minimum
  * @param[out] cent       Output centroid array (size >= `3*nSuba`)
  *
  * @return DAO_SUCCESS on success
@@ -834,6 +1185,7 @@ int_fast8_t daoCentroidSpots(float* image,
     int boxSize,
     int nSuba,
     float threshold,
+    float minFlux,
     float* cent) {
     daoTrace("\n");
 
@@ -845,6 +1197,7 @@ int_fast8_t daoCentroidSpots(float* image,
     float xNumerator;
     float yNumerator;
     float denominator;
+    float flux;
     float pixel;
 
     /* Reference arrays (SoA layout) */
@@ -865,6 +1218,7 @@ int_fast8_t daoCentroidSpots(float* image,
         xNumerator = 0.0f;
         yNumerator = 0.0f;
         denominator = 0.0f;
+        flux = 0.0f;
 
         /* Compute subaperture bounds around reference position */
         x1 = (unsigned int)roundf(rx) - boxSize / 2;
@@ -876,6 +1230,7 @@ int_fast8_t daoCentroidSpots(float* image,
         for (x = x1; x <= x2; x++) {
             for (y = y1; y <= y2; y++) {
                 pixel = (float)image[y * imageSize + x];
+                flux += pixel;
 
                 /* Apply absolute threshold */
                 if (pixel < threshold) {
@@ -888,8 +1243,8 @@ int_fast8_t daoCentroidSpots(float* image,
             }
         }
 
-        /* Compute relative centroid if flux is non-zero */
-        if (denominator != 0.0f) {
+        /* Relative centroid, if the subaperture has light enough */
+        if (denominator != 0.0f && !(minFlux > 0.0f && flux < minFlux)) {
             cxOut[s] = xNumerator / denominator - rx;
             cyOut[s] = yNumerator / denominator - ry;
         }
@@ -899,7 +1254,7 @@ int_fast8_t daoCentroidSpots(float* image,
         }
 
         /* Store flux */
-        denOut[s] = denominator;
+        denOut[s] = flux;
     }
 
     return DAO_SUCCESS;
@@ -932,7 +1287,10 @@ int_fast8_t daoCentroidSpots(float* image,
  *
  * ### Notes
  * - Subaperture bounds are closed intervals `[x1..x2]` and `[y1..y2]`.
- * - If the thresholded weight is zero, the centroid is set to `(0, 0)`.
+ * - If the thresholded weight is zero, or the flux is below @p minFlux, the
+ *   centroid is set to `(0, 0)` -- no information, rather than noise. The
+ *   threshold is relative to the subaperture's own maximum, so on a dark
+ *   subaperture the noise itself passes it: @p minFlux is what rejects it.
  * - No bounds checking is performed on image edges.
  *
  * @param[in]  image      Pointer to the input image (row-major, float)
@@ -941,10 +1299,13 @@ int_fast8_t daoCentroidSpots(float* image,
  * @param[in]  boxSize    Size of the square subaperture (pixels)
  * @param[in]  nSuba      Number of subapertures
  * @param[in]  threshold  Relative threshold factor in [0..1] typically (multiplied by local max)
+ * @param[in]  minFlux    Minimum flux of a subaperture (sum of its raw pixels) to
+ *                        compute its centroid; below it, `(0, 0)`. <= 0: no minimum
  * @param[out] cent       Output array (size >= `4*nSuba`, layout described above)
  *
  * @return DAO_SUCCESS on success
  */
+DAO_STRICT_FP_BEGIN
 int_fast8_t daoCentroidSpotsRelative(float* image,
     int imageSizeX,
     int imageSizeY,
@@ -952,8 +1313,10 @@ int_fast8_t daoCentroidSpotsRelative(float* image,
     int boxSize,
     int nSuba,
     float threshold,
+    float minFlux,
     float* cent) {
     daoTrace("\n");
+    (void)imageSizeY; /* kept for signature symmetry with the other centroiders; box rows never cross imageSizeY */
     int x, y, x1, x2, y1, y2;
     float localMax = 0.0f;
     float relativeThreshold = 0.0f;
@@ -1027,8 +1390,8 @@ int_fast8_t daoCentroidSpotsRelative(float* image,
             }
         }
 
-        /* Compute relative centroid if weight is non-zero */
-        if (denominator != 0.0f) {
+        /* Relative centroid, if the subaperture has light enough */
+        if (denominator != 0.0f && !(minFlux > 0.0f && flux < minFlux)) {
             cxOut[s] = xNumerator / denominator - rx;
             cyOut[s] = yNumerator / denominator - ry;
         }
@@ -1044,6 +1407,172 @@ int_fast8_t daoCentroidSpotsRelative(float* image,
 
     return DAO_SUCCESS;
 }
+
+/**
+ * @brief daoCentroidSpotsRelative, faster: same arguments, same outputs, bit for bit.
+ *
+ * Computes exactly what daoCentroidSpotsRelative computes (same box
+ * round(ref) +- boxSize/2, local maximum, relative threshold, moments, minimum
+ * flux, outputs and SoA layouts: see it), with the same floating-point
+ * operations in the same order for each subaperture (x outer, y inner), so the
+ * results are identical to the last bit -- as long as the compiler keeps that
+ * order in both functions: both are compiled in a DAO_STRICT_FP region (no
+ * reassociation, no reciprocal, no fused multiply-add), whatever the flags of
+ * the library (-Ofast), on amd64 and arm64 alike.
+ *
+ * Faster because it processes DAO_CENTROID_LANES subapertures at a time (8 with
+ * AVX, else 4: one vector register): their
+ * boxes are copied once into a small tile laid out [pixel][lane], then both
+ * passes (local max, moments) run on contiguous lanes, independent of each
+ * other, that the compiler vectorises (SSE / AVX / AVX-512 on amd64, NEON / SVE
+ * on arm64). Plain portable C, no intrinsics: correct on any CPU, vectorised or
+ * not. Boxes larger than DAO_CENTROID_MAX_BOX px use daoCentroidSpotsRelative.
+ */
+/* lanes = one vector register of floats: 8 with AVX (amd64), 4 otherwise (SSE, arm64 NEON) */
+#if defined(__AVX__)
+#define DAO_CENTROID_LANES 8
+#else
+#define DAO_CENTROID_LANES 4
+#endif
+#define DAO_CENTROID_MAX_BOX 32
+int_fast8_t daoCentroidSpotsRelativeFast(float* image,
+    int imageSizeX,
+    int imageSizeY,
+    float* ref,
+    int boxSize,
+    int nSuba,
+    float threshold,
+    float minFlux,
+    float* cent) {
+    daoTrace("\n");
+    enum { NL = DAO_CENTROID_LANES };
+    const int span = 2 * (boxSize / 2);   /* x2 - x1, as daoCentroidSpotsRelative: box of span + 1 px */
+    const int w = span + 1;
+    if (w > DAO_CENTROID_MAX_BOX)
+        return daoCentroidSpotsRelative(image, imageSizeX, imageSizeY, ref, boxSize, nSuba, threshold, minFlux, cent);
+
+    const float* refX = ref;
+    const float* refY = ref + nSuba;
+    float* cxOut = cent;
+    float* cyOut = cent + nSuba;
+    float* fluxOut = cent + 2 * nSuba;
+    float* wOut = cent + 3 * nSuba;
+
+    /* the boxes of one group, [x offset][y offset][lane] (x outer, y inner: the order of the sums) */
+    float tile[DAO_CENTROID_MAX_BOX * DAO_CENTROID_MAX_BOX][NL] __attribute__((aligned(64)));
+
+    for (int s0 = 0; s0 < nSuba; s0 += NL) {
+        const int nl = (nSuba - s0 < NL) ? nSuba - s0 : NL;
+        float rx[NL], ry[NL], localMax[NL], relativeThreshold[NL], xf[NL], yf[NL];
+        float xNumerator[NL], yNumerator[NL], denominator[NL], flux[NL];
+        int x1[NL], y1[NL];
+
+        /* Lanes past the last subaperture repeat the last one (valid memory,
+         * results not stored). Bounds computed as in daoCentroidSpotsRelative. */
+        for (int l = 0; l < NL; l++) {
+            const int s = s0 + (l < nl ? l : nl - 1);
+            rx[l] = refX[s];
+            ry[l] = refY[s];
+            x1[l] = (unsigned int)roundf(rx[l]) - boxSize / 2;
+            y1[l] = (unsigned int)roundf(ry[l]) - boxSize / 2;
+        }
+        for (int dx = 0; dx < w; dx++)
+            for (int dy = 0; dy < w; dy++)
+                for (int l = 0; l < NL; l++)
+                    tile[dx * w + dy][l] = image[(y1[l] + dy) * imageSizeX + x1[l] + dx];
+
+#if defined(__GNUC__)
+        /* GCC / clang vector extensions (portable C, not intrinsics): AVX on
+         * amd64, NEON on arm64, scalar elsewhere. Element-wise IEEE operations
+         * only, nothing across lanes: each lane does exactly the sequence below. */
+        typedef float vlf __attribute__((vector_size(4 * DAO_CENTROID_LANES)));
+        typedef int   vli __attribute__((vector_size(4 * DAO_CENTROID_LANES)));
+        vlf lm = { 0 };
+        for (int k = 0; k < w * w; k++) {
+            vlf px;
+            memcpy(&px, tile[k], sizeof(px));
+            vli gt = px > lm;                                   /* max: pixel > localMax ? pixel : localMax */
+            lm = (vlf)(((vli)px & gt) | ((vli)lm & ~gt));
+        }
+        const vlf thr = threshold * lm;
+        vlf vflux = { 0 }, vden = { 0 }, vxn = { 0 }, vyn = { 0 };
+        vli vx1, vy1;
+        memcpy(&vx1, x1, sizeof(vx1));
+        memcpy(&vy1, y1, sizeof(vy1));
+        for (int dx = 0; dx < w; dx++) {
+            const vlf vxf = __builtin_convertvector(vx1 + dx, vlf);
+            for (int dy = 0; dy < w; dy++) {
+                const vlf vyf = __builtin_convertvector(vy1 + dy, vlf);
+                vlf px;
+                memcpy(&px, tile[dx * w + dy], sizeof(px));
+                vflux += px;
+                vli below = px < thr;                           /* pixel < thr ? 0 : pixel - thr */
+                vlf pt = (vlf)((vli)(px - thr) & ~below);
+                vden += pt;
+                vxn += pt * vxf;
+                vyn += pt * vyf;
+            }
+        }
+        memcpy(flux, &vflux, sizeof(vflux));
+        memcpy(denominator, &vden, sizeof(vden));
+        memcpy(xNumerator, &vxn, sizeof(vxn));
+        memcpy(yNumerator, &vyn, sizeof(vyn));
+        (void)localMax; (void)relativeThreshold; (void)xf; (void)yf;
+#else
+        /* Local max of the raw pixels (the order does not matter for a max) */
+        for (int l = 0; l < NL; l++)
+            localMax[l] = 0.0f;
+        for (int k = 0; k < w * w; k++)
+            for (int l = 0; l < NL; l++)
+                localMax[l] = (tile[k][l] > localMax[l]) ? tile[k][l] : localMax[l];
+
+        for (int l = 0; l < NL; l++) {
+            relativeThreshold[l] = threshold * localMax[l];
+            xNumerator[l] = 0.0f;
+            yNumerator[l] = 0.0f;
+            denominator[l] = 0.0f;
+            flux[l] = 0.0f;
+        }
+
+        /* Moments: for each lane, the operations of daoCentroidSpotsRelative in
+         * its order (x outer, y inner). Its weight and denominator are the same
+         * sum of the same values: one accumulator here, stored in both. */
+        for (int dx = 0; dx < w; dx++) {
+            for (int l = 0; l < NL; l++)
+                xf[l] = (float)(x1[l] + dx);
+            for (int dy = 0; dy < w; dy++) {
+                const float* pix = tile[dx * w + dy];
+                for (int l = 0; l < NL; l++) {
+                    yf[l] = (float)(y1[l] + dy);
+                    float pixel = pix[l];
+                    flux[l] += pixel;
+                    pixel = (pixel < relativeThreshold[l]) ? 0.0f : pixel - relativeThreshold[l];
+                    denominator[l] += pixel;
+                    xNumerator[l] += pixel * xf[l];
+                    yNumerator[l] += pixel * yf[l];
+                }
+            }
+        }
+#endif
+
+        for (int l = 0; l < nl; l++) {
+            const int s = s0 + l;
+            if (denominator[l] != 0.0f && !(minFlux > 0.0f && flux[l] < minFlux)) {
+                cxOut[s] = xNumerator[l] / denominator[l] - rx[l];
+                cyOut[s] = yNumerator[l] / denominator[l] - ry[l];
+            }
+            else {
+                cxOut[s] = 0.0f;
+                cyOut[s] = 0.0f;
+            }
+            fluxOut[s] = flux[l];
+            wOut[s] = denominator[l];
+        }
+    }
+
+    return DAO_SUCCESS;
+}
+DAO_STRICT_FP_END
 
 /**
  * @brief Compute centroids relative to reference positions using a *relative* threshold.
@@ -1072,7 +1601,10 @@ int_fast8_t daoCentroidSpotsRelative(float* image,
  *
  * ### Notes
  * - Subaperture bounds are closed intervals `[x1..x2]` and `[y1..y2]`.
- * - If the thresholded weight is zero, the centroid is set to `(0, 0)`.
+ * - If the thresholded weight is zero, or the flux is below @p minFlux, the
+ *   centroid is set to `(0, 0)` -- no information, rather than noise. The
+ *   threshold is relative to the subaperture's own maximum, so on a dark
+ *   subaperture the noise itself passes it: @p minFlux is what rejects it.
  * - No bounds checking is performed on image edges.
  *
  * @param[in]  image      Pointer to the input image (row-major, float)
@@ -1081,6 +1613,8 @@ int_fast8_t daoCentroidSpotsRelative(float* image,
  * @param[in]  boxSize    Size of the square subaperture (pixels)
  * @param[in]  nSuba      Number of subapertures
  * @param[in]  threshold  Relative threshold factor in [0..1] typically (multiplied by local max)
+ * @param[in]  minFlux    Minimum flux of a subaperture (sum of its raw pixels) to
+ *                        compute its centroid; below it, `(0, 0)`. <= 0: no minimum
  * @param[out] cent       Output array (size >= `4*nSuba`, layout described above)
  *
  * @return DAO_SUCCESS on success
@@ -1093,8 +1627,10 @@ int_fast8_t daoCentroidSpotsRelativeRef(float* image,
     int boxSize,
     int nSuba,
     float threshold,
+    float minFlux,
     float* cent) {
     daoTrace("\n");
+    (void)imageSizeY; /* kept for signature symmetry with the other centroiders; box rows never cross imageSizeY */
     int x, y, x1, x2, y1, y2;
     float localMax = 0.0f;
     float relativeThreshold = 0.0f;
@@ -1171,8 +1707,8 @@ int_fast8_t daoCentroidSpotsRelativeRef(float* image,
             }
         }
 
-        /* Compute relative centroid if weight is non-zero */
-        if (denominator != 0.0f) {
+        /* Relative centroid, if the subaperture has light enough */
+        if (denominator != 0.0f && !(minFlux > 0.0f && flux < minFlux)) {
             cxOut[s] = xNumerator / denominator - cx - refX[s];
             cyOut[s] = yNumerator / denominator - cy - refY[s];
         }
@@ -1280,7 +1816,16 @@ static float daoCentroidCorrSum(const float* image, int imageSizeX,
  * The output array @p cent must contain at least `3 * nSuba` elements:
  * - `cent[0 .. nSuba-1]`           : X centroids (cx), relative to ref X
  * - `cent[nSuba .. 2*nSuba-1]`     : Y centroids (cy), relative to ref Y
- * - `cent[2*nSuba .. 3*nSuba-1]`   : Correlation peak value (quality/flux diagnostic)
+ * - `cent[2*nSuba .. 3*nSuba-1]`   : Flux = sum of the raw pixels of the subaperture
+ *                                    window (no threshold): the light in it
+ *
+ * ### No light
+ * - No light (no pixel above @p threshold overlaps the template: the
+ *   correlation is 0 everywhere), or a flux below @p minFlux: the centroid is
+ *   `(0, 0)`. Without this, a flat zero correlation picks the first shift
+ *   searched, `(-searchRange, -searchRange)`: a large, constant false slope.
+ * - A flux below @p minFlux also skips the search (no cost).
+ * - The reference templates are assumed non-negative (spot images).
  *
  * ### Notes
  * - Subaperture bounds are closed intervals; no bounds checking is performed
@@ -1301,6 +1846,8 @@ static float daoCentroidCorrSum(const float* image, int imageSizeX,
  * @param[in]  nSuba       Number of subapertures
  * @param[in]  searchRange Integer pixel search half-range for the correlation peak
  * @param[in]  threshold   Absolute pixel intensity threshold applied to the observed image
+ * @param[in]  minFlux     Minimum flux of a subaperture (sum of its raw pixels) to
+ *                         compute its centroid; below it, `(0, 0)`. <= 0: no minimum
  * @param[out] cent        Output array (size >= `3*nSuba`, layout described above)
  *
  * @return DAO_SUCCESS on success, DAO_ERROR if searchRange is out of range
@@ -1314,8 +1861,10 @@ int_fast8_t daoCentroidSpotsCorrelation(float* image,
     int nSuba,
     int searchRange,
     float threshold,
+    float minFlux,
     float* cent) {
     daoTrace("\n");
+    (void)imageSizeY; /* kept for signature symmetry with the other centroiders; box rows never cross imageSizeY */
 
     if (searchRange < 0 || searchRange > DAO_CENTROID_CORR_MAX_SEARCH_RANGE) {
         daoError("daoCentroidSpotsCorrelation: searchRange=%d out of range [0..%d]\n",
@@ -1332,12 +1881,27 @@ int_fast8_t daoCentroidSpotsCorrelation(float* image,
     /* Output arrays (SoA layout) */
     float* cxOut   = cent;
     float* cyOut   = cent + nSuba;
-    float* peakOut = cent + 2 * nSuba;
+    float* fluxOut = cent + 2 * nSuba;
 
     for (int s = 0; s < nSuba; ++s) {
         const int x0 = (int)roundf(refX[s]) - boxSize / 2;
         const int y0 = (int)roundf(refY[s]) - boxSize / 2;
         const float* subRef = refImage + (size_t)s * boxSize * boxSize;
+
+        /* The light in the subaperture: its raw pixels, at no shift */
+        float flux = 0.0f;
+        for (int i = 0; i < boxSize; ++i) {
+            const float* imRow = image + (size_t)(y0 + i) * imageSizeX + x0;
+            for (int j = 0; j < boxSize; ++j) {
+                flux += imRow[j];
+            }
+        }
+        fluxOut[s] = flux;
+        if (minFlux > 0.0f && flux < minFlux) {
+            cxOut[s] = 0.0f;                       /* too little light: no information */
+            cyOut[s] = 0.0f;
+            continue;
+        }
 
         float peak = -INFINITY;
         int bestDx = 0, bestDy = 0;
@@ -1418,9 +1982,16 @@ int_fast8_t daoCentroidSpotsCorrelation(float* image,
             }
         }
 
-        cxOut[s]   = (float)bestDx + subDx;
-        cyOut[s]   = (float)bestDy + subDy;
-        peakOut[s] = peak;
+        if (peak <= 0.0f) {
+            /* no light anywhere in the search: the correlation is flat (0),
+             * its "peak" is only the first shift searched */
+            cxOut[s] = 0.0f;
+            cyOut[s] = 0.0f;
+        }
+        else {
+            cxOut[s] = (float)bestDx + subDx;
+            cyOut[s] = (float)bestDy + subDy;
+        }
     }
 
     return DAO_SUCCESS;
@@ -1475,30 +2046,37 @@ int_fast8_t daoCentroidSpotsCorrelation(float* image,
  * @param[in]     imageSizeX     Image width (pixels)
  * @param[in]     imageSizeY     Image height (pixels), unused (kept for API symmetry)
  * @param[in]     ref            Subaperture reference positions (SoA, size `2*nSuba`)
- * @param[in]     cent           This frame's centroid output; only cx/cy (the
- *                                first `2*nSuba` elements, SoA) are read
+ * @param[in]     cent           This frame's centroid output: cx/cy (the first
+ *                                `2*nSuba` elements, SoA) and the flux (the third
+ *                                `nSuba`, with @p minFlux)
  * @param[in]     boxSize        Size of the square subaperture / reference template (pixels)
  * @param[in]     nSuba          Number of subapertures
  * @param[in]     threshold      Absolute pixel intensity threshold applied to the observed window
  * @param[in]     alpha          EMA rate in (0, 1]; new = (1-alpha)*old + alpha*aligned_obs.
  *                                Larger tracks faster but is noisier. alpha <= 0 is a no-op.
+ * @param[in]     minFlux        Subapertures whose flux (cent's third row) is below it
+ *                                keep their reference: a dark subaperture must not fade
+ *                                its template. <= 0: every subaperture is updated
  * @param[in,out] refImageInOut  Reference template stack updated in place (same
  *                                per-subaperture stacked layout as
  *                                daoCentroidSpotsCorrelation's refImage: size `nSuba*boxSize*boxSize`)
  */
 void daoCentroidSpotsUpdateReference(const float* image, int imageSizeX, int imageSizeY,
     const float* ref, const float* cent, int boxSize, int nSuba,
-    float threshold, float alpha, float* refImageInOut) {
+    float threshold, float alpha, float minFlux, float* refImageInOut) {
     daoTrace("\n");
+    (void)imageSizeY; /* kept for signature symmetry with the other centroiders; box rows never cross imageSizeY */
     if (alpha <= 0.0f) return;
 
     const float* refX = ref;
     const float* refY = ref + nSuba;
     const float* cxIn = cent;
     const float* cyIn = cent + nSuba;
+    const float* fluxIn = cent + 2 * nSuba;
     const int maxShift = boxSize / 4;
 
     for (int s = 0; s < nSuba; ++s) {
+        if (minFlux > 0.0f && fluxIn[s] < minFlux) continue;   /* too dark: keep the reference */
         int shiftX = (int)roundf(cxIn[s]);
         int shiftY = (int)roundf(cyIn[s]);
         if (shiftX >  maxShift) shiftX =  maxShift;
@@ -1524,17 +2102,20 @@ void daoCentroidSpotsUpdateReference(const float* image, int imageSizeX, int ima
 /** @brief Double-precision counterpart of daoCentroidSpotsUpdateReference. */
 void daoCentroidSpotsUpdateReferenceDouble(const double* image, int imageSizeX, int imageSizeY,
     const double* ref, const double* cent, int boxSize, int nSuba,
-    double threshold, double alpha, double* refImageInOut) {
+    double threshold, double alpha, double minFlux, double* refImageInOut) {
     daoTrace("\n");
+    (void)imageSizeY; /* kept for signature symmetry with the other centroiders; box rows never cross imageSizeY */
     if (alpha <= 0.0) return;
 
     const double* refX = ref;
     const double* refY = ref + nSuba;
     const double* cxIn = cent;
     const double* cyIn = cent + nSuba;
+    const double* fluxIn = cent + 2 * nSuba;
     const int maxShift = boxSize / 4;
 
     for (int s = 0; s < nSuba; ++s) {
+        if (minFlux > 0.0 && fluxIn[s] < minFlux) continue;    /* too dark: keep the reference */
         int shiftX = (int)round(cxIn[s]);
         int shiftY = (int)round(cyIn[s]);
         if (shiftX >  maxShift) shiftX =  maxShift;
@@ -1731,7 +2312,7 @@ int_fast8_t daoToolsShmExtract(IMAGE* inShm, IMAGE* maskShm, IMAGE* outShm) {
             }
         }
     }
-    daoShmImagePart2ShmFinalize(&outShm[0]);
+    daoShmSetDataPartFinalize(&outShm[0]);
 
     return DAO_SUCCESS;
 }
@@ -1761,7 +2342,7 @@ int_fast8_t daoToolsShmSubstractExtractFinalize(IMAGE *inAShm,
     {
         return DAO_ERROR;
     }
-    daoShmImagePart2ShmFinalize(&outShm[0]);
+    daoShmSetDataPartFinalize(&outShm[0]);
 
     return DAO_SUCCESS;
 }
@@ -2183,7 +2764,7 @@ int_fast8_t daoToolsShmSubstractExtractDualNormFinalize(IMAGE *inAShm,
     {
         return DAO_ERROR;
     }
-    daoShmImagePart2ShmFinalize(&outShm[0]);
+    daoShmSetDataPartFinalize(&outShm[0]);
 
     return DAO_SUCCESS;
 }
@@ -2403,7 +2984,7 @@ int_fast8_t daoToolsShmSubstractExtractNormAFinalize(IMAGE *inAShm,
     {
         return DAO_ERROR;
     }
-    daoShmImagePart2ShmFinalize(&outShm[0]);
+    daoShmSetDataPartFinalize(&outShm[0]);
 
     return DAO_SUCCESS;
 }
@@ -2512,7 +3093,7 @@ static int daoToolsValidIdx(IMAGE *maskShm, int inSize, const int **idxOut)
                 O[i] = (A[k] - B[k]) * inv;
             }
         }
-        daoShmImagePart2ShmFinalize(&outShm[0]);
+        daoShmSetDataPartFinalize(&outShm[0]);
         return DAO_SUCCESS;
     }
 
@@ -2701,7 +3282,7 @@ static int daoToolsValidIdx(IMAGE *maskShm, int inSize, const int **idxOut)
             }
         }
     }
-    daoShmImagePart2ShmFinalize(&outShm[0]);
+    daoShmSetDataPartFinalize(&outShm[0]);
 
     return DAO_SUCCESS;
 }
@@ -2746,7 +3327,7 @@ int_fast8_t daoToolsShmSubstractExtractNormImage(IMAGE* inAShm, IMAGE* inBShm, I
                 O[i] = A[j] * inv - B[j];
             }
         }
-        daoShmImagePart2ShmFinalize(&outShm[0]);
+        daoShmSetDataPartFinalize(&outShm[0]);
         return DAO_SUCCESS;
     }
 
@@ -2907,7 +3488,7 @@ int_fast8_t daoToolsShmSubstractExtractNormImage(IMAGE* inAShm, IMAGE* inBShm, I
         return DAO_ERROR;
     }
 
-    daoShmImagePart2ShmFinalize(&outShm[0]);
+    daoShmSetDataPartFinalize(&outShm[0]);
 
     return DAO_SUCCESS;
 }
@@ -3416,7 +3997,7 @@ int_fast8_t daoDmCombine(IMAGE **imageCube, IMAGE *image, int nbChannel, int nbV
         }
     }
 
-    daoShmImagePart2ShmFinalize(image);
+    daoShmSetDataPartFinalize(image);
 
     return DAO_SUCCESS;
 }
@@ -3456,13 +4037,16 @@ int_fast8_t daoShmCopyToPosition(IMAGE *imageIn, IMAGE *imageOut,
     imageOut->md[0].write = 0;
 
     if (finalize == 1) {
-        daoShmImagePart2ShmFinalize(imageOut);
+        daoShmSetDataPartFinalize(imageOut);
     }
 
     return DAO_SUCCESS;
 }
 
 #ifdef __APPLE__
+
+/* Deprecated stand-ins (see daoTools.h), kept for the programs of other repositories still
+ * calling these directly; daoTools itself uses daoThread.h. */
 
 #include <errno.h>
 #include <stdio.h>
@@ -3556,43 +4140,13 @@ int clock_nanosleep(clockid_t clock_id, int flags, const struct timespec *reques
 #endif // __APPLE__
 
 /**
- * @brief Attempt to enable real-time scheduling for the current process.
+ * @brief A real-time program's start: memory locked and the calling thread at rt_priority
+ * (daoProcessRtSetup, daoThread.h), then denormals flushed to zero (no FP stalls in the loop).
  *
- * The function first locks current and future mappings into memory, then tries
- * to switch the process to `SCHED_FIFO` with the requested priority.
- *
- * @param rt_priority Requested real-time FIFO priority.
+ * @param rt_priority Requested real-time priority.
  */
 void daoRtSetup(int rt_priority)
 {
-    struct sched_param sp;
-    int policy;
-    int cur_prio;
-
-    /* Lock memory to avoid major page-fault jitter */
-    if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
-        daoTrace("mlockall failed: %s\n", strerror(errno));
-    }
-
-    /* Flush subnormals to zero: no denormal FP stalls in the RT loop */
+    daoProcessRtSetup(rt_priority);
     daoToolsEnableFTZ();
-
-    /* Try to switch to RT FIFO */
-    memset(&sp, 0, sizeof(sp));
-    sp.sched_priority = rt_priority;
-
-    if (sched_setscheduler(0, SCHED_FIFO, &sp) != 0) {
-        daoTrace("sched_setscheduler(SCHED_FIFO,%d) failed: %s\n",
-            rt_priority, strerror(errno));
-        return;
-    }
-
-    /* Report what we actually got */
-    policy = sched_getscheduler(0);
-    cur_prio = sched_getparam(0, &sp) == 0 ? sp.sched_priority : -1;
-
-    if (policy == SCHED_FIFO)
-        daoTrace("RT enabled: SCHED_FIFO prio=%d\n", cur_prio);
-    else
-        daoTrace("RT not FIFO: policy=%d prio=%d\n", policy, cur_prio);
 }

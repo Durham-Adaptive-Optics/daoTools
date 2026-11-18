@@ -12,7 +12,6 @@
 #include <string.h>
 #include <math.h>
 #include <semaphore.h>
-#include <sched.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -23,11 +22,8 @@
 #include <limits.h>
 #include <sys/file.h>
 #include <errno.h>
-#include <sys/mman.h>
-#include <sched.h>
 #include <semaphore.h>
 #include <sys/time.h>
-#include <pthread.h>
 
 #include "dao.h"
 #include "daoTools.h"
@@ -45,11 +41,11 @@ double tnowdouble;
 double tlastupdatedouble;
 
 
-char inShmName[32];
-int semNb = 0;
-char ffShmName[32];
-char bgShmName[32];
-char calShmName[32];
+char inShmName[DAO_SHM_NAME_LEN];
+int semNb = DAO_SEM_AUTO;   // -s: a fixed semaphore; default: one of its own
+char ffShmName[DAO_SHM_NAME_LEN];
+char bgShmName[DAO_SHM_NAME_LEN];
+char calShmName[DAO_SHM_NAME_LEN];
 
 static int   		end     = 0;		           // termination flag
 // termination function for SIGINT callback
@@ -61,22 +57,35 @@ static void endme(int _a)
 
 /*--------------------------------------------------------------------------*/
 /* Real-time tuning knobs - same pattern already used/validated in daoMvM.c */
-#define CAL_PRINT_EVERY 2000     /* throttle telemetry: print once every N iterations */
 static int rtCpu = -1;           /* CPU core to pin the RT thread to (-1 = do not pin) */
 
 static void calSetRtAffinity(int cpu)
 {
-#ifdef __linux__
-    cpu_set_t cpuset;
-    CPU_ZERO(&cpuset);
-    CPU_SET(cpu, &cpuset);
-    if (pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &cpuset) != 0)
-        daoError("pthread_setaffinity_np(cpu=%d) failed\n", cpu);
-    else
+    if (daoThreadPin(NULL, cpu) == DAO_SUCCESS)    /* says why when it cannot */
         daoInfo("RT thread pinned to CPU %d\n", cpu);
-#else
-    daoInfo("CPU affinity not supported on this platform (cpu=%d ignored)\n", cpu);
-#endif
+}
+
+/*--------------------------------------------------------------------------*/
+/* Read one byte of each page of an SHM's data: the pages are mapped in before the
+ * first frame, and nothing is written or published. */
+static void faultIn(IMAGE *shm)
+{
+    size_t es;
+    switch (shm[0].md[0].atype)
+    {
+        case _DATATYPE_UINT8: case _DATATYPE_INT8: es = 1; break;
+        case _DATATYPE_UINT16: case _DATATYPE_INT16: es = 2; break;
+        case _DATATYPE_UINT64: case _DATATYPE_INT64: case _DATATYPE_DOUBLE: es = 8; break;
+        default: es = 4; break;
+    }
+    const volatile char *p = (const volatile char *) shm[0].array.V;
+    size_t bytes = (size_t) shm[0].md[0].nelement * es;
+    char acc = 0;
+    for (size_t i = 0; i < bytes; i += 4096)
+        acc ^= p[i];
+    if (bytes > 0)
+        acc ^= p[bytes - 1];
+    (void) acc;
 }
 
 /*--------------------------------------------------------------------------*/
@@ -84,24 +93,24 @@ static char	*sArgv0=NULL;					/* name of executable */
 
 static void ShowHelp(void)
 {
-    daoInfo("%s of " __DATE__ " at " __TIME__ "\n",sArgv0);
-    daoInfo("   arguments:\n");
-    daoInfo("   -h               display this message and exit\n");
-    daoInfo("   -d               display program debug output\n");
-    daoInfo("   -S               list of SHM (full path separated by space)\n");
-    daoInfo("   -s               semaphore number\n");
-    daoInfo("   -C <cpu>         pin the real-time thread to CPU core <cpu>\n");
-    daoInfo("   -L               start real-time loop\n");
-    daoInfo("   usage (options must precede -L):\n");
-    daoInfo("   -S <input SHM> <flatfield SHM> <background SHM> <output SHM> -s <semNb> [-C <cpu>] -L\n");
-    daoInfo("\n");
+    printf("%s of " __DATE__ " at " __TIME__ "\n", sArgv0);
+    printf("   arguments:\n");
+    printf("   -h               display this message and exit\n");
+    printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
+    printf("   -S               list of SHM (full path separated by space)\n");
+    printf("   -s <semNb>       a fixed semaphore to wait on (default: one of its own)\n");
+    printf("   -C <cpu>         pin the real-time thread to CPU core <cpu>\n");
+    printf("   -L               start the real-time loop (after the other options)\n");
+    printf("   usage (options must precede -L):\n");
+    printf("   -S <input SHM> <flatfield SHM> <background SHM> <output SHM> [-s <semNb>] [-C <cpu>] -L\n");
+    printf("\n");
 }
 
 /*--------------------------------------------------------------------------*/
 static int realTimeLoop()
 {
     // register interrupt signal to terminate the main loop
-    signal(SIGINT, endme);
+    daoToolsOnExitSignals(endme);   // Ctrl+C, kill, tmux kill-session
 
     if (rtCpu >= 0)
         calSetRtAffinity(rtCpu);
@@ -115,41 +124,32 @@ static int realTimeLoop()
     ffShm = (IMAGE*) malloc(sizeof(IMAGE));
     bgShm = (IMAGE*) malloc(sizeof(IMAGE));
     calShm = (IMAGE*) malloc(sizeof(IMAGE));
-    daoShmShm2Img(inShmName, &inShm[0]);
-    daoShmShm2Img(ffShmName, &ffShm[0]);
-    daoShmShm2Img(bgShmName, &bgShm[0]);
-    daoShmShm2Img(calShmName, &calShm[0]);
+    daoToolsShmOpen(inShmName, &inShm[0]);
+    daoToolsShmOpen(ffShmName, &ffShm[0]);
+    daoToolsShmOpen(bgShmName, &bgShm[0]);
+    daoToolsShmOpen(calShmName, &calShm[0]);
 
     daoInfo("Starting loop, %s/%s \n",inShmName, calShmName);
     fflush(stdout);
-    int inSize = inShm[0].md[0].size[0]*inShm[0].md[0].size[1];
-    struct timespec t[3];
-    struct timespec timeout;
-    double elapsedTime;
-    double calTime;
-    int waitCounter = 0;
     usleep(2000000);
 
-    // Fault in the in/ff/bg/cal buffers and run the calibration once so the
-    // first real frame doesn't pay page-fault / lazy-init jitter (same
-    // reasoning as daoMvM's matrix fault-in before its loop).
-    if (calShm[0].md[0].atype == _DATATYPE_FLOAT)
-        daoToolsShmCalibrate(inShm, ffShm, bgShm, calShm);
-    else
-        daoToolsShmCalibrate64(inShm, ffShm, bgShm, calShm);
+    // Fault in the in/ff/bg/cal buffers so the first real frame doesn't pay
+    // page-fault jitter (as daoMvM's matrix fault-in before its loop). Read
+    // only: a calibration here would publish a frame of the stale image, which
+    // the processes already waiting downstream would take for a real one.
+    faultIn(inShm);
+    faultIn(ffShm);
+    faultIn(bgShm);
+    faultIn(calShm);
 
-    unsigned long iter = 0;
-    double calAccum = 0.0, fpsAccum = 0.0;
 
-    clock_gettime(CLOCK_MONOTONIC, &t[1]);
+    daoToolsLoopStatus status;
+    daoToolsLoopStatusInit(&status);
     while (end ==0)
     {
-        t[0] = t[1];
-        clock_gettime(CLOCK_REALTIME, &timeout);   // sem_timedwait deadline is CLOCK_REALTIME
-        timeout.tv_sec += 1; // 1 second timeout
-        if (daoShmWaitForSemaphoreTimeout(inShm, semNb, &timeout) != DAO_TIMEOUT)
+        if (daoToolsWait(inShm, semNb, 1.0) == DAO_SUCCESS)
         {
-            clock_gettime(CLOCK_MONOTONIC, &t[2]);
+            daoToolsLoopStatusStart(&status);
             if (calShm[0].md[0].atype == _DATATYPE_FLOAT)
             {
                 daoToolsShmCalibrate(inShm, ffShm, bgShm, calShm);
@@ -159,43 +159,23 @@ static int realTimeLoop()
                 daoToolsShmCalibrate64(inShm, ffShm, bgShm, calShm);
             }
 
-            clock_gettime(CLOCK_MONOTONIC, &t[1]);
-            elapsedTime = (t[1].tv_sec - t[0].tv_sec) * 1e3;
-            elapsedTime += (t[1].tv_nsec - t[0].tv_nsec) / 1e6;
-            calTime = (t[1].tv_sec - t[2].tv_sec) * 1e3;
-            calTime += (t[1].tv_nsec - t[2].tv_nsec) / 1e6;
-
-            // Accumulate telemetry and print only once every CAL_PRINT_EVERY
-            // frames: a per-iteration write() syscall was the main source of
-            // jitter/latency when the same pattern was fixed in daoMvM.
-            calAccum += calTime;
-            fpsAccum += (elapsedTime > 0.0) ? 1e3 / elapsedTime : 0.0;
-            if (++iter % CAL_PRINT_EVERY == 0)
-            {
-                printf("\rcal time = %8.3f us, fps = %8.3f Hz (avg/%d), %d   ",
-                       1000 * calAccum / CAL_PRINT_EVERY,
-                       fpsAccum / CAL_PRINT_EVERY,
-                       CAL_PRINT_EVERY,
-                       inSize);
-                fflush(stdout);
-                calAccum = 0.0;
-                fpsAccum = 0.0;
-            }
+            daoToolsLoopStatusEnd(&status, NULL);
         }
         else
         {
-            waitCounter += 1;
-            printf("\rWAIT %d", waitCounter);
-            fflush(stdout);
+            daoToolsLoopStatusWait(&status);
         }
     }
+    printf("\n");
 
 
     daoInfo("EXITING MAIN LOOP\n");
-    fflush(stdout);
 
 
-
+    daoToolsShmRelease(&inShm);
+    daoToolsShmRelease(&ffShm);
+    daoToolsShmRelease(&bgShm);
+    daoToolsShmRelease(&calShm);
     return 0;
 }
 
@@ -222,40 +202,42 @@ static void DecodeArgs(int argc, char **argv)
             case 'h':	
                         ShowHelp(); 
                         exit(0);
-            case 'd':	
-                        (void)sscanf(*argv++,"%d",&daoLogLevel); argc -= 1;
-                        break;
+            case 'd':
+                daoLogLevel = daoToolsArgInt(&argc, &argv, str);
+                break;
             case 'l':
-                        daoInfo("%s\n",*argv);
-                        argv += 1; argc -= 1;
-                        break;
+                daoInfo("%s\n", daoToolsArgValue(&argc, &argv, str));
+                break;
             case 'u':
-                        (void)sscanf(*argv++,"%d",&a1); argc -= 1;
-                        daoDebug("will sleep for %d usec\n",a1);
-                        (void)usleep(a1);
-                        break;
-                        break;
+                a1 = daoToolsArgInt(&argc, &argv, str);
+                daoDebug("will sleep for %d usec\n", a1);
+                (void)usleep(a1);
+                break;
+                break;
             case 'S':
-                    	(void)sscanf(*argv++,"%s",inShmName); argc -= 1;
-                    	(void)sscanf(*argv++,"%s",ffShmName); argc -= 1;
-                    	(void)sscanf(*argv++,"%s",bgShmName); argc -= 1;
-                    	(void)sscanf(*argv++,"%s",calShmName); argc -= 1;
-                        daoInfo("image in         : %s\n", inShmName);
-                        daoInfo("flat field       : %s\n", ffShmName);
-                        daoInfo("background       : %s\n", bgShmName);
-                        daoInfo("calibrated image : %s\n", calShmName);
-                        break;
+                daoToolsArgNameNext(&argc, &argv, str, inShmName, sizeof inShmName);
+                daoToolsArgNameNext(&argc, &argv, str, ffShmName, sizeof ffShmName);
+                daoToolsArgNameNext(&argc, &argv, str, bgShmName, sizeof bgShmName);
+                daoToolsArgNameNext(&argc, &argv, str, calShmName, sizeof calShmName);
+                daoInfo("image in         : %s\n", inShmName);
+                daoInfo("flat field       : %s\n", ffShmName);
+                daoInfo("background       : %s\n", bgShmName);
+                daoInfo("calibrated image : %s\n", calShmName);
+                break;
             case 's':
-                        (void)sscanf(*argv++,"%d", &semNb); argc -= 1;
-                        daoInfo("inputShm sem     : %d \n", semNb);
-                        break;
+                semNb = daoToolsArgInt(&argc, &argv, str);
+                daoInfo("inputShm sem     : %d \n", semNb);
+                break;
             case 'C':
-                        (void)sscanf(*argv++,"%d", &rtCpu); argc -= 1;
-                        daoInfo("RT thread CPU    : %d \n", rtCpu);
-                        break;
+                rtCpu = daoToolsArgInt(&argc, &argv, str);
+                daoInfo("RT thread CPU    : %d \n", rtCpu);
+                break;
             case 'L':
                         daoInfo("Apply Falt and Background from SHM real time control\n");
-                        realTimeLoop();
+                        if (realTimeLoop() != 0)         /* could not start, or failed (see above) */
+                        {
+                            exit(EXIT_FAILURE);
+                        }
                         break;
             default:
                         daoError("Do not know arg '%s'\n",str);
@@ -273,19 +255,19 @@ int main(int argc, char **argv)
      **	Fetch the arguments and do what is requested
      */
 {
-    int RT_priority = 93; //any number from 0-99
-    struct sched_param schedpar;
-
-    schedpar.sched_priority = RT_priority;
     // r = seteuid(euid_called); //This goes up to maximum privileges
-    sched_setscheduler(0, SCHED_FIFO, &schedpar); //other option is SCHED_RR, might be faster
+    daoThreadSetRtPriority(NULL, 93); //any number from 0-99; falls back + warns if not permitted
     // r = seteuid(euid_real);//Go back to normal privileges
 
     // Lock the address space in RAM: a page fault inside the loop is unbounded jitter.
-    if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0)
-        daoWarning("mlockall failed: run scripts/daoToolSetCap to grant RT capabilities. Continuing, but not optimized for real-time.\n");
+    daoMemLock();
 
     sArgv0 = *argv;
+    if (argc < 2)
+    {                    /* nothing to do: say how */
+        ShowHelp();
+        return 1;
+    }
 
     DecodeArgs(argc,argv);
 
