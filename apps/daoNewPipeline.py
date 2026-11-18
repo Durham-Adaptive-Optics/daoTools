@@ -1,23 +1,32 @@
 #!/usr/bin/env python3
 """
-daoNewPipeline.py — generate a baseline AO RTC pipeline project.
+daoNewPipeline.py — generate a baseline AO real-time pipeline project.
 
-Reads a small YAML description of a WFS (pyramid or Shack-Hartmann) and a DM,
-then stamps out one of the skeletons in ``daoTools/templates/`` into a new
+Reads a small YAML description of a WFS (pyramid or Shack-Hartmann) and a DM and
+stamps out one of the skeletons in ``daoTools/templates/`` into a new,
 self-contained project folder (wscript, apps/, scripts/, gui/, config/,
-README.md, .gitignore) that follows the same layout as rama, redwoods,
-daoPapyrus and daoMiniMatto — ready to ``git init`` and commit.
+README.md, .gitignore), ready to ``git init`` and commit.
 
-The generated pipeline is wired end-to-end using only the generic daoTools
-binaries (daoClock, daoRandImageU16Write, daoCalIntensityNorm or
-daoComputeCentroids.py, daoMvM, daoLeakyIntegrator) so it runs immediately in
-simulation, with zero-filled I2M/M2A placeholders. Everything
-instrument-specific (real cameras, calibration, custom controllers) is left
-for you to add on top of this baseline.
+The pipeline is made of generic daoTools programs only, so it runs at once in
+simulation:
 
-With --twin it also stamps out the OOPAO numerical-twin project (templates/twin)
-into <output>Twin: a pure-OOPAO bench simulator that reads DM commands and
-writes the WFS image over DAO shared memory, with a turbulence emulator.
+    pyramid         daoCalIntensityNorm -> daoMvM (I2M) -> daoLeakyIntegrator
+                    -> daoMvM (M2A) -> daoShmCombiner
+    Shack-Hartmann  daoPixelCalibrate -> daoComputeCentroidRelativeRef
+                    -> daoMvM (I2M) -> daoLeakyIntegrator -> daoMvM (M2A)
+                    -> daoShmCombiner
+
+Its start script runs the chain as one process per stage (each MVM on the CPU or
+a GPU), as one daoCpuPipeline process, or on a GPU with daoGpuPipeline (one CUDA
+graph per frame, or one process per stage), with each real-time process pinned to
+a CPU of its own. Calibration tools (background, reference, valid pixels or
+sub-apertures, interaction matrix) and PyQt GUIs come with it. I2M starts at
+zero; everything instrument-specific (cameras, DM drivers, custom controllers)
+is left to add on top.
+
+With --twin it also stamps out the OOPAO numerical twin (templates/twin) into
+<output>Twin: a bench simulator that reads the DM command and writes the WFS
+and science images over DAO shared memory, with a turbulence emulator.
 
 Usage:
     daoNewPipeline.py myConfig.yaml [-o OUTPUT_DIR] [--twin] [--git-init]
@@ -63,15 +72,17 @@ project:
 
 wfs:
   type: pyramid       # pyramid | shack_hartmann
-  sizeX: 256
-  sizeY: 256
-  nSignal: 4096       # number of valid pixels used for the WFS signal
-  nModes: 100
+  sizeX: 128          # frame width (pixels)
+  sizeY: 128          # frame height (pixels)
+  nModes: 80          # modes reconstructed (columns of M2A), fewer than the actuators
+  # the valid pixels (the signal) are measured with myWfsValidPix.py; until then
+  # every pixel of the frame is used
 
 dm:
-  nActuators: 97
+  nActuators: 97      # dm.map gives their layout (default: ALPAO DM97-15)
 
 loop:
+  rateHz: 500         # frame rate of the --random source
   gain: 0.3
   leak: 0.999
 """,
@@ -82,14 +93,20 @@ project:
 
 wfs:
   type: shack_hartmann
-  nbSuba: 16           # subapertures per side
-  subaSize: 16         # pixels per subaperture (WFS image is nbSuba*subaSize square)
-  nModes: 100
+  nbSuba: 16          # sub-apertures across (the frame is nbSuba*subaSize square)
+  subaSize: 8         # pixels per sub-aperture
+  nModes: 80          # modes reconstructed (columns of M2A), fewer than the actuators
+  obstruction: 0.0    # central obstruction (fraction of the diameter)
+  lightRatio: 0.5     # a sub-aperture is valid with this fraction inside the pupil
+                      # (or measured with myWfsValidPix.py)
+  threshold: 0.1      # centroider threshold, fraction of each spot's maximum
+  minFlux: 0.0        # sub-apertures with less flux give slopes (0, 0)
 
 dm:
-  nActuators: 97
+  nActuators: 97      # dm.map gives their layout (default: ALPAO DM97-15)
 
 loop:
+  rateHz: 500         # frame rate of the --random source
   gain: 0.3
   leak: 0.999
 """,
@@ -134,11 +151,13 @@ def loadConfig(cfg, name):
     if nValid != nAct:
         print(f"warning: dm.map has {nValid} valid actuators but dm.nActuators={nAct}")
 
+    loopCfg = cfg.get("loop", {})
     resolved = {
         "project": {"name": name},
         "wfs": {"type": wfsType, "nModes": cfg["wfs"]["nModes"]},
         "dm": {"nActuators": nAct, "map": [list(map(int, row)) for row in dmMap]},
-        "loop": {"gain": cfg["loop"]["gain"], "leak": cfg["loop"]["leak"]},
+        "loop": {"rateHz": loopCfg.get("rateHz", 500),
+                 "gain": loopCfg.get("gain", 0.3), "leak": loopCfg.get("leak", 0.999)},
         "sci": {
             "pixels": cfg.get("sci", {}).get("pixels", 256),
             "psfSampling": cfg.get("sci", {}).get("psfSampling", 4),
@@ -146,18 +165,25 @@ def loadConfig(cfg, name):
     }
 
     if wfsType == "pyramid":
+        # the signal size follows the valid pixels (myWfsValidPix.py), not the config
         resolved["wfs"]["sizeX"] = cfg["wfs"]["sizeX"]
         resolved["wfs"]["sizeY"] = cfg["wfs"]["sizeY"]
-        resolved["wfs"]["nSignal"] = cfg["wfs"]["nSignal"]
     else:
-        nbSuba = cfg["wfs"]["nbSuba"]
-        subaSize = cfg["wfs"]["subaSize"]
-        resolved["wfs"]["nbSuba"] = nbSuba
-        resolved["wfs"]["subaSize"] = subaSize
-        # derived — recomputed here so the two fields above stay the source of truth
-        resolved["wfs"]["sizeX"] = nbSuba * subaSize
-        resolved["wfs"]["sizeY"] = nbSuba * subaSize
-        resolved["wfs"]["nSignal"] = 2 * nbSuba * nbSuba
+        w = cfg["wfs"]
+        nbSuba, subaSize = w["nbSuba"], w["subaSize"]
+        if subaSize < 3:
+            raise ValueError("wfs.subaSize must be at least 3 pixels")
+        resolved["wfs"].update({
+            "nbSuba": nbSuba,
+            "subaSize": subaSize,
+            # derived: the frame is the sub-aperture grid
+            "sizeX": nbSuba * subaSize,
+            "sizeY": nbSuba * subaSize,
+            "obstruction": w.get("obstruction", 0.0),
+            "lightRatio": w.get("lightRatio", 0.5),
+            "threshold": w.get("threshold", 0.1),
+            "minFlux": w.get("minFlux", 0.0),
+        })
 
     return resolved
 
@@ -267,16 +293,16 @@ def main():
             sys.exit(f"error: output directory '{d}' already exists and is not empty")
 
     generatePipeline(cfg, outputDir, templatesDir, args.git_init)
+    name = cfg["project"]["name"]
     print(f"Generated '{outputDir}' ({cfg['wfs']['type']} baseline).")
     print(f"  cd {outputDir} && waf configure --prefix=$DAOROOT && waf && waf install")
-    print(f"  {cfg['project']['name']}Start")
+    print(f"  {name}Start --help")
 
     if args.twin:
         generateTwin(cfg, twinDir, templatesDir, args.git_init)
         print(f"Generated '{twinDir}' (OOPAO twin).")
         print(f"  cd {twinDir} && waf configure --prefix=$DAOROOT && waf && waf install")
-        print(f"  {cfg['project']['name']}Start -sim && {cfg['project']['name']}TwinStart")
-
+        print(f"  {name}Start          # the pipeline, fed by the twin")
 
 if __name__ == "__main__":
     main()

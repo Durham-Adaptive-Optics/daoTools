@@ -3,9 +3,9 @@
 __NAME__TwinLoadM2A.py — compute a default modes-to-actuator matrix with OOPAO
 and write it into the pipeline's /tmp/__NAME__M2A.im.shm.
 
-The pipeline ships M2A zero-filled; this fills it with a real modal basis (KL by
-default, Zernike with --zernike) built from the twin model. The modal loop then
-does something sensible as soon as a real I2M is available.
+Overwrites __NAME__M2A with a modal basis (KL by default, Zernike with --zernike)
+built from the twin model. The interaction matrix must then be measured again
+(__NAME__Calibrate.py, which saves this basis with it).
 
     __NAME__TwinLoadM2A.py             # KL basis
     __NAME__TwinLoadM2A.py --zernike   # Zernike basis
@@ -25,6 +25,8 @@ def main():
 
     model = build_model()
     write_m2a(model, kind='Zernike' if args.zernike else 'KL')
+    print('a new basis: measure the interaction matrix again (__NAME__Calibrate.py), '
+          'it saves the basis with it')
 
 
 if __name__ == '__main__':

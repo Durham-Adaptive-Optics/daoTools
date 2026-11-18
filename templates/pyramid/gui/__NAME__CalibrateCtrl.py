@@ -2,8 +2,7 @@
 """
 __NAME__CalibrateCtrl.py — calibration panel for the __NAME__ pipeline.
 
-Port of rama/gui/ramaCalibrateCtrl.py. Unlike the rama version this does NOT
-shell the calibration out to a terminal / tmux — "Run Calibration" calls
+It does not shell the calibration out to a terminal / tmux: "Run Calibration" calls
 __NAME__Calibrate.py's calibrate() directly in a worker thread and shows
 progress here. "Compute CM" and "Modulate" run the small generic apps.
 """

@@ -2,9 +2,9 @@
 """
 __NAME__TwinItf.py — DAO shared-memory bridge for the __NAME__ numerical twin.
 
-Equivalent of rama/twin/rama_dao_itf.py: the only place the twin touches DAO.
+The only place the twin touches DAO.
 
-    read  /tmp/__NAME__DmCmd.im.shm   -> dm.coefs
+    read  /tmp/__NAME__DmCmd.im.shm   -> dm.coefs  (x sim.dmCommandUnit: command unit -> m)
     write wfs.cam.frame               -> /tmp/__NAME__WfsRaw.im.shm  (uint16)
     write sci_cam.frame               -> /tmp/__NAME__SciImg.im.shm  (float32 PSF)
 
@@ -12,6 +12,7 @@ The pipeline (daoNewPipeline.py output) creates these SHM segments; run
 __NAME__CreateShm.py there first.
 """
 import os
+import time
 
 import dao
 import numpy as np
@@ -36,16 +37,21 @@ def _fit_to_shape(frame, shape):
 
 
 class TwinItf:
-    def __init__(self, model, wfs_flux=5.0e3, dm_cmd_sem=3):
+    def __init__(self, model, wfs_flux=5.0e3):
         self.model = model
         self.wfs_flux = wfs_flux          # peak counts the brightest pixel maps to
-        self.dm_cmd_sem = dm_cmd_sem
+        # the DM command's unit in meters of OPD per actuator (1e-6: micrometers)
+        self.dm_unit = float(model.cfg['sim'].get('dmCommandUnit', 1e-6))
 
         for path in (DM_CMD, WFS_RAW):
             if not os.path.exists(path):
                 raise RuntimeError(f'{path} missing — run __NAME__CreateShm.py in the pipeline first')
 
         self.shm_dm = dao.shm(DM_CMD)
+        # take this handle's semaphore now: a command posted before the first wait
+        # (the pipeline answering the first frame) then still counts
+        _ = self.shm_dm.sem
+        self._cmd_count = self.shm_dm.get_counter()
         self.shm_wfs = dao.shm(WFS_RAW)
         self._wfs_shape = self.shm_wfs.get_data().shape
         self.shm_sci = dao.shm(SCI_IMG) if os.path.exists(SCI_IMG) else None
@@ -59,16 +65,30 @@ class TwinItf:
                   f'geometry" in README.md to compute a consistent I2M/M2A.')
 
     def read_dm_coefs(self, timeout=1.0):
-        data = self.shm_dm.get_data(check=True, semNb=self.dm_cmd_sem, timeout=timeout)
-        if data is None:
-            return False
+        """Wait for a DM command newer than the last WFS frame written; False on timeout.
+
+        Every write to a DM channel posts __NAME__DmCmd (the combiner), so posts can
+        queue up on the semaphore (pokes, a disturbance). Waiting for the counter
+        to pass the one seen when the frame was written drains them: each step is
+        the answer to the previous frame, and the loop delay stays one frame.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            data = self.shm_dm.get_data(check=True, timeout=left)
+            if data is None:
+                return False
+            if self.shm_dm.get_counter() > self._cmd_count:
+                break
         coefs = np.asarray(data, dtype=np.float64).ravel()
         nValid = self.model.dm.nValidAct
         if coefs.size != nValid:
             fixed = np.zeros(nValid)
             fixed[:min(nValid, coefs.size)] = coefs[:min(nValid, coefs.size)]
             coefs = fixed
-        self.model.dm.coefs = coefs
+        self.model.dm.coefs = coefs * self.dm_unit
         return True
 
     def write_wfs_image(self):
@@ -76,6 +96,7 @@ class TwinItf:
         mx = frame.max()
         if mx > 0:
             frame = frame / mx * self.wfs_flux
+        self._cmd_count = self.shm_dm.get_counter()       # the command answering this frame comes after
         self.shm_wfs.set_data(np.ascontiguousarray(
             np.clip(frame, 0, 65535).astype(np.uint16)))
 

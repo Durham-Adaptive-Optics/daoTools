@@ -1,18 +1,28 @@
 #!/bin/bash
-# __NAME__TwinStart — start the __NAME__ OOPAO numerical twin
+# __NAME__TwinStart -- start the __NAME__ OOPAO numerical twin (tmux session __NAME__Twin)
 #
-# The twin reads /tmp/__NAME__DmCmd.im.shm and writes /tmp/__NAME__WfsRaw.im.shm,
-# so the pipeline's __NAME__CreateShm.py must have run first (start the pipeline
-# with '-sim', or on the same host before the twin).
+# The twin reads /tmp/__NAME__DmCmd.im.shm and writes /tmp/__NAME__WfsRaw.im.shm
+# and /tmp/__NAME__SciImg.im.shm: the pipeline's SHMs must exist first.
+# __NAME__Start starts the twin itself (its default source); with __NAME__Start
+# --sim, start it here (or on another host sharing the SHMs).
 #
-# Usage: __NAME__TwinStart [--atm]   (turbulence starts OFF by default)
-
-ATM_ARG="$*"
+# Usage: __NAME__TwinStart [__NAME__Twin.py options], e.g.
+#   __NAME__TwinStart --atm        turbulence on (default off)
+#   __NAME__TwinStart --no-m2a     do not write the KL basis into __NAME__M2A
+#
+# The twin is not real time: it runs off the pipeline's real-time CPUs
+# (daoTools' daoRtPin) when they are known.
 
 if [ ! -e /tmp/__NAME__DmCmd.im.shm ] || [ ! -e /tmp/__NAME__WfsRaw.im.shm ]; then
-    echo "error: /tmp/__NAME__{DmCmd,WfsRaw}.im.shm missing — start the pipeline (with -sim) first" >&2
+    echo "__NAME__TwinStart: /tmp/__NAME__{DmCmd,WfsRaw}.im.shm missing: start the pipeline first" \
+         "(__NAME__Start --sim)" >&2
     exit 1
 fi
 
-daoTmux __NAME__Twin "__NAME__Twin.py $ATM_ARG"
+# DAODATA passed on: the shell in the tmux session may set another one
+cmd="DAODATA=${DAODATA:-$HOME/DAODATA} __NAME__Twin.py $*"
+# shellcheck disable=SC1090
+source "$(command -v daoRtPin 2>/dev/null || echo /dev/null)"
+declare -F dao_other_pin >/dev/null && cmd=$(dao_other_pin 7 "$cmd")   # the pipeline's 7 roles
+daoTmux __NAME__Twin "$cmd"
 echo "__NAME__ twin started (tmux session __NAME__Twin)."

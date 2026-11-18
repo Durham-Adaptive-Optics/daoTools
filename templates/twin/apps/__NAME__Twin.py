@@ -2,14 +2,16 @@
 """
 __NAME__Twin.py — __NAME__ numerical twin, bench-simulator loop.
 
-Equivalent of rama/twin/ramatwin_dao.py. No AO loop here: the twin only plays
-the optical bench. Each iteration it
+No AO loop here: the twin only plays the optical bench. Each iteration it
 
   1. waits for a new DM command on /tmp/__NAME__DmCmd.im.shm
   2. (optionally) advances the turbulence one step
   3. propagates  ngs ** [atm] * tel * dm * wfs   and   src ** [atm] * tel * dm * sci_cam
   4. writes wfs.cam.frame -> /tmp/__NAME__WfsRaw.im.shm
      and   sci_cam.frame -> /tmp/__NAME__SciImg.im.shm
+
+At start-up it writes a KL basis into the pipeline's __NAME__M2A when that is
+still zero (no saved calibration); --no-m2a: never.
 
 Run it as the WFS source for the pipeline: the pipeline's __NAME__Start launches
 this by default; with '-sim' it does not, and you start this twin yourself
@@ -42,7 +44,7 @@ def main():
     ap.add_argument('-n', '--nloop', type=int, default=-1, help='iterations (-1 = infinite)')
     ap.add_argument('--atm', action='store_true', help='start with turbulence enabled')
     ap.add_argument('--no-m2a', action='store_true',
-                    help='do not populate the pipeline M2A with a default KL basis')
+                    help='never write the KL basis into the pipeline M2A')
     ap.add_argument('--print-every', type=int, default=10)
     args = ap.parse_args()
 
@@ -52,18 +54,23 @@ def main():
 
     itf = TwinItf(model)
 
+    # the KL basis into M2A only when the pipeline has none: a basis computed again
+    # may differ (signs, rotations within degenerate modes) and no longer match a
+    # saved interaction matrix. __NAME__Start loads the calibrated M2A first.
     if not args.no_m2a:
         try:
-            write_m2a(model)
+            if np.any(dao.shm('/tmp/__NAME__M2A.im.shm').get_data()):
+                print('twin: __NAME__M2A already set (the saved calibration), not written')
+            else:
+                write_m2a(model)
         except Exception as e:                       # noqa: BLE001 - best effort
             print(f'twin: could not populate M2A ({e})')
 
-    # runtime control SHMs (created here if the pipeline did not)
+    # runtime control SHMs, (re)created at each start: turbulence as asked
+    # (--atm or atm.enable), r0 of the config, whatever a previous run left
     atm_default = 1 if (args.atm or model.cfg['atm'].get('enable')) else 0
-    enable = dao.shm(ATM_ENABLE, np.array([[atm_default]], dtype=np.uint32)) \
-        if not os.path.exists(ATM_ENABLE) else dao.shm(ATM_ENABLE)
-    r0shm = dao.shm(ATM_R0, np.array([[atm.r0]], dtype=np.float32)) \
-        if not os.path.exists(ATM_R0) else dao.shm(ATM_R0)
+    enable = dao.shm(ATM_ENABLE, np.array([[atm_default]], dtype=np.uint32))
+    r0shm = dao.shm(ATM_R0, np.array([[atm.r0]], dtype=np.float32))
 
     tel.resetOPD()
     dm.coefs = 0
@@ -77,6 +84,9 @@ def main():
     i = 0
     while args.nloop < 0 or i < args.nloop:
         if not itf.read_dm_coefs():
+            # no command for a second: the pipeline (re)started or missed the frame;
+            # write the frame again so that the chain goes on
+            itf.write_wfs_image()
             sys.stdout.write(f'\r[{i}] waiting for DM command...            ')
             sys.stdout.flush()
             continue

@@ -3,9 +3,8 @@ daoAoWidgets.py — reusable pyqtgraph widgets for DAO AO control GUIs.
 
 Generic (no project SHM names): a rich image widget (autoscale, colormaps,
 pupil/illum contours, ROI 2x2 packing, mask attenuation, crosshair), a modes
-bar-plot widget, a subprocess worker, and colormap helpers. Extracted verbatim
-from rama/gui/ramaCtrl.py so generated pipelines (daoNewPipeline.py) and
-hand-written GUIs share one implementation.
+bar-plot widget, a subprocess worker, and colormap helpers, so generated
+pipelines (daoNewPipeline.py) and hand-written GUIs share one implementation.
 
     from daoAoWidgets import PgImageWidget, PgModesWidget, SubprocessWorker
 """
@@ -65,7 +64,7 @@ def make_colormap(name):
 
 class PgImageWidget(QWidget):
     """Image widget with autoscale, colormap, freeze, pupil/illum contours,
-    ROI 2x2 packing, mask attenuation and crosshair (verbatim from ramaCtrl)."""
+    ROI 2x2 packing, mask attenuation and crosshair."""
 
     def __init__(self, image, cmap='hot', parent=None):
         super().__init__(parent)
@@ -302,7 +301,7 @@ class PgImageWidget(QWidget):
 
 
 class PgModesWidget(QWidget):
-    """Bar plot of the reconstructed modes (verbatim from ramaCtrl)."""
+    """Bar plot of the reconstructed modes."""
 
     def __init__(self, n_modes=20, parent=None):
         super().__init__(parent)

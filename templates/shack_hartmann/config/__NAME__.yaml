@@ -3,12 +3,16 @@ project:
 
 wfs:
   type: shack_hartmann
-  nbSuba: 16          # subapertures per side
-  subaSize: 16        # pixels per subaperture (WFS image is nbSuba*subaSize square)
-  sizeX: 256          # = nbSuba * subaSize
-  sizeY: 256          # = nbSuba * subaSize
-  nSignal: 512        # = 2 * nbSuba * nbSuba  (x/y slope per subaperture)
-  nModes: 100         # number of reconstructed modes
+  nbSuba: 16          # sub-apertures across
+  subaSize: 8         # pixels per sub-aperture (the frame is nbSuba*subaSize square)
+  sizeX: 128          # = nbSuba * subaSize
+  sizeY: 128          # = nbSuba * subaSize
+  nModes: 80          # number of reconstructed modes (fewer than the actuators)
+  obstruction: 0.0    # central obstruction (fraction of the diameter)
+  lightRatio: 0.5     # valid sub-aperture: this fraction inside the pupil, or
+                      # $DAODATA/calibration/__NAME__ValidSuba.npy (__NAME__ValidPix.py)
+  threshold: 0.1      # centroider threshold, fraction of each spot's maximum
+  minFlux: 0.0        # sub-apertures with less flux give slopes (0, 0)
 
 dm:
   nActuators: 97
@@ -31,5 +35,6 @@ sci:
   psfSampling: 4      # twin PSF sampling (pixels per lambda/D)
 
 loop:
+  rateHz: 500         # frame rate of the --random source
   gain: 0.3
   leak: 0.999

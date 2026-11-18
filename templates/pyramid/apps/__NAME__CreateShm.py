@@ -1,99 +1,132 @@
 #!/usr/bin/env python3
 """
-__NAME__CreateShm.py — create the shared-memory segments for the __NAME__
-baseline pyramid WFS pipeline.
+__NAME__CreateShm.py -- create the shared memories of the __NAME__ pyramid pipeline.
 
-Run once after a reboot, or whenever the SHM segments have been deleted.
+    __NAME__CreateShm.py            every SHM on the host (the CPU modes)
+    __NAME__CreateShm.py --gpu 0    the SHMs between real-time stages as GPU SHMs on
+                                    CUDA device 0, with a host mirror (the GPU modes
+                                    of __NAME__Start; run with CUDA_VISIBLE_DEVICES set
+                                    to the chosen GPU, which is then device 0)
+
+__NAME__Start runs it before starting the processes. Every existing __NAME__ SHM is
+replaced (new files, new semaphores): processes holding the old ones must be
+restarted, which __NAME__Start does.
+
+Sizes come from $DAODATA/config/__NAME__.yaml. The valid pixels (the pixels that
+make the WFS signal) come from $DAODATA/calibration/__NAME__ValidPix.npy when it
+exists (written by __NAME__ValidPix.py), otherwise every pixel of the frame is
+valid. The signal, I2M and the reconstruction follow that count.
 """
+import argparse
 import os
 
 import dao
 import numpy as np
 import yaml
 
-CONFIG_PATH = os.getenv('DAODATA', os.getcwd()) + '/config/__NAME__.yaml'
-
-with open(CONFIG_PATH) as f:
-    cfg = yaml.safe_load(f)
-
-sizeX = cfg['wfs']['sizeX']
-sizeY = cfg['wfs']['sizeY']
-nSignal = cfg['wfs']['nSignal']
-nModes = cfg['wfs']['nModes']
-nAct = cfg['dm']['nActuators']
-dmMap = np.array(cfg['dm']['map'], dtype=np.uint32)
-sciPix = cfg['sci']['pixels']
-gain = cfg['loop']['gain']
-leak = cfg['loop']['leak']
+DAODATA = os.getenv('DAODATA', os.getcwd())
+CONFIG_PATH = os.path.join(DAODATA, 'config', '__NAME__.yaml')
+VALID_PIX_NPY = os.path.join(DAODATA, 'calibration', '__NAME__ValidPix.npy')
+NB_DM_CHANNELS = 4
 
 
-def create(name, data):
-    dao.shm(f'/tmp/{name}.im.shm', data, logLevel=0)
-    print(f'created /tmp/{name}.im.shm  shape={data.shape}  dtype={data.dtype}')
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--gpu', type=int, default=None,
+                    help='create the stage-to-stage SHMs on this CUDA device')
+    args = ap.parse_args()
+
+    with open(CONFIG_PATH) as f:
+        cfg = yaml.safe_load(f)
+    sizeY = cfg['wfs']['sizeY']           # rows
+    sizeX = cfg['wfs']['sizeX']           # columns
+    nModes = cfg['wfs']['nModes']
+    nAct = cfg['dm']['nActuators']
+    dmMap = np.array(cfg['dm']['map'], dtype=np.uint32)
+    sciPix = cfg['sci']['pixels']
+    gain = cfg['loop']['gain']
+    leak = cfg['loop']['leak']
+
+    def create(name, data, gpu=False):
+        path = f'/tmp/{name}.im.shm'
+        if gpu and args.gpu is not None:
+            dao.shm(path, data, gpu=args.gpu, mirror=True)
+            where = f'GPU {args.gpu} + host mirror'
+        else:
+            dao.shm(path, data)
+            where = 'host'
+        print(f'  {path:44s} {str(data.shape):12s} {str(data.dtype):8s} {where}')
+
+    # --- valid pixels ------------------------------------------------------
+    if os.path.exists(VALID_PIX_NPY):
+        validPix = (np.load(VALID_PIX_NPY) > 0).astype(np.uint32)
+        if validPix.shape != (sizeY, sizeX):
+            raise SystemExit(f'{VALID_PIX_NPY} is {validPix.shape}, the frame is '
+                             f'{(sizeY, sizeX)}: run __NAME__ValidPix.py again')
+        origin = VALID_PIX_NPY
+    else:
+        validPix = np.ones((sizeY, sizeX), dtype=np.uint32)
+        origin = 'the whole frame (no __NAME__ValidPix.npy yet)'
+    nSignal = int(validPix.sum())
+    print(f'__NAME__: {nSignal} valid pixels, from {origin}')
+
+    # --- WFS: frame, calibration, signal -----------------------------------
+    create('__NAME__WfsRaw', np.zeros((sizeY, sizeX), dtype=np.uint16))
+    create('__NAME__WfsFF', np.ones((sizeY, sizeX), dtype=np.float32))
+    create('__NAME__WfsBg', np.zeros((sizeY, sizeX), dtype=np.float32))
+    create('__NAME__WfsRef', np.zeros((sizeY, sizeX), dtype=np.float32))
+    create('__NAME__WfsValidPix', validPix)
+    create('__NAME__WfsIllumPix', validPix.copy())
+    create('__NAME__WfsSignal', np.zeros((nSignal, 1), dtype=np.float32), gpu=True)
+
+    # --- reconstruction ------------------------------------------------------
+    # I2M: zero until __NAME__Calibrate.py measures it (or __NAME__ComputeCM.py
+    # rebuilds it from the saved interaction matrix). M2A: zero here; the twin
+    # writes a KL basis at start-up (__NAME__TwinLoadM2A.py does it alone).
+    create('__NAME__I2M', np.zeros((nModes, nSignal), dtype=np.float32))
+    create('__NAME__Modes', np.zeros((nModes, 1), dtype=np.float32), gpu=True)
+    create('__NAME__M2A', np.zeros((nAct, nModes), dtype=np.float32))
+
+    # --- control law: leaky integrator on the modes ----------------------------
+    # LoopEnable opens (0) and closes (1) the loop; IntegratorEnable (1) lets it
+    # write its channel at all (0: zeroed once, then silent). LoopCmd is its state.
+    create('__NAME__LoopOffset', np.zeros((nModes, 1), dtype=np.float32))
+    create('__NAME__LoopCmd', np.zeros((nModes, 1), dtype=np.float32), gpu=True)
+    create('__NAME__LoopEnable', np.zeros((1, 1), dtype=np.uint32))
+    create('__NAME__IntegratorEnable', np.ones((1, 1), dtype=np.uint32))
+    create('__NAME__LoopGain', np.full((1, 1), gain, dtype=np.float32))
+    create('__NAME__LoopLeak', np.full((1, 1), leak, dtype=np.float32))
+
+    # --- DM ------------------------------------------------------------------
+    # __NAME__DmCmd is what the DM (or the twin) applies: daoShmCombiner sums
+    #   __NAME__DmCmd00  the loop (M2A output)
+    #   __NAME__DmCmd01  manual pokes (__NAME__DmCtrl.py, __NAME__Calibrate.py)
+    #   __NAME__DmCmd02  static flat / NCPA offset (__NAME__Flat.py)
+    #   __NAME__DmCmd03  disturbance (__NAME__ModulateDM.py)
+    create('__NAME__DmMap', dmMap)
+    create('__NAME__DmCmd', np.zeros((nAct, 1), dtype=np.float32))
+    for ch in range(NB_DM_CHANNELS):
+        create(f'__NAME__DmCmd{ch:02d}', np.zeros((nAct, 1), dtype=np.float32))
+
+    # --- science camera --------------------------------------------------------
+    create('__NAME__SciImg', np.zeros((sciPix, sciPix), dtype=np.float32))
+    create('__NAME__SciBg', np.zeros((sciPix, sciPix), dtype=np.float32))
+
+    # --- clock (the --random source) -------------------------------------------
+    create('__NAME__Clock', np.zeros((1, 1), dtype=np.float32))
+    create('__NAME__ClockFreq', np.zeros((1, 1), dtype=np.float32))
+
+    # --- camera control: what a camera controller reads (the twin ignores them) --
+    for cam in ('Wfs', 'Sci'):
+        create(f'__NAME__{cam}CamFps', np.full((1, 1), 100.0, dtype=np.float32))
+        create(f'__NAME__{cam}CamGain', np.ones((1, 1), dtype=np.float32))
+        create(f'__NAME__{cam}CamPgaGain', np.zeros((1, 1), dtype=np.float32))
+        create(f'__NAME__{cam}CamHcg', np.zeros((1, 1), dtype=np.uint32))
+        create(f'__NAME__{cam}BgPercent', np.zeros((1, 1), dtype=np.uint32))
+
+    print('__NAME__: shared memories created.')
 
 
-# --- timing --------------------------------------------------------------
-create('__NAME__Clock', np.zeros((1, 1), dtype=np.float32))
-create('__NAME__ClockFreq', np.zeros((1, 1), dtype=np.float32))
-
-# --- WFS: raw image + calibration/normalization inputs --------------------
-create('__NAME__WfsRaw', np.zeros((sizeX, sizeY), dtype=np.uint16))
-create('__NAME__WfsFF', np.ones((sizeX, sizeY), dtype=np.float32))
-create('__NAME__WfsBg', np.zeros((sizeX, sizeY), dtype=np.float32))
-create('__NAME__WfsRef', np.zeros((sizeX, sizeY), dtype=np.float32))
-
-# Valid/illuminated pixel masks: the baseline marks the first nSignal pixels
-# (in flattened order) as valid so the intensity SHM comes out to exactly
-# nSignal elements. Replace with a real pupil/pyramid-quadrant mask before
-# using this pipeline for anything but wiring tests.
-validPix = np.zeros((sizeX, sizeY), dtype=np.uint32)
-validPix.flat[:nSignal] = 1
-create('__NAME__WfsValidPix', validPix)
-create('__NAME__WfsIllumPix', validPix.copy())
-
-create('__NAME__WfsSignal', np.zeros((nSignal, 1), dtype=np.float32))
-
-# --- reconstruction matrices ---------------------------------------------
-# I2M: zero placeholder — needs a real interaction matrix (calibration).
-# M2A: zero here, but the twin fills it with a default KL modal basis on
-#      startup (or run __NAME__TwinLoadM2A.py).
-create('__NAME__I2M', np.zeros((nModes, nSignal), dtype=np.float32))
-create('__NAME__Modes', np.zeros((nModes, 1), dtype=np.float32))
-create('__NAME__M2A', np.zeros((nAct, nModes), dtype=np.float32))
-
-# --- loop control ----------------------------------------------------------
-create('__NAME__LoopOffset', np.zeros((nModes, 1), dtype=np.float32))
-create('__NAME__LoopCmd', np.zeros((nModes, 1), dtype=np.float32))
-create('__NAME__LoopEnable', np.zeros((1, 1), dtype=np.uint32))   # loop open by default
-create('__NAME__LoopGain', np.full((1, 1), gain, dtype=np.float32))
-create('__NAME__LoopLeak', np.full((1, 1), leak, dtype=np.float32))
-
-# --- science camera ----------------------------------------------------
-create('__NAME__SciImg', np.zeros((sciPix, sciPix), dtype=np.float32))
-create('__NAME__SciBg', np.zeros((sciPix, sciPix), dtype=np.float32))
-
-# --- camera-control interface (a real camera controller reads these; the
-#     twin ignores them). __NAME__SetGain.py etc. write here. ---------
-for cam in ('Wfs', 'Sci'):
-    create(f'__NAME__{cam}CamFps', np.full((1, 1), 100.0, dtype=np.float32))
-    create(f'__NAME__{cam}CamGain', np.ones((1, 1), dtype=np.float32))
-    create(f'__NAME__{cam}CamPgaGain', np.zeros((1, 1), dtype=np.float32))
-    create(f'__NAME__{cam}CamHcg', np.zeros((1, 1), dtype=np.uint32))
-    create(f'__NAME__{cam}BgPercent', np.zeros((1, 1), dtype=np.uint32))
-
-# --- DM -----------------------------------------------------------------
-# __NAME__DmMap: 2-D actuator layout (1 = valid). GUIs use it to show the
-# nAct-long command vector as a 2-D map.
-create('__NAME__DmMap', dmMap)
-# __NAME__DmCmd is the *combined* DM command (what the twin / a real DM
-# controller reads). daoShmCombiner sums the channels below into it, so the
-# closed loop, manual pokes, a static flat and a disturbance can coexist:
-#   __NAME__DmCmd00  closed-loop command       (M2A stage output)
-#   __NAME__DmCmd01  manual / GUI pokes        (__NAME__DmCtrl.py)
-#   __NAME__DmCmd02  static flat / NCPA offset
-#   __NAME__DmCmd03  disturbance / turbulence injection (open-loop test signal)
-create('__NAME__DmCmd', np.zeros((nAct, 1), dtype=np.float32))
-for ch in range(4):
-    create(f'__NAME__DmCmd{ch:02d}', np.zeros((nAct, 1), dtype=np.float32))
-
-print('__NAME__: all SHM segments created.')
+if __name__ == '__main__':
+    main()

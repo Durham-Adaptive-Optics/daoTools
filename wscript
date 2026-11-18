@@ -206,6 +206,17 @@ def build(bld):
 	files = glob.glob('scripts/*')
 	for file in files:
 		bld.install_files(bld.env.PREFIX+'/bin', file, chmod=0o0755, relative_trick=False)
+	# daoNewPipeline.py's project templates, the tree as it is (the scripts and apps
+	# stay executable); found there through $DAOROOT/share/daoTools/templates
+	for root, dirs, names in os.walk('templates'):
+		dirs[:] = [d for d in dirs if d != '__pycache__']
+		for name in names:
+			if name.endswith(('.pyc', '.pyo')):
+				continue
+			file = os.path.join(root, name)
+			mode = 0o0755 if os.access(file, os.X_OK) else 0o0644
+			bld.install_files(bld.env.PREFIX + '/share/daoTools/' + root, file, chmod=mode,
+			                  relative_trick=False)
 	# Rust tools: cargo builds them (its own incremental build: nothing to do when nothing
 	# changed); a failed cargo build (offline, crates never fetched) warns, it does not stop
 	# the rest. Installed after the build, when built.

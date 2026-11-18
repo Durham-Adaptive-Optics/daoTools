@@ -7,7 +7,9 @@ selection, pupil intersection/union, DM interaction-matrix acquisition (modal
 and zonal), and edge-actuator slaving.
 
 Every function takes plain ``dao.shm`` objects, so nothing here is tied to a
-particular project. Derived from rama/apps/ramaLib.py.
+particular project. Each wait for a new frame is on the handle's own semaphore
+(daoBase's automatic semaphores): any number of these readers can run next to
+the real-time processes without taking their semaphore.
 """
 import sys
 import time
@@ -17,18 +19,16 @@ import numpy as np
 FRESH_SKIP = 2          # frames to discard so get_data() returns a fresh one
 
 
-def get_data(camera, semNb=7):
-    """Latest camera frame as float32, skipping stale buffers."""
+def get_data(camera):
+    """A frame taken after the call (the ones in flight skipped), as float32."""
     for _ in range(FRESH_SKIP):
-        camera.get_data(check=True, semNb=semNb)
-    return camera.get_data(check=True, semNb=semNb).astype(np.float32)
+        camera.get_data(check=True)
+    return camera.get_data(check=True).astype(np.float32)
 
 
-def get_data_normalized(camera, semNb=3, skip_sem=7):
-    """Latest camera frame, sum-normalised to 1."""
-    for _ in range(FRESH_SKIP):
-        camera.get_data(check=True, semNb=skip_sem)
-    frame = camera.get_data(check=True, semNb=semNb).astype(np.float32)
+def get_data_normalized(camera):
+    """As get_data, sum-normalised to 1."""
+    frame = get_data(camera)
     total = np.sum(frame)
     return frame / total if total else frame
 
@@ -93,7 +93,7 @@ def calibration_modal(m2c, dmCmd, camera, n_avg=100, amp=0.1, pause=0.02,
     """Push-pull interaction matrix over the columns of ``m2c``.
 
     Returns imat of shape (sx*sy, nModes). ``boost_low_order`` raises the
-    amplitude / averaging for the first modes (tip/tilt/focus), as in ramaLib.
+    amplitude / averaging for the first modes (tip/tilt/focus).
     ``progress(i, n)`` is called once per mode if given.
     """
     sx, sy = camera.get_data().shape
@@ -124,11 +124,13 @@ def calibration_modal(m2c, dmCmd, camera, n_avg=100, amp=0.1, pause=0.02,
     return imat
 
 
-def calibration_zonal(dmCmd, camera, n_avg=20, amp=0.015, pause=0.02, progress=None):
+def calibration_zonal(dmCmd, camera, n_avg=20, amp=0.015, pause=0.02,
+                      normalized=True, progress=None):
     """Push-pull interaction matrix, one actuator at a time."""
     cmd = dmCmd.get_data()
     nAct = cmd.shape[0]
     sx, sy = camera.get_data().shape
+    grab = get_data_normalized if normalized else get_data
     imat = np.zeros((sx * sy, nAct), dtype=np.float32)
     for i in range(nAct):
         if progress:
@@ -139,10 +141,10 @@ def calibration_zonal(dmCmd, camera, n_avg=20, amp=0.015, pause=0.02, progress=N
         cmd[i, :] = amp
         dmCmd.set_data(cmd.astype(np.float32))
         time.sleep(pause)
-        push = sum(get_data_normalized(camera) for _ in range(n_avg))
+        push = sum(grab(camera) for _ in range(n_avg))
         dmCmd.set_data(-cmd.astype(np.float32))
         time.sleep(pause)
-        pull = sum(get_data_normalized(camera) for _ in range(n_avg))
+        pull = sum(grab(camera) for _ in range(n_avg))
         imat[:, i] = ((push - pull) / (2 * n_avg * amp)).reshape(sx * sy)
     dmCmd.set_data(dmCmd.get_data() * 0)
     print()

@@ -1,21 +1,32 @@
 #!/bin/bash
-# __NAME__Stop — stop all __NAME__ processes and clean up shared memory
+# __NAME__Stop -- stop every __NAME__ process (tmux sessions __NAME__*, the twin
+# included) and remove the __NAME__ shared memories.
+#
+#   __NAME__Stop            stop and remove the SHMs
+#   __NAME__Stop --keep-shm stop, keep the SHMs (e.g. to look at the last values)
+#
+# NVIDIA MPS, started by __NAME__Start in the GPU modes, is left running (other
+# programs may use it): daoGpuMps stop.
 
-echo "Sending Ctrl-C to __NAME__ tmux sessions..."
-for session in $(tmux ls -F '#{session_name}' 2>/dev/null | grep '^__NAME__'); do
-    echo "  -> $session"
-    tmux send-keys -t "$session" C-c ""
-done
+KEEP_SHM=0
+[ "${1:-}" = --keep-shm ] && KEEP_SHM=1
 
-sleep 2
+sessions=$(tmux ls -F '#{session_name}' 2>/dev/null | grep '^__NAME__')
+if [ -n "$sessions" ]; then
+    echo "Stopping the __NAME__ tmux sessions:"
+    for s in $sessions; do
+        echo "  $s"
+        tmux send-keys -t "$s" C-c 2>/dev/null
+    done
+    sleep 2
+    for s in $sessions; do
+        tmux kill-session -t "$s" 2>/dev/null
+    done
+fi
 
-echo "Killing __NAME__ tmux sessions..."
-for session in $(tmux ls -F '#{session_name}' 2>/dev/null | grep '^__NAME__'); do
-    tmux kill-session -t "$session"
-done
-
-echo "Removing __NAME__ shared memory..."
-rm -f /tmp/__NAME__*.im.shm
-rm -f /dev/shm/sem.__NAME__*
-
-echo "Done."
+if [ "$KEEP_SHM" = 0 ]; then
+    echo "Removing the __NAME__ shared memories"
+    rm -f /tmp/__NAME__*.im.shm /tmp/__NAME__Pipeline.yaml
+    rm -f /dev/shm/sem.__NAME__*
+fi
+echo "__NAME__ stopped."

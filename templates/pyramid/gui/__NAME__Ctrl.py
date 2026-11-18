@@ -4,8 +4,7 @@ __NAME__Ctrl.py — control panel for the __NAME__ pipeline.
 
 Thin wrapper: the reusable widgets (PgImageWidget / PgModesWidget / ...) and the
 window layout (daoAoCtrl.ui) live in daoTools; this file only wires the widgets
-to the __NAME__ shared-memory segments and the generic __NAME__* apps. Layout is
-a port of rama/gui/ramaCtrl.py minus the 2nd DM and the NN reconstructor.
+to the __NAME__ shared-memory segments and the generic __NAME__* apps.
 """
 import os
 import signal
@@ -42,8 +41,11 @@ else:
 
 
 def _shm(path, default=None):
+    """Open a SHM; None when it is missing, or created from default when given."""
     try:
-        return dao.shm(path) if default is None else dao.shm(path, default)
+        if os.path.exists(path) or default is None:
+            return dao.shm(path)
+        return dao.shm(path, default)
     except Exception:
         return None
 

@@ -8,12 +8,11 @@ project:
 
 wfs:
   type: pyramid          # pyramid | shack_hartmann  (set by daoNewPipeline.py)
-  sizeX: 256
-  sizeY: 256
-  nSignal: 4096
-  nModes: 100
+  sizeX: 128
+  sizeY: 128
+  nModes: 80
   nbSuba: 16             # shack_hartmann only
-  subaSize: 16           # shack_hartmann only
+  subaSize: 8            # shack_hartmann only
 
 dm:
   nActuators: 97
@@ -42,6 +41,7 @@ sim:
   sourceMagnitude: 8
   sciBand: K                   # science-path photometric band
   mechCoupling: 0.35           # DM influence-function coupling
+  dmCommandUnit: 1.0e-6        # [m] OPD of one DM command unit (1e-6: commands in um)
   lightRatio: 0.5              # WFS valid sub-aperture / pixel threshold
   pupilPixels: null            # telescope resolution [pix]; null = auto from WFS
   # pyramid only:

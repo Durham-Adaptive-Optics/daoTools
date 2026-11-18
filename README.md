@@ -318,6 +318,21 @@ is faster than three separate processes and than `daoGpuPipeline`; see
 See [the migration regression tests](tests/README.md) for the exact rename
 mapping, before/after numerical checks, and validation limits.
 
+# A new AO pipeline project
+
+`daoNewPipeline.py` generates a complete pyramid or Shack-Hartmann pipeline
+project from a short YAML file, made of daoTools programs only, with its start
+scripts (one process per stage, GPU MVMs, `daoCpuPipeline` or `daoGpuPipeline`,
+CPU pinning), calibration scripts, GUIs and, with `--twin`, an OOPAO numerical
+twin to run it without hardware:
+
+```bash
+daoNewPipeline.py --example shack_hartmann > myWfs.yaml
+daoNewPipeline.py myWfs.yaml -o ~/dev/myWfs --twin
+```
+
+See [templates/README.md](templates/README.md).
+
 # Optional build dependencies
 
 Configuration continues when optional C++ application dependencies are missing.

@@ -33,6 +33,8 @@ EXPECTED = {
     "apps/{name}TakeBg.py",
     "apps/{name}SetCam.py",
     "apps/{name}ModulateDM.py",
+    "apps/{name}PipelineConfig.py",
+    "apps/{name}ValidPix.py",
     "gui/{name}Ctrl.py",
     "gui/{name}CalibrateCtrl.py",
     "gui/{name}DmCtrl.py",
@@ -95,13 +97,23 @@ def test_generate(wfsType, tmp_path):
     _check_generated(outDir, EXPECTED, name)
     _check_generated(tmp_path / (name + "Twin"), EXPECTED_TWIN, name)
 
-    # start script exposes the -random / -sim / -g options and the DM combiner
+    # start script: sources, processing modes, the DM combiner; no fixed semaphore
     start = (outDir / "scripts" / f"{name}Start").read_text()
-    for tok in ("-random", "-sim", "-g", "daoMvMGPU", "daoShmCombiner", f"{name}DmCmd00"):
-        assert tok in start
+    for tok in ("--random", "--sim", "--i2m-device", "--cpu-pipeline", "--cpu-spin",
+                "--cpu-workers", "--gpu-pipeline", "--gpu-shm", "--no-mps", "--no-pin",
+                "daoMvMGPU", "daoCpuPipeline", "daoGpuPipeline", "daoRtPin",
+                "daoShmCombiner", f"{name}DmCmd00", "daoMvM -N 1"):
+        assert tok in start, tok
+    assert " -s 1" not in start and " -s 2" not in start
+    # the integrator on the modes keeps their mean (-P, keepPiston)
+    assert "daoLeakyIntegrator" in start and " -P -L" in start
+    pipelineConfig = (outDir / "apps" / f"{name}PipelineConfig.py").read_text()
+    assert "'keepPiston': True" in pipelineConfig
     createShm = (outDir / "apps" / f"{name}CreateShm.py").read_text()
-    assert f"{name}DmCmd00" in createShm and f"{name}DmCmd03" in createShm  # 4 channels
-    assert "range(4)" in createShm
+    assert f"{name}DmCmd00" in createShm and "NB_DM_CHANNELS = 4" in createShm
+    assert "gpu=args.gpu, mirror=True" in createShm         # GPU SHMs for the GPU modes
+    for rel in _fileset(outDir) | {"../" + name + "Twin/" + r for r in _fileset(tmp_path / (name + "Twin"))}:
+        assert "semNb" not in (outDir / rel).read_text(errors="ignore"), rel
 
     # resolved config is self-consistent, and the twin inherits wfs/dm/sci
     resolved = yaml.safe_load((outDir / "config" / f"{name}.yaml").read_text())
@@ -118,7 +130,55 @@ def test_generate(wfsType, tmp_path):
     if wfsType == "shack_hartmann":
         nb, ss = resolved["wfs"]["nbSuba"], resolved["wfs"]["subaSize"]
         assert resolved["wfs"]["sizeX"] == nb * ss
-        assert resolved["wfs"]["nSignal"] == 2 * nb * nb
+        for key in ("obstruction", "lightRatio", "threshold", "minFlux"):
+            assert key in resolved["wfs"]
+        assert "daoComputeCentroidRelativeRef" in start
+    else:
+        assert "daoCalIntensityNorm" in start
+        assert "nSignal" not in resolved["wfs"]                 # from the valid pixels
+
+
+def test_pipeline_config(tmp_path):
+    """The pyramid's CPU / GPU pipeline configurations (no SHM needed)."""
+    name = "unitPyr"
+    cfgPath = tmp_path / "cfg.yaml"
+    cfgPath.write_text(subprocess.run([*APP, "--example", "pyramid"],
+                                      capture_output=True, text=True, check=True).stdout)
+    outDir = tmp_path / name
+    subprocess.run([*APP, str(cfgPath), "-o", str(outDir)], check=True)
+    env = dict(os.environ, DAODATA=str(outDir))           # config/<name>.yaml is there
+    script = str(outDir / "apps" / f"{name}PipelineConfig.py")
+
+    gpu = subprocess.run([sys.executable, script, "--gpu", str(tmp_path / "g.yaml")],
+                         env=env, capture_output=True, text=True, check=True).stdout.split("\n")
+    conf = yaml.safe_load((tmp_path / "g.yaml").read_text())
+    assert conf["device"] == 0 and conf["trigger"]["shm"] == f"/tmp/{name}WfsRaw.im.shm"
+    assert [list(st)[0] for st in conf["stages"]] == ["calIntensityNorm", "mvm",
+                                                     "leakyIntegrator", "mvm"]
+    assert gpu[0].split() == [f"{name}_2_EXTRACT", "extract", "0"]
+    assert conf["stages"][2]["leakyIntegrator"]["keepPiston"] is True
+
+    subprocess.run([sys.executable, script, "--cpu", str(tmp_path / "c.yaml")],
+                   env=env, check=True, capture_output=True)
+    conf = yaml.safe_load((tmp_path / "c.yaml").read_text())
+    # daoCpuPipeline has no calIntensityNorm: the chain starts at the I2M
+    assert "device" not in conf and conf["trigger"]["shm"] == f"/tmp/{name}WfsSignal.im.shm"
+    assert [list(st)[0] for st in conf["stages"]] == ["mvm", "leakyIntegrator", "mvm"]
+
+
+def test_no_project_names():
+    """The templates and the generator stay generic."""
+    root = os.path.join(os.path.dirname(__file__), "..")
+    if not os.path.isdir(os.path.join(root, "templates")):
+        pytest.skip("not in the source tree")
+    words = ("rama", "redwoods", "papyrus", "matto", "pcpb", "feelings")
+    paths = [os.path.join(root, "apps", "daoNewPipeline.py")]
+    for base, _dirs, files in os.walk(os.path.join(root, "templates")):
+        paths += [os.path.join(base, f) for f in files if not f.endswith(".pyc")]
+    for p in paths:
+        text = open(p, errors="ignore").read().lower()
+        for w in words:
+            assert w not in text, f"{w} in {p}"
 
 
 def test_refuses_nonempty_output(tmp_path):

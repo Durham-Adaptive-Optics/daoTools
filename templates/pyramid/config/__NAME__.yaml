@@ -3,10 +3,11 @@ project:
 
 wfs:
   type: pyramid       # pyramid | shack_hartmann
-  sizeX: 256          # WFS image width  (pixels)
-  sizeY: 256          # WFS image height (pixels)
-  nSignal: 4096       # number of valid pixels used for the WFS signal
-  nModes: 100         # number of reconstructed modes
+  sizeX: 128          # frame width (pixels)
+  sizeY: 128          # frame height (pixels)
+  nModes: 80          # number of reconstructed modes (fewer than the actuators)
+  # valid pixels: $DAODATA/calibration/__NAME__ValidPix.npy (__NAME__ValidPix.py),
+  # every pixel until then
 
 dm:
   nActuators: 97
@@ -29,5 +30,6 @@ sci:
   psfSampling: 4      # twin PSF sampling (pixels per lambda/D)
 
 loop:
+  rateHz: 500         # frame rate of the --random source
   gain: 0.3
   leak: 0.999

@@ -494,3 +494,48 @@ Lightweight Python RTD scripts that render SHM data to the terminal or a minimal
 
    * - ``daoPlotRTD.py``
      - General-purpose line-plot RTD for scalar SHM streams.
+
+
+Project Scaffolding
+-------------------
+
+daoNewPipeline.py
+~~~~~~~~~~~~~~~~~
+
+Generates a complete AO real-time pipeline project (pyramid or Shack-Hartmann
+WFS) from a short YAML description of the WFS and the DM, and optionally its
+OOPAO numerical twin. The project is made of generic daoTools programs only, so
+it builds, installs and runs at once, in simulation:
+
+.. code-block:: bash
+
+    daoNewPipeline.py --example shack_hartmann > myWfs.yaml   # or --example pyramid
+    daoNewPipeline.py myWfs.yaml -o ~/dev/myWfs --twin        # ~/dev/myWfs and ~/dev/myWfsTwin
+    cd ~/dev/myWfs && waf configure --prefix=$DAOROOT && waf && waf install
+    cd ~/dev/myWfsTwin && waf configure --prefix=$DAOROOT && waf && waf install
+    myWfsStart                                                # the pipeline, fed by the twin
+
+Options: ``-o`` the output folder (its name is the project name), ``--name``,
+``--twin`` (also the twin, in ``<output>Twin``), ``--twin-output``,
+``--git-init``, ``--example pyramid|shack_hartmann``.
+
+The chains (one process per stage by default):
+
+- pyramid: ``daoCalIntensityNorm`` -> ``daoMvM`` (I2M) -> ``daoLeakyIntegrator``
+  (on the modes) -> ``daoMvM`` (M2A) -> ``daoShmCombiner`` (loop, pokes, flat,
+  disturbance);
+- Shack-Hartmann: ``daoPixelCalibrate`` -> ``daoComputeCentroidRelativeRef`` ->
+  ``daoMvM`` (I2M) -> ``daoLeakyIntegrator`` -> ``daoMvM`` (M2A) -> ``daoShmCombiner``.
+
+``<name>Start`` also runs the chain with each MVM on a GPU (``--i2m-device
+gpu:N``), as one ``daoCpuPipeline`` process (``--cpu-pipeline``), or with
+``daoGpuPipeline`` (``--gpu-pipeline N``: one CUDA graph per frame; ``--gpu-shm
+N``: one process per stage), each real-time process pinned to a CPU of its own
+(``daoRtPin``). The project comes with calibration scripts (background,
+reference, valid pixels or sub-apertures, interaction matrix, flat), PyQt GUIs
+built on ``daoAoWidgets`` and ``daoAoCtrl.ui``, and ``daoToolsLib`` for the
+calibration maths.
+
+``waf install`` puts the templates in ``$DAOROOT/share/daoTools/templates``;
+``templates/README.md`` and each template's README document every script and
+option of a generated project.

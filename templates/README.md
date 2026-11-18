@@ -1,98 +1,154 @@
 # Pipeline templates
 
-Skeletons for a new AO real-time-control pipeline project. They follow the same
-layout as rama, redwoods, daoPapyrus and daoMiniMatto and are wired end-to-end
-from **generic daoTools binaries only** (`daoClock`, `daoRandImageU16Write`,
-`daoCalIntensityNorm` / `daoComputeCentroids.py`, `daoMvM`, `daoLeakyIntegrator`),
-so a freshly generated project builds, installs and runs immediately — with
-zero-filled I2M/M2A matrices to replace as the instrument firms up.
+`daoNewPipeline.py` turns a short YAML description of a wavefront sensor and a
+deformable mirror into a complete AO real-time pipeline project, built only from
+generic daoTools programs. A generated project builds, installs and runs at once,
+in simulation with the OOPAO twin or with random frames, and then on the bench
+once a camera and a DM driver write and read its shared memories.
 
-| Template | Purpose | WFS signal extraction |
-|---|---|---|
-| `pyramid/` | pyramid-WFS pipeline | `daoCalIntensityNorm` |
-| `shack_hartmann/` | Shack-Hartmann-WFS pipeline | `daoComputeCentroids.py` |
-| `twin/` | OOPAO numerical twin (bench simulator) for either pipeline | — |
-
-## Generating a project
-
-```
-daoNewPipeline.py --example pyramid > myWfs.yaml       # or --example shack_hartmann
-daoNewPipeline.py myWfs.yaml                            # -> ./myWfs/
-daoNewPipeline.py myWfs.yaml -o path --twin             # -> ./path/ and ./pathTwin/
-daoNewPipeline.py myWfs.yaml --twin --git-init          # also 'git init' + first commit
-```
-
-The generator copies the matching template directory, substitutes `__NAME__`
-(and `__NAME_TITLE__`) with `project.name` in every path and file, and writes
-the resolved config to `config/<name>.yaml`. With `--twin` it also stamps the
-`twin/` template into `<output>Twin/`, sharing the same `wfs` / `dm` parameters.
-
-## Pipeline start-script options
-
-`<name>Start` chooses where the WFS image comes from:
-
-| Option | WFS source |
+| Template | What it makes |
 |---|---|
-| *(default)* | the OOPAO twin — runs `<name>Twin.py` in a tmux session |
-| `-random` | `daoRandImageU16Write` (random noise — pure pipeline benchmark) |
-| `-sim` | nothing; you feed `<name>WfsRaw` yourself (e.g. `<name>TwinStart`, possibly on another host) |
+| `pyramid/` | a pyramid WFS pipeline |
+| `shack_hartmann/` | a Shack-Hartmann WFS pipeline |
+| `twin/` | the OOPAO numerical twin of either one: a bench simulator, with turbulence |
 
-`-g` additionally routes the big S2M/I2M matrix-vector multiply through
-`daoMvMGPU` when daoTools was built with CUDA, and warns + falls back to
-`daoMvM` when it was not.
+Each generated project has its own README with every script and its options;
+the template READMEs are those files before the name substitution:
+[pyramid](pyramid/README.md), [Shack-Hartmann](shack_hartmann/README.md),
+[twin](twin/README.md).
 
-The final `daoMvM` (M2A) writes to `<name>DmCmd00`; a `daoShmCombiner` stage
-sums 4 DM channels — `00` loop, `01` GUI pokes (`<name>DmCtrl.py`), `02` flat,
-`03` disturbance — into `<name>DmCmd`, which the twin / a real DM reads, so the
-closed loop and the twin run together.
 
-## Reconstruction & calibration
+## Generate a project
 
-- `dm.map` (config) — 2-D actuator layout, default ALPAO DM97-15; published as
-  `<name>DmMap`.
-- `<name>M2A` (modes→actuators) — filled with a default KL basis by the twin
-  (`<name>TwinLoadM2A.py` / auto on `<name>TwinStart`).
-- `<name>I2M` — measured by `<name>Calibrate.py` (pokes the M2A modes, records
-  `<name>WfsSignal`, writes `pinv`). Uses `daoToolsLib` (in daoTools; generic
-  frame-grab / calibration / pupil / slaving helpers).
-- The loop starts **open**; close it from `<name>Ctrl.py`.
+```bash
+daoNewPipeline.py --example shack_hartmann > myWfs.yaml   # or --example pyramid; edit it
+daoNewPipeline.py myWfs.yaml -o ~/dev/myWfs --twin        # ~/dev/myWfs and ~/dev/myWfsTwin
+cd ~/dev/myWfs     && waf configure --prefix=$DAOROOT && waf && waf install
+cd ~/dev/myWfsTwin && waf configure --prefix=$DAOROOT && waf && waf install
+myWfsStart                                                # the pipeline, fed by the twin
+myWfsCtrl.py                                              # the control GUI
+```
 
-## The twin
+The project name is the output folder's name (`myWfs` above): it prefixes every
+script (`myWfsStart`, `myWfsCalibrate.py`...), shared memory (`/tmp/myWfsWfsRaw.im.shm`...)
+and tmux session (`myWfs_3_CENTROID`...). `waf install` puts the scripts in
+`$DAOROOT/bin` and the configuration in `$DAODATA/config`.
 
-`twin/` is a self-contained OOPAO model (no bench data files) that reads the
-combined DM command and writes both the WFS image (`<name>WfsRaw`) and a science
-PSF (`<name>SciImg`) over DAO shared memory — see `twin/README.md`. It includes a
-turbulence emulator, **off by default**, toggled at runtime with
-`<name>TwinSetAtm.py`.
+### `daoNewPipeline.py` options
 
-## GUIs
+```
+daoNewPipeline.py [-h] [-o OUTPUT] [--name NAME] [--twin] [--twin-output DIR]
+                  [--git-init] [--example {pyramid,shack_hartmann}] [config]
+```
 
-- `<name>Ctrl.py` — **port of `rama/gui/ramaCtrl.py`** minus the 2nd DM and the
-  NN reconstructor. The reusable pieces are in daoTools, not the template:
-  `daoAoWidgets` (`PgImageWidget` with pupil/illum contours, ROI 2×2 packing,
-  colormaps, crosshair, scale modes; `PgModesWidget`; `SubprocessWorker`) and
-  the fixed-geometry layout `daoAoCtrl.ui`. The template file only wires those
-  widgets to the `<name>*` SHM and to the generic `<name>*` apps. DAO logo
-  centred/enlarged, other sponsor logos gone.
-- `<name>CalibrateCtrl.py` — port of `ramaCalibrateCtrl.py`; **runs the
-  calibration in-process** (worker thread, progress bar) instead of shelling out
-  to a terminal. Also Compute CM and DM modulation.
-- `<name>DmCtrl.py` — mode-slider DM poke panel (→ `<name>DmCmd01`).
+| Option | |
+|---|---|
+| `config` | the YAML description (start from `--example`) |
+| `-o OUTPUT` | output folder; its name is the project name (default: `project.name` of the config, in the current folder) |
+| `--name NAME` | project name, if it must differ from the folder's name |
+| `--twin` | also generate the OOPAO twin project, in `<OUTPUT>Twin` |
+| `--twin-output DIR` | the twin's folder instead |
+| `--git-init` | `git init` each generated folder and make a first commit |
+| `--example TYPE` | print an example configuration and exit |
+| `-h` | the help |
 
-## Generic helper apps
+The output folder must not exist, or be empty.
 
-`<name>Ctrl.py` / `<name>CalibrateCtrl.py` drive these (each just wires the
-`<name>` SHM — the reusable math is in `daoToolsLib`):
+### The configuration
 
-`<name>CloseLoop.py` `<name>OpenLoop.py` `<name>SetLoopGain.py`
-`<name>SetLoopLeak.py` `<name>Flat.py {save|load|reset}` `<name>Ref.py
-{set|reset|save|load}` `<name>TakeBg.py {wfs|sci} N` `<name>SetCam.py`
-`<name>Calibrate.py` `<name>ComputeCM.py` `<name>ModulateDM.py`
+```yaml
+project:
+  name: myWfs         # replaced by the -o folder's name or --name
+wfs:
+  type: shack_hartmann
+  nbSuba: 16          # sub-apertures across (the frame is nbSuba*subaSize square)
+  subaSize: 8         # pixels per sub-aperture
+  nModes: 80          # modes reconstructed, fewer than the actuators
+  obstruction: 0.0    # central obstruction (fraction of the diameter)
+  lightRatio: 0.5     # valid sub-aperture: this fraction inside the pupil
+  threshold: 0.1      # centroider threshold, fraction of each spot's maximum
+  minFlux: 0.0        # sub-apertures with less flux give slopes (0, 0)
+dm:
+  nActuators: 97
+  map: [...]          # 2-D actuator layout, 1 = an actuator (default: ALPAO DM97-15)
+loop:
+  rateHz: 500         # frame rate of the --random source
+  gain: 0.3
+  leak: 0.999
+```
+
+A pyramid gives `sizeX` and `sizeY` (the frame) instead of the sub-aperture grid;
+its valid pixels are measured later (`myWfsValidPix.py`). `sci.pixels` and
+`sci.psfSampling` (optional) size the twin's science image.
+
+
+## The pipelines
+
+Every stage is a daoTools program reading and writing shared memories; the
+loop closes through a leaky integrator **on the modes**, then the M2A, and a
+combiner adds the DM channels. The default (one process per stage):
+
+**Pyramid**
+
+```mermaid
+flowchart LR
+    cam["camera / twin"] -->|WfsRaw| norm["daoCalIntensityNorm<br/>bg, flat, valid pixels,<br/>minus reference"]
+    norm -->|WfsSignal| i2m["daoMvM<br/>I2M"]
+    i2m -->|Modes| int["daoLeakyIntegrator<br/>on the modes"]
+    int -->|LoopCmd| m2a["daoMvM<br/>M2A"]
+    m2a -->|DmCmd00| comb["daoShmCombiner"]
+    pokes["DmCmd01 pokes<br/>DmCmd02 flat<br/>DmCmd03 disturbance"] --> comb
+    comb -->|DmCmd| dm["DM / twin"]
+```
+
+**Shack-Hartmann**
+
+```mermaid
+flowchart LR
+    cam["camera / twin"] -->|WfsRaw| cal["daoPixelCalibrate<br/>bg, flat"]
+    cal -->|WfsImCal| cen["daoComputeCentroidRelativeRef<br/>valid sub-apertures,<br/>minus reference slopes"]
+    cen -->|WfsSignal| i2m["daoMvM<br/>I2M, on the slopes"]
+    i2m -->|Modes| int["daoLeakyIntegrator<br/>on the modes"]
+    int -->|LoopCmd| m2a["daoMvM<br/>M2A"]
+    m2a -->|DmCmd00| comb["daoShmCombiner"]
+    pokes["DmCmd01 pokes<br/>DmCmd02 flat<br/>DmCmd03 disturbance"] --> comb
+    comb -->|DmCmd| dm["DM / twin"]
+```
+
+**Twin**
+
+```mermaid
+flowchart LR
+    dmcmd["DmCmd"] --> twin["OOPAO model<br/>telescope, atmosphere,<br/>DM, WFS, science camera"]
+    twin -->|WfsRaw| pipe["the pipeline"]
+    twin -->|SciImg| gui["GUIs"]
+```
+
+(the shared memories are `/tmp/<name><shown name>.im.shm`)
+
+### Processing modes
+
+`<name>Start` runs the same chain, on the same shared memories, in five ways:
+
+| `<name>Start` option | How it runs |
+|---|---|
+| *(none)* | one process per stage, on the CPU |
+| `--i2m-device gpu:N`, `--m2a-device gpu:N` | the same, an MVM on GPU N (`daoMvMGPU`) |
+| `--cpu-pipeline` | the chain in one `daoCpuPipeline` process: one thread, no wake-up between stages |
+| `--gpu-pipeline N` | the chain in one `daoGpuPipeline` process on GPU N: one CUDA graph per frame |
+| `--gpu-shm N` | the GPU stages, one process per stage (to time them one by one) |
+
+Each real-time process gets a CPU of its own (daoTools' `daoRtPin`); the twin
+and the GUIs keep off those CPUs. See the project README for every option.
+
 
 ## Editing the templates
 
-The files here use the literal tokens `__NAME__` and `__NAME_TITLE__`. Keep
-them runnable-by-substitution: don't hard-code a project name, and if you add a
-WFS-specific parameter, read it from the YAML config at runtime (see how
-`shack_hartmann/scripts/__NAME__Start` pulls `subaSize` / `nbSuba`) rather than
-introducing a new generation-time token.
+The files use the literal tokens `__NAME__` and `__NAME_TITLE__`, replaced by
+the project name in every file and file name (`gitignore` becomes `.gitignore`).
+Keep them generic: no project name, and a WFS-specific parameter is read from the
+YAML configuration at run time (as `__NAME__Start` reads the sub-aperture
+geometry) rather than added as a new token. `waf install` of daoTools installs
+this folder in `$DAOROOT/share/daoTools/templates`, where `daoNewPipeline.py`
+finds it (or set `DAO_PIPELINE_TEMPLATES`). `tests/test_daoNewPipeline.py`
+generates both pipelines and checks them.

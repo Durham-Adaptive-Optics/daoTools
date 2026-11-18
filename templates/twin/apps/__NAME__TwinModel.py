@@ -2,8 +2,7 @@
 """
 __NAME__TwinModel.py — build the OOPAO objects for the __NAME__ numerical twin.
 
-This is the "Rama.py" equivalent for a freshly scaffolded pipeline: a pure
-OOPAO model (no bench data files) built entirely from config/__NAME__Twin.yaml.
+A pure OOPAO model (no bench data files) built entirely from config/__NAME__Twin.yaml.
 It knows nothing about DAO — the SHM I/O lives in __NAME__TwinItf.py.
 
     from __NAME__TwinModel import build_model
@@ -58,10 +57,24 @@ def build_model(cfg=None):
     ngs * tel
 
     # --- Deformable mirror ---------------------------------------------
-    nActDiam = int(round(np.sqrt(cfg['dm']['nActuators'])))
-    dm = DeformableMirror(telescope=tel,
-                          nSubap=nActDiam - 1,
-                          mechCoupling=sim.get('mechCoupling', 0.35))
+    # The actuators of dm.map (1 = an actuator), in the order of the DM command:
+    # row by row, as the GUIs draw the map. The map spans the pupil diameter,
+    # pitch D / (map size - 1) (Fried geometry).
+    dmMap = np.asarray(cfg['dm'].get('map') or [], dtype=int)
+    if dmMap.ndim == 2 and dmMap.sum() > 0:
+        n = max(dmMap.shape)
+        pitch = tel.D / (n - 1)
+        rows, cols = np.nonzero(dmMap)
+        coordinates = np.column_stack([(cols - (dmMap.shape[1] - 1) / 2) * pitch,
+                                       ((dmMap.shape[0] - 1) / 2 - rows) * pitch])
+        dm = DeformableMirror(telescope=tel, nSubap=n - 1,
+                              mechCoupling=sim.get('mechCoupling', 0.35),
+                              coordinates=coordinates, pitch=pitch)
+    else:                                   # no map: a square grid across the pupil
+        nActDiam = int(round(np.sqrt(cfg['dm']['nActuators'])))
+        dm = DeformableMirror(telescope=tel,
+                              nSubap=nActDiam - 1,
+                              mechCoupling=sim.get('mechCoupling', 0.35))
 
     # --- WFS -----------------------------------------------------------
     if wfsType == 'shack_hartmann':
