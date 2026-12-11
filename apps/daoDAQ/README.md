@@ -517,6 +517,5 @@ Source code (`src/`):
 | `sinks/fits.cpp` | FITS writer |
 | `sinks/mudpi1.cpp` | MUDPI-1 UDP writer |
 
-Clients: `daoTools/src/python/daoDAQClient.py`, `daoTools/apps/daoDAQCli.py`,
-`daoTools/gui/daoDAQCtrl.py`. Extraction: `daoTools/src/python/daoDAQExtractor.py`,
-`daoTools/apps/daoDAQExtract.py`.
+Clients: `python/daoDAQClient.py`, `apps/daoDAQCli.py`, `gui/daoDAQCtrl.py` (in
+this folder). Extraction: `python/daoDAQExtractor.py`, `apps/daoDAQExtract.py`.

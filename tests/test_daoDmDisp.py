@@ -14,7 +14,7 @@ import numpy as np
 from PyQt5.QtWidgets import QApplication
 
 spec = importlib.util.spec_from_file_location(
-    'daoDmDisp', Path(__file__).resolve().parents[1] / 'gui' / 'daoDmDisp.py')
+    'daoDmDisp', Path(__file__).resolve().parents[1] / 'gui' / 'dm' / 'daoDmDisp.py')
 display = importlib.util.module_from_spec(spec)
 with patch.dict(sys.modules, {'dao': SimpleNamespace()}):
     spec.loader.exec_module(display)

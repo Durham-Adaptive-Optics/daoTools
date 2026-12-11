@@ -20,576 +20,148 @@ else:
 	my_link_flags = ['-Lsrc', '-L'+os.getenv('DAOROOT')+'/lib/','-L'+os.getenv('DAOROOT')+'/lib64/']
 
 telemetry_extra_ldflags = []
-if platform.system() != "Darwin":
-	telemetry_extra_ldflags.append('-lstdc++fs')
 
+# Every program is apps/<group>/<name>.c, built as <name> (installed in $PREFIX/bin).
+# app() is the usual build: -ldao -lm, libdaoTools, the flags above, -Werror;
+# libs adds -l<lib>, use adds waf uselib names, werror=False / debug=True drop
+# -Werror / add -g, extra adds C flags before the warnings, any other keyword
+# goes to bld.program as is.
+WARNINGS = ['-Wall', '-Wextra']
+TAIL = ['-pipe', '-fdiagnostics-color=auto']
 
-daoRandWriterSync = bld.program(
-	source = 'daoRandWriterSync.c',
-	target = 'daoRandWriterSync',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
+def app(source, libs=(), use=(), werror=True, debug=False, extra=(), **kw):
+	args = dict(
+		source = source,
+		target = os.path.splitext(os.path.basename(source))[0],
+		includes = '../include '+os.getenv('DAOROOT')+'/include/',
+		linkflags = my_link_flags,
+		ldflags = ['-ldao', '-lm'] + ['-l' + lib for lib in libs] + my_ld_flags,
+		use = ['daoTools'] + list(use),
+		cflags = my_cflags + list(extra) + WARNINGS + (['-Werror'] if werror else []) + TAIL
+		         + (['-g'] if debug else []),
 	)
+	args.update(kw)
+	return bld.program(**args)
 
-daoRandImageU16Write = bld.program(
-	source = 'daoRandImageU16Write.c',
-	target = 'daoRandImageU16Write',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
+def skip(name, why):
+	print("Skipping %s build (%s)." % (name, why))
 
-daoClock = bld.program(
-	source = 'daoClock.c',
-	target = 'daoClock',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
+def missing(*deps):
+	return [label for available, label in deps if not available]
 
-daoTimeDiff = bld.program(
-	source = 'daoTimeDiff.c',
-	target = 'daoTimeDiff',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
 
-daoTimeDiffNCurse = bld.program(
-	source = 'daoTimeDiffNCurse.c',
-	target = 'daoTimeDiffNCurse',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm', '-lncurses'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoReadWrite = bld.program(
-	source = 'daoReadWrite.c',
-	target = 'daoReadWrite',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoTimeDiffStat = bld.program(
-	source = 'daoTimeDiffStat.c',
-	target = 'daoTimeDiffStat',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoCommandFilter = bld.program(
-	source = 'daoCommandFilter.c',
-	target = 'daoCommandFilter',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use = 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoLeakyIntegrator = bld.program(
-	source = 'daoLeakyIntegrator.c',
-	target = 'daoLeakyIntegrator',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use = 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoLeakyIntegratorMap = bld.program(
-	source = 'daoLeakyIntegratorMap.c',
-	target = 'daoLeakyIntegratorMap',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use = 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoDMSend = bld.program(
-	source = 'daoDMSend.c',
-	target = 'daoDMSend',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use = 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoShmMonitoring = bld.program(
-	source = 'daoShmMonitoring.c',
-	target = 'daoShmMonitoring',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm', '-lncurses'] + my_ld_flags,
-	use = 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoShmMonitoring1Value = bld.program(
-	source = 'daoShmMonitoring1Value.c',
-	target = 'daoShmMonitoring1Value',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm', '-lncurses'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoPixelCalibrate = bld.program(
-	source = 'daoPixelCalibrate.c',
-	target = 'daoPixelCalibrate',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoPixelCalibratePws = bld.program(
-	source = 'daoPixelCalibratePws.c',
-	target = 'daoPixelCalibratePws',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoCalIntensity = bld.program(
-	source = 'daoCalIntensity.c',
-	target = 'daoCalIntensity',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoCalIntensityNorm = bld.program(
-	source = 'daoCalIntensityNorm.c',
-	target = 'daoCalIntensityNorm',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + bld.env.MARCH_NATIVE + ['-funroll-loops', '-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoShmCombiner = bld.program(
-	source = 'daoShmCombiner.c',
-	target = 'daoShmCombiner',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoShm2Fits = bld.program(
-	source = 'daoShm2Fits.c',
-	target = 'daoShm2Fits',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoComputeCentroid = bld.program(
-	source = 'daoComputeCentroid.c',
-	target = 'daoComputeCentroid',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoComputeCentroidRelative = bld.program(
-	source = 'daoComputeCentroidRelative.c',
-	target = 'daoComputeCentroidRelative',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto', '-g'],
-	)
-
-daoComputeCentroidRelativeRef = bld.program(
-	source = 'daoComputeCentroidRelativeRef.c',
-	target = 'daoComputeCentroidRelativeRef',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto', '-g'],
-	)
-
-daoComputeCentroidPws = bld.program(
-	source = 'daoComputeCentroidPws.c',
-	target = 'daoComputeCentroidPws',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoComputeCentroidWindows = bld.program(
-	source = 'daoComputeCentroidWindows.c',
-	target = 'daoComputeCentroidWindows',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto', '-g'],
-	)
-
-daoComputeCentroidCorrelation = bld.program(
-	source = 'daoComputeCentroidCorrelation.c',
-	target = 'daoComputeCentroidCorrelation',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto', '-g'],
-	)
-
-# FFT-based correlation centroider: only built when the daoTools library
-# itself was built with FFTW support (see wscript configure() / src/wscript_build).
-# Single binary: precision (float32 vs float64) is auto-detected at runtime
-# from the input image SHM's atype.
+# --- wfs: WFS front end, pixels -> signal ------------------------------------
+app('wfs/daoPixelCalibrate.c')
+app('wfs/daoPixelCalibratePws.c')
+app('wfs/daoPixelExtract.c', werror=False)
+app('wfs/daoPixelSubstractExtract.c', werror=False)
+app('wfs/daoPixelSubstractExtractNorm.c', werror=False)
+app('wfs/daoPixelSubstractExtractNormImage.c', werror=False)
+app('wfs/daoCalIntensity.c')
+app('wfs/daoCalIntensityNorm.c', extra=bld.env.MARCH_NATIVE + ['-funroll-loops'])
+app('wfs/daoComputeCentroid.c')
+app('wfs/daoComputeCentroidRelative.c', werror=False, debug=True)
+app('wfs/daoComputeCentroidRelativeRef.c', werror=False, debug=True)
+app('wfs/daoComputeCentroidPws.c')
+app('wfs/daoComputeCentroidWindows.c', werror=False, debug=True)
+app('wfs/daoComputeCentroidCorrelation.c', werror=False, debug=True)
+# FFT correlation centroider: only when libdaoTools has FFTW (wscript configure);
+# one binary, float32 or float64 from the input SHM's type
 if bld.env.FFTW_AVAILABLE:
-	daoComputeCentroidCorrelationFFT = bld.program(
-		source = 'daoComputeCentroidCorrelationFFT.c',
-		target = 'daoComputeCentroidCorrelationFFT',
-		includes = '../include '+os.getenv('DAOROOT')+'/include/',
-		linkflags = my_link_flags,
-		ldflags = ['-ldao', '-lm'] + my_ld_flags,
-		use= 'daoTools',
-		cflags = my_cflags + ['-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto', '-g'],
-		)
+	app('wfs/daoComputeCentroidCorrelationFFT.c', werror=False, debug=True)
 else:
-	print("Skipping daoComputeCentroidCorrelationFFT build (FFTW not available).")
+	skip('daoComputeCentroidCorrelationFFT', 'FFTW not available')
+app('wfs/daoComputeIntensityPws.c', werror=False)
+app('wfs/daoDescrambleOcam2.c', werror=False)
 
-daoSetLatency = bld.program(
-	source = 'daoSetLatency.c',
-	target = 'daoSetLatency',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoAvgShm = bld.program(
-	source = 'daoAvgShm.c',
-	target = 'daoAvgShm',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoAvgDoubleShm = bld.program(
-	source = 'daoAvgDoubleShm.c',
-	target = 'daoAvgDoubleShm',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoDescrambleOcam2 = bld.program(
-	source = 'daoDescrambleOcam2.c',
-	target = 'daoDescrambleOcam2',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoComputeIntensityPws = bld.program(
-	source = 'daoComputeIntensityPws.c',
-	target = 'daoComputeIntensityPws',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoStatShm = bld.program(
-	source = 'daoStatShm.c',
-	target = 'daoStatShm',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoStatDoubleShm = bld.program(
-	source = 'daoStatDoubleShm.c',
-	target = 'daoStatDoubleShm',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoPixelExtract = bld.program(
-	source = 'daoPixelExtract.c',
-	target = 'daoPixelExtract',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoPixelSubstractExtract = bld.program(
-	source = 'daoPixelSubstractExtract.c',
-	target = 'daoPixelSubstractExtract',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoPixelSubstractExtractNorm = bld.program(
-	source = 'daoPixelSubstractExtractNorm.c',
-	target = 'daoPixelSubstractExtractNorm',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoPixelSubstractExtractNormImage = bld.program(
-	source = 'daoPixelSubstractExtractNormImage.c',
-	target = 'daoPixelSubstractExtractNormImage',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoHighPassFilter = bld.program(
-	source = 'daoHighPassFilter.c',
-	target = 'daoHighPassFilter',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoModesCutoff = bld.program(
-	source = 'daoModesCutoff.c',
-	target = 'daoModesCutoff',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoPseudoOpenLoop = bld.program(
-	source = 'daoPseudoOpenLoop.c',
-	target = 'daoPseudoOpenLoop',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoModalGainOptimizer = bld.program(
-	source = 'daoModalGainOptimizer.c',
-	target = 'daoModalGainOptimizer',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoDmCombiner = bld.program(
-	source = 'daoDmCombiner.c',
-	target = 'daoDmCombiner',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use = 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoApplyGain = bld.program(
-	source = 'daoApplyGain.c',
-	target = 'daoApplyGain',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-daoShmSlice = bld.program(
-	source = 'daoShmSlice.c',
-	target = 'daoShmSlice',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
-
-downsample_missing = [
-    label for available, label in (
-        (bld.env.HAVE_CLI11, 'CLI11'),
-        (bld.env.PROTOBUF_AVAILABLE, 'protobuf'),
-        (bld.env.ZMQ_AVAILABLE, 'ZeroMQ'),
-    ) if not available
-]
-if downsample_missing:
-    print("Skipping daoDownsample build (missing or unusable: %s)." % ', '.join(downsample_missing))
-else:
-	daoDownsample = bld.program(
-		source = 'daoDownsample.cpp',
-		target = 'daoDownsample',
-		includes = '../include '+os.getenv('DAOROOT')+'/include/',
-		linkflags = my_link_flags,
-		ldflags = ['-ldao', '-ldaoNuma', '-ldaoProto'] + my_ld_flags,
-		use= 'daoTools CLI11 PROTOBUF ZMQ',
-		cxxflags = ['-O3', '-fno-tree-vectorize', '-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto', '-std=c++17']
-	)
-
+# --- control: reconstruction and control law ---------------------------------
 if bld.env.BLAS_AVAILABLE:
-	daoMvM = bld.program(
-		source = 'daoMvM.c',
-		target = 'daoMvM',
-		includes = '../include '+os.getenv('DAOROOT')+'/include/',
-		linkflags = my_link_flags,
-		ldflags = ['-ldao', '-lm'] + my_ld_flags,
-		use= 'daoTools BLAS',
-		cflags = my_cflags + ['-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto'],
-		)
+	app('control/daoMvM.c', use=['BLAS'], werror=False)
 else:
-    print("Skipping daoMvM build (BLAS not available).")
-
-# Conditionally build daoMvMGPU if CUDA is available
+	skip('daoMvM', 'BLAS not available')
 if bld.env.CUDA_AVAILABLE:
-	daoMvMGPU = bld.program(
-		source = 'daoMvMGPU.c',
-		target = 'daoMvMGPU',
-		includes = ['../include', os.getenv('DAOROOT')+'/include/'] + bld.env.INCLUDES_CUDA,
-		linkflags = my_link_flags + ['-L' + p for p in bld.env.LIBPATH_CUDA],
-		ldflags = ['-ldao', '-lm', '-lcublas', '-lcudart'] + my_ld_flags,
-		use= 'daoTools',
-		cflags = my_cflags + ['-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto'],
-		)
+	app('control/daoMvMGPU.c', libs=['cublas', 'cudart'], werror=False,
+	    includes = ['../include', os.getenv('DAOROOT')+'/include/'] + bld.env.INCLUDES_CUDA,
+	    linkflags = my_link_flags + ['-L' + p for p in bld.env.LIBPATH_CUDA])
 else:
-    print("Skipping daoMvMGPU build (CUDA not available).")
+	skip('daoMvMGPU', 'CUDA not available')
+app('control/daoLeakyIntegrator.c')
+app('control/daoLeakyIntegratorMap.c')
+app('control/daoCommandFilter.c')
+app('control/daoHighPassFilter.c', werror=False)
+app('control/daoModesCutoff.c', werror=False)
+app('control/daoPseudoOpenLoop.c')
+app('control/daoApplyGain.c', werror=False)
 
-# One process running a chain of GPU stages (libdaoToolsGpu), configured in YAML
-if bld.env.CUDA_AVAILABLE and bld.env.YAMLCPP_AVAILABLE and platform.system() != "Darwin":
-	daoGpuPipeline = bld.program(
-		source = 'daoGpuPipeline.cpp',
-		target = 'daoGpuPipeline',
-		includes = ['../include', os.getenv('DAOROOT')+'/include/'] + bld.env.INCLUDES_CUDA,
-		linkflags = my_link_flags + ['-L' + p for p in bld.env.LIBPATH_CUDA],
-		ldflags = ['-ldao', '-lcudart', '-ldl'] + my_ld_flags,
-		use = ['daoTools', 'daoToolsGpu', 'YAMLCPP'],
-		cxxflags = ['-O2', '-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto'],
-		)
-else:
-	print("Skipping daoGpuPipeline build (needs CUDA and yaml-cpp).")
+# --- optimization: loop tuning -------------------------------------------------
+app('optimization/daoModalGainOptimizer.c')
 
-# One process running a chain of CPU stages (libdaoTools), same YAML as daoGpuPipeline.
-# Same flags as the C apps it replaces: same results, bit for bit.
+# --- dm: DM command ------------------------------------------------------------
+app('dm/daoDmCombiner.c')
+app('dm/daoDMSend.c')
+
+# --- pipeline: a chain of stages in one process, configured in YAML -----------
+# daoCpuPipeline: the libdaoTools functions of the apps, with their flags (same
+# results, bit for bit)
 if bld.env.BLAS_AVAILABLE and bld.env.YAMLCPP_AVAILABLE:
-	daoCpuPipeline = bld.program(
-		source = 'daoCpuPipeline.cpp',
-		target = 'daoCpuPipeline',
-		includes = ['../include', os.getenv('DAOROOT')+'/include/'],
-		linkflags = my_link_flags,
-		# -ldl: dlopen/dlsym for the stage plugins (in libdl before glibc 2.34)
-		ldflags = ['-ldao', '-lm', '-ldl'] + my_ld_flags,
-		use = ['daoTools', 'BLAS', 'YAMLCPP'],
-		defines = ['DAO_CPU_PIPELINE_FFT'] if bld.env.FFTW_AVAILABLE else [],
-		cxxflags = my_cflags + ['-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto'],
-		)
+	app('pipeline/daoCpuPipeline.cpp', use=['BLAS', 'YAMLCPP'],
+	    includes = ['../include', os.getenv('DAOROOT')+'/include/'],
+	    # -ldl: dlopen/dlsym for the stage plugins (in libdl before glibc 2.34)
+	    ldflags = ['-ldao', '-lm', '-ldl'] + my_ld_flags,
+	    defines = ['DAO_CPU_PIPELINE_FFT'] if bld.env.FFTW_AVAILABLE else [],
+	    cxxflags = my_cflags + WARNINGS + TAIL)
 else:
-	print("Skipping daoCpuPipeline build (needs BLAS and yaml-cpp).")
+	skip('daoCpuPipeline', 'needs BLAS and yaml-cpp')
+if bld.env.CUDA_AVAILABLE and bld.env.YAMLCPP_AVAILABLE and platform.system() != "Darwin":
+	app('pipeline/daoGpuPipeline.cpp', use=['daoToolsGpu', 'YAMLCPP'],
+	    includes = ['../include', os.getenv('DAOROOT')+'/include/'] + bld.env.INCLUDES_CUDA,
+	    linkflags = my_link_flags + ['-L' + p for p in bld.env.LIBPATH_CUDA],
+	    ldflags = ['-ldao', '-lcudart', '-ldl'] + my_ld_flags,
+	    cxxflags = ['-O2'] + WARNINGS + TAIL)
+else:
+	skip('daoGpuPipeline', 'needs CUDA and yaml-cpp')
 
-daoShmConcatenate = bld.program(
-	source = 'daoShmConcatenate.c',
-	target = 'daoShmConcatenate',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
+# --- shm: SHM arithmetic and monitoring ----------------------------------------
+app('shm/daoShmAdd.c')
+app('shm/daoShmCombiner.c')
+app('shm/daoShmConcatenate.c')
+app('shm/daoShmConcatenateFine.c')
+app('shm/daoShmSlice.c')
+app('shm/daoAvgShm.c')
+app('shm/daoAvgDoubleShm.c')
+app('shm/daoStatShm.c', werror=False)
+app('shm/daoStatDoubleShm.c', werror=False)
+app('shm/daoReadWrite.c')
+app('shm/daoShmMonitoring.c', libs=['ncurses'])
+app('shm/daoShmMonitoring1Value.c', libs=['ncurses'])
+downsample_missing = missing((bld.env.HAVE_CLI11, 'CLI11'), (bld.env.PROTOBUF_AVAILABLE, 'protobuf'),
+                             (bld.env.ZMQ_AVAILABLE, 'ZeroMQ'))
+if downsample_missing:
+	skip('daoDownsample', 'missing or unusable: ' + ', '.join(downsample_missing))
+else:
+	app('shm/daoDownsample.cpp', use=['CLI11', 'PROTOBUF', 'ZMQ'],
+	    ldflags = ['-ldao', '-ldaoNuma', '-ldaoProto'] + my_ld_flags,
+	    cxxflags = ['-O3', '-fno-tree-vectorize'] + WARNINGS + TAIL + ['-std=c++17'])
 
-daoShmConcatenateFine = bld.program(
-	source = 'daoShmConcatenateFine.c',
-	target = 'daoShmConcatenateFine',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
+# --- data: files and captures --------------------------------------------------
+app('data/daoShm2Fits.c')
 
-daoShmAdd = bld.program(
-	source = 'daoShmAdd.c',
-	target = 'daoShmAdd',
-	includes = '../include '+os.getenv('DAOROOT')+'/include/',
-	linkflags = my_link_flags,
-	ldflags = ['-ldao', '-lm'] + my_ld_flags,
-	use= 'daoTools',
-	cflags = my_cflags + ['-Wall', '-Wextra', '-Werror', '-pipe', '-fdiagnostics-color=auto'],
-	)
+# --- timing: clock and latency -------------------------------------------------
+app('timing/daoClock.c')
+app('timing/daoTimeDiff.c')
+app('timing/daoTimeDiffNCurse.c', libs=['ncurses'])
+app('timing/daoTimeDiffStat.c')
+app('timing/daoSetLatency.c', ldflags = ['-lm'] + my_ld_flags)
 
-daq_missing = [
-    label for available, label in (
-        (bld.env.HAVE_CLI11, 'CLI11'),
-        (bld.env.CFITSIO_AVAILABLE, 'CFITSIO'),
-        (bld.env.FMT_AVAILABLE, 'fmt'),
-        (bld.env.ZMQ_AVAILABLE, 'ZeroMQ'),
-        (bld.env.PROTOBUF_AVAILABLE, 'protobuf'),
-        (bld.env.YAMLCPP_AVAILABLE, 'yaml-cpp'),
-    ) if not available
-]
+# --- sim: test sources ---------------------------------------------------------
+app('sim/daoRandWriterSync.c')
+app('sim/daoRandImageU16Write.c')
+
+# --- daoDAQ: the DAQ server (apps/daoDAQ/wscript_build) ------------------------
+daq_missing = missing((bld.env.HAVE_CLI11, 'CLI11'), (bld.env.CFITSIO_AVAILABLE, 'CFITSIO'),
+                      (bld.env.FMT_AVAILABLE, 'fmt'), (bld.env.ZMQ_AVAILABLE, 'ZeroMQ'),
+                      (bld.env.PROTOBUF_AVAILABLE, 'protobuf'), (bld.env.YAMLCPP_AVAILABLE, 'yaml-cpp'))
 if daq_missing:
-    print("Skipping daoDAQ build (missing or unusable: %s)." % ', '.join(daq_missing))
+	skip('daoDAQ', 'missing or unusable: ' + ', '.join(daq_missing))
 else:
-    bld.recurse("daoDAQ")
+	bld.recurse("daoDAQ")

@@ -118,7 +118,7 @@ def findTemplatesDir():
     here = os.path.dirname(os.path.realpath(__file__))
     candidates = [
         os.getenv("DAO_PIPELINE_TEMPLATES"),
-        os.path.join(here, "..", "templates"),
+        os.path.join(here, "..", "..", "templates"),          # the source tree (apps/pipeline/)
         os.path.join(os.getenv("DAOROOT", ""), "share", "daoTools", "templates"),
         os.path.join(sys.prefix, "share", "daoTools", "templates"),
     ]

@@ -787,7 +787,7 @@ class daoShmViewer(QMainWindow):
     def setup_latency_tab(self):
         """Setup the SHM-to-SHM latency tab: pick two SHMs from the file list
         on the left, Start launches the real `daoTimeDiff` binary (the one
-        merged with daoTimeDiffStat - see apps/daoTimeDiff.c) inside its own,
+        merged with daoTimeDiffStat - see apps/timing/daoTimeDiff.c) inside its own,
         identifiable tmux session, and this tab just monitors the measurement/
         Avg/Rms SHMs it publishes. All the actual measurement math lives in
         that one C tool, not duplicated here."""

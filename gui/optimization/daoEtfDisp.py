@@ -108,13 +108,13 @@ def make_stylesheet(light):
 
 
 def find_measure_app():
-    """daoEtfMeasure.py: on the PATH, else in $DAOROOT/bin, else in the source tree's apps/."""
+    """daoEtfMeasure.py: on the PATH, else in $DAOROOT/bin, else in the source tree's apps/optimization/."""
     app = shutil.which("daoEtfMeasure.py")
     if app is None and os.getenv("DAOROOT"):
         app = os.path.join(os.getenv("DAOROOT"), "bin", "daoEtfMeasure.py")
     if app is None or not os.path.isfile(app):
         here = os.path.dirname(os.path.abspath(__file__))
-        app = os.path.join(here, "..", "apps", "daoEtfMeasure.py")
+        app = os.path.join(here, "..", "..", "apps", "optimization", "daoEtfMeasure.py")
     return app
 
 

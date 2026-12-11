@@ -96,7 +96,7 @@ from the internet.
 daoShmTui
 ---------
 
-The SHM viewer in a terminal (Rust, ratatui, ``gui/daoShmTui``): over ssh, in tmux, without a
+The SHM viewer in a terminal (Rust, ratatui, ``gui/shm/daoShmTui``): over ssh, in tmux, without a
 display.
 
 .. code-block:: bash
@@ -118,7 +118,7 @@ snapshots, run DAQ sessions. ``waf build install`` builds and installs it when
 ``cargo`` and ``rustc`` >= 1.75 are found (``waf configure --without-rust``: never); a failed cargo
 build only warns. Without ``--write``, read-only as daoShmWebViewer: the files are mapped
 read-only, no semaphore is taken, libdao is not loaded. ``?`` lists the keys;
-``gui/daoShmTui/README.md`` has the rest.
+``gui/shm/daoShmTui/README.md`` has the rest.
 
 
 SHM Pipeline and Process Monitor
@@ -132,10 +132,10 @@ Run from the workspace root:
 
 .. code-block:: bash
 
-    python daoTools/gui/daoShmPipeline.py
-    python daoTools/gui/daoShmProcess.py
-    python daoTools/gui/daoShmProcess.py --qt
-    python daoTools/gui/daoShmProcess.py --once
+    python daoTools/gui/shm/daoShmPipeline.py
+    python daoTools/gui/shm/daoShmProcess.py
+    python daoTools/gui/shm/daoShmProcess.py --qt
+    python daoTools/gui/shm/daoShmProcess.py --once
 
 Both tools accept ``--directory`` to override the SHM directory. The default is ``/tmp`` on Linux and the current directory on Windows. The process tools use ``psutil`` for cross-platform process metadata; install it through ``daoTools/pyrequirements.txt``.
 

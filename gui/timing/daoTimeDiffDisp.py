@@ -3,7 +3,7 @@
 Time Diff Display - SHM-to-SHM latency measurement and plot.
 
 Standalone version of daoShmViewer's "SHM Latency" tab. Start launches the
-real `daoTimeDiff` binary (see apps/daoTimeDiff.c) inside its own, named tmux
+real `daoTimeDiff` binary (see apps/timing/daoTimeDiff.c) inside its own, named tmux
 session, and this GUI only monitors the measurement / Avg / Rms / Array SHMs
 that tool publishes: all the measurement math (the sliding window, AVG, RMS)
 lives in the C tool, nothing is recomputed or buffered here.

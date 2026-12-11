@@ -74,12 +74,12 @@ def make_stylesheet(light):
 
 
 def find_simulator():
-    """on the PATH, else next to this GUI's repo (apps/), else $DAOROOT/bin"""
+    """on the PATH, else in this GUI's source tree (apps/sim/), else $DAOROOT/bin"""
     app = shutil.which(SIMULATOR)
     if app:
         return app
     here = os.path.dirname(os.path.abspath(__file__))
-    for d in (os.path.join(here, os.pardir, 'apps'), os.path.join(os.getenv('DAOROOT', ''), 'bin')):
+    for d in (os.path.join(here, os.pardir, os.pardir, 'apps', 'sim'), os.path.join(os.getenv('DAOROOT', ''), 'bin')):
         cand = os.path.abspath(os.path.join(d, SIMULATOR))
         if os.path.isfile(cand):
             return cand

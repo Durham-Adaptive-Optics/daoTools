@@ -12,7 +12,7 @@ import sys
 import pytest
 import yaml
 
-_APP_SRC = os.path.join(os.path.dirname(__file__), "..", "apps", "daoNewPipeline.py")
+_APP_SRC = os.path.join(os.path.dirname(__file__), "..", "apps", "pipeline", "daoNewPipeline.py")
 # run the in-tree source if present, otherwise the installed command
 APP = [sys.executable, _APP_SRC] if os.path.exists(_APP_SRC) else ["daoNewPipeline.py"]
 
@@ -185,7 +185,7 @@ def test_no_project_names():
     if not os.path.isdir(os.path.join(root, "templates")):
         pytest.skip("not in the source tree")
     words = ("rama", "redwoods", "papyrus", "matto", "pcpb", "feelings")
-    paths = [os.path.join(root, "apps", "daoNewPipeline.py")]
+    paths = [os.path.join(root, "apps", "pipeline", "daoNewPipeline.py")]
     for base, _dirs, files in os.walk(os.path.join(root, "templates")):
         paths += [os.path.join(base, f) for f in files if not f.endswith(".pyc")]
     for p in paths:

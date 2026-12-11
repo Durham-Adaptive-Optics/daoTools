@@ -28,7 +28,7 @@ are found (`waf configure --without-rust`: never). A failed cargo build (offline
 fetched) only warns: the rest of daoTools still builds. By hand:
 
 ```
-cd gui/daoShmTui
+cd gui/shm/daoShmTui
 cargo build --release --locked                             # target/release/daoShmTui
 cargo install --path . --root $DAOROOT --locked            # $DAOROOT/bin/daoShmTui
 ```

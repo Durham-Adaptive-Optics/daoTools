@@ -22,7 +22,7 @@ snapshots (daoSnapshot.py), DAQ sessions (DAQClient), a terminal on a tmux sessi
 saved on the server. Read-only, the page still records (to the browser), shows the tmux output
 and the DAQ state.
 
-The page (gui/web/daoShmViewer/) is plain HTML / JavaScript, with nothing loaded from the
+The page (gui/shm/web/daoShmViewer/) is plain HTML / JavaScript, with nothing loaded from the
 internet: it works on an isolated network.
 """
 import argparse

@@ -142,7 +142,7 @@ int main() {
 	except:
 		print("FFTW not found (need both fftw3f and fftw3): skipping FFT correlation centroider.")
 
-	# Rust tools (gui/<name>/Cargo.toml: daoShmTui), built by cargo when it is found and recent
+	# Rust tools (gui/shm/<name>/Cargo.toml: daoShmTui), built by cargo when it is found and recent
 	# enough; never required.
 	conf.env.RUST_AVAILABLE = False  # Default to False
 	if getattr(conf.options, 'without_rust', False):
@@ -156,7 +156,7 @@ int main() {
 			if ver < RUST_MIN:
 				raise ValueError('rustc %s < %d.%d' % (('.'.join(map(str, ver)),) + RUST_MIN))
 			conf.env.RUST_AVAILABLE = True
-			print("Rust %s detected: building daoShmTui (gui/daoShmTui)." % '.'.join(map(str, ver)))
+			print("Rust %s detected: building daoShmTui (gui/shm/daoShmTui)." % '.'.join(map(str, ver)))
 		except Exception as e:
 			print("Rust (cargo, rustc >= 1.75) not found: skipping daoShmTui.", e)
 
@@ -173,27 +173,18 @@ def build(bld):
 	files = glob.glob('include/*.hpp')
 	for file in files:
 		bld.install_files(bld.env.PREFIX+'/include', file, relative_trick=False)
-	# src
-	files = glob.glob('src/*.py')
-	for file in files:
+	# src (and the DAQ's Python library)
+	for file in glob.glob('src/*.py') + glob.glob('src/python/*.py') + glob.glob('apps/daoDAQ/python/*.py'):
 		bld.install_files(bld.env.PREFIX+'/python', file, relative_trick=False)
-	files = glob.glob('src/python/*.py')
-	for file in files:
-		bld.install_files(bld.env.PREFIX+'/python', file, relative_trick=False)
-	# apps
-	files = glob.glob('apps/*.py')
-	for file in files:
-		bld.install_files(bld.env.PREFIX+'/bin', file, chmod=0o0755, relative_trick=False)
-	# gui
-	files = glob.glob('gui/*.ui')
-	for file in files:
+	# apps and gui, sorted by function in sub-folders, installed flat: the programs in
+	# bin, the Qt Designer files in data
+	for file in glob.glob('apps/**/*.py', recursive=True) + glob.glob('gui/**/*.py', recursive=True):
+		if '/python/' not in file and '/daoShmTui/' not in file:
+			bld.install_files(bld.env.PREFIX+'/bin', file, chmod=0o0755, relative_trick=False)
+	for file in glob.glob('gui/**/*.ui', recursive=True) + glob.glob('apps/daoDAQ/gui/*.ui'):
 		bld.install_files(bld.env.PREFIX+'/data', file, relative_trick=False)
-	files = glob.glob('gui/*.py')
-	for file in files:
-		bld.install_files(bld.env.PREFIX+'/bin', file, chmod=0o0755, relative_trick=False)
 	# daoShmWebViewer.py's page
-	files = glob.glob('gui/web/daoShmViewer/*')
-	for file in files:
+	for file in glob.glob('gui/shm/web/daoShmViewer/*'):
 		bld.install_files(bld.env.PREFIX+'/data/web/daoShmViewer', file, relative_trick=False)
 	# config
 	files = glob.glob('config/daq/*.yaml')
@@ -226,8 +217,8 @@ def build(bld):
 		if bld.cmd == 'install':
 			bld.add_post_fun(install_rust_tools)
 
-RUST_MIN = (1, 75)              # gui/<name>/Cargo.toml rust-version
-RUST_TOOLS = ['daoShmTui']      # gui/<name>, binary <name>
+RUST_MIN = (1, 75)              # gui/shm/<name>/Cargo.toml rust-version
+RUST_TOOLS = ['daoShmTui']      # gui/shm/<name>, binary <name>
 
 def rust_target_dir(ctx):
 	return os.path.join(ctx.bldnode.abspath(), 'cargo')
@@ -235,14 +226,14 @@ def rust_target_dir(ctx):
 def cargo_build(task):
 	gen = task.generator
 	name = gen.rust_tool
-	manifest = os.path.join(gen.bld.srcnode.abspath(), 'gui', name, 'Cargo.toml')
+	manifest = os.path.join(gen.bld.srcnode.abspath(), 'gui', 'shm', name, 'Cargo.toml')
 	cmd = gen.env.CARGO + ['build', '--release', '--locked', '--manifest-path', manifest,
 	                       '--target-dir', rust_target_dir(gen.bld)]
 	try:
 		gen.bld.cmd_and_log(cmd, quiet=Context.BOTH, output=Context.BOTH)
 	except Exception as e:
 		tail = '\n'.join((getattr(e, 'stderr', '') or str(e)).strip().splitlines()[-6:])
-		Logs.warn('%s not built (cargo failed; offline? build it later with: cd gui/%s && '
+		Logs.warn('%s not built (cargo failed; offline? build it later with: cd gui/shm/%s && '
 		          'cargo build --release --locked):\n%s' % (name, name, tail))
 	return 0
 

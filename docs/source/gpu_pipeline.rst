@@ -11,7 +11,7 @@ processes) keep working unchanged.
 Built only when CUDA is found (``daoGpuPipeline`` also needs yaml-cpp); see
 :ref:`gpu-pipeline-build`.
 
-Source: ``apps/daoGpuPipeline.cpp``, ``include/daoGpuStages.h``,
+Source: ``apps/pipeline/daoGpuPipeline.cpp``, ``include/daoGpuStages.h``,
 ``src/gpu/daoGpuStages.cu`` (``libdaoToolsGpu``).
 
 The same configuration also runs on the CPU, with ``daoCpuPipeline``
@@ -82,7 +82,7 @@ A YAML file lists the device, the trigger and the stages, in order:
       - mvm:       {in: /tmp/modesGained.im.shm, matrix: /tmp/m2a.im.shm, out: /tmp/dmResWf.im.shm}
 
 The whole list of stages and their keys is in the header of
-``apps/daoGpuPipeline.cpp``.
+``apps/pipeline/daoGpuPipeline.cpp``.
 
 
 Stages
@@ -314,4 +314,4 @@ optionally, ``post`` (work after the frame is published). Its data SHMs are
 *ports* (``daoGpuPortInit``): a device pointer on a GPU SHM, a mapped host SHM
 or a device buffer. See ``include/daoGpuStages.h`` and the existing stages in
 ``src/gpu/daoGpuStages.cu``; new stage types are added to the list in
-``apps/daoGpuPipeline.cpp``.
+``apps/pipeline/daoGpuPipeline.cpp``.

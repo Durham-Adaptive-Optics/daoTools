@@ -10,7 +10,7 @@ processes) keep working unchanged.
 
 It reads the :doc:`gpu_pipeline` configuration: the same file runs on either.
 
-Source: ``apps/daoCpuPipeline.cpp``. Built when BLAS and yaml-cpp are found.
+Source: ``apps/pipeline/daoCpuPipeline.cpp``. Built when BLAS and yaml-cpp are found.
 
 
 Why one process
