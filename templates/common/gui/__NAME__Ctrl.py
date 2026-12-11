@@ -170,6 +170,7 @@ class CtrlApp(QMainWindow, Ui_MainWindow):
             self.canvasPsf.pup_cb.setVisible(False)
             self.canvasPsf.illum_cb.setVisible(False)
             self.canvasPsf.roi_cb.setVisible(False)
+            self.canvasPsf.scale_combo.setCurrentText('Log')   # the PSF's halo and wings: log by default
             layP = QVBoxLayout(); layP.setContentsMargins(0, 0, 0, 0)
             layP.addWidget(self.canvasPsf); self.psfView.setLayout(layP)
 
