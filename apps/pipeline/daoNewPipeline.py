@@ -81,7 +81,7 @@ wfs:
   sizeY: 128          # frame height (pixels)
   nModes: 80          # modes reconstructed (columns of M2A), fewer than the actuators
   pupilDiameter: 32   # the 4 pupil images: diameter (pixels; null: the whole frame is Pup)
-  pupilSeparation: 34 # distance between their centres (pixels), around the frame centre
+  pupilSeparation: 40 # distance between their centres (pixels), around the frame centre
   pupilMargin: 2      # Pup, the pixels of the signal: the discs widened by this (pixels)
   # Illum, the illuminated pixels inside Pup, is measured by myAosValidPix.py
   # (until then: the discs); myAosValidPix.py --pup measures Pup too

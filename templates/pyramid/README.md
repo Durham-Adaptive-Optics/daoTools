@@ -88,8 +88,8 @@ The calibration (Pup and Illum, reference, interaction matrix, flat) is saved in
   pipeline (the signal keeps its size); set the reference and calibrate again
   after.
 
-The defaults (32 pixels, 34 apart) match the twin's pyramid (`pyrPupilResElements`
-32, `pyrPixSeparation` 2); for a camera, set them to its pupil images.
+The defaults (32 pixels, 40 apart) match the twin's pyramid (`pyrPupilResElements`
+32, `pyrPixSeparation` 8: 32 + 8); for a camera, set them to its pupil images.
 
 
 ## `__NAME__Start` -- start the pipeline

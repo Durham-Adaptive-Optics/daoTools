@@ -116,7 +116,7 @@ def build_model(cfg=None):
                       telescope=tel,
                       modulation=sim.get('modulation', 3.0),
                       lightRatio=sim.get('lightRatio', 0.5),
-                      n_pix_separation=sim.get('pyrPixSeparation', 2),
+                      n_pix_separation=sim.get('pyrPixSeparation', 8),
                       postProcessing='fullFrame_incidence_flux')
     ngs ** tel * wfs
 

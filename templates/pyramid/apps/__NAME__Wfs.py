@@ -45,7 +45,7 @@ def pupil_discs(cfg, margin=0.0):
     if not diameter:
         return None
     sizeY, sizeX = w['sizeY'], w['sizeX']
-    half = (w.get('pupilSeparation') or diameter + 2) / 2
+    half = (w.get('pupilSeparation') or diameter + 8) / 2
     y, x = np.mgrid[0:sizeY, 0:sizeX]
     cy, cx = (sizeY - 1) / 2, (sizeX - 1) / 2
     r2 = (diameter / 2 + margin) ** 2

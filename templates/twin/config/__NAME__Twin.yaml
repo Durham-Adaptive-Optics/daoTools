@@ -27,7 +27,7 @@ sim:
   # pyramid only:
   modulation: 3.0              # [lambda/D]
   pyrPupilResElements: 32
-  pyrPixSeparation: 2
+  pyrPixSeparation: 8          # pixels between the pupil images: centres 40 apart, as the pipeline
 
 atm:
   enable: false                # start with turbulence OFF (toggle: __NAME__TwinSetAtm.py on)
