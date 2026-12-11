@@ -51,9 +51,7 @@ def apply_scale(data, mode):
     if mode == 'sqrt':
         return np.sqrt(np.clip(data, 0, None))
     if mode == 'log':
-        d = data.copy()
-        d[d <= 0] = 1e-12
-        return np.log(d)
+        return np.log10(1.0 + np.clip(data, 0, None))   # negative values -> 0
     return data
 
 def make_stylesheet(light):

@@ -152,9 +152,7 @@ def main():
         im = shm.get_data().astype(float)
         disp = im.reshape(nx, ny)
         if log_cb.isChecked():
-            disp = disp.copy()
-            disp[disp <= 0] = 1e-12
-            disp = np.log(disp)
+            disp = np.log10(1.0 + np.clip(disp, 0, None))   # negative values -> 0
         img_item.setImage(np.rot90(disp, 3))
 
         cnt2 = shm.get_counter()

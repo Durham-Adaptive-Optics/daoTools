@@ -86,7 +86,7 @@ class Main(QMainWindow, Ui_MainWindow):
         im=self.mask*0.0
         im[self.mask==1] = slopes
         if self.log==True:
-            im=np.log(im)
+            im = np.log10(1.0 + np.clip(im, 0, None))   # negative values -> 0
         self.img.setImage(np.rot90(im.reshape(im.shape[1], im.shape[0]),3))
         # get the counter
         self.imCnt2 = self.shmim.get_counter()

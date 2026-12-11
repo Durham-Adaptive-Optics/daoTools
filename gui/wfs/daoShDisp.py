@@ -358,8 +358,7 @@ def main():
 
         disp = data.copy()
         if log_cb.isChecked():
-            disp[disp <= 0] = 1e-12
-            disp = np.log(disp)
+            disp = np.log10(1.0 + np.clip(disp, 0, None))   # negative values -> 0
 
         vmin = disp.min() if autoscale_cb.isChecked() else min_spin.value()
         vmax = disp.max() if autoscale_cb.isChecked() else max_spin.value()
@@ -414,8 +413,7 @@ def main():
                 int_map = np.zeros(pup_shape, dtype=float)
                 int_map[pup == 1] = flux
                 if log_cb.isChecked():
-                    int_map[int_map <= 0] = 1e-12
-                    int_map = np.log(int_map)
+                    int_map = np.log10(1.0 + np.clip(int_map, 0, None))   # negative values -> 0
                 ivmin, ivmax = int_map.min(), int_map.max()
                 int_item.setImage(int_map.T, levels=(ivmin, ivmax), autoLevels=False)
                 int_colorbar.setLevels((ivmin, ivmax))
