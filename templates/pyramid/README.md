@@ -63,16 +63,33 @@ A first closed loop on the twin:
 
 ```bash
 __NAME__Start                     # the twin writes a KL basis into __NAME__M2A at start-up
-__NAME__ValidPix.py               # measure the valid pixels (saved), then
-__NAME__Start                     # restart: the signal now has only those pixels
+__NAME__ValidPix.py               # measure the illuminated pixels (Illum, saved, applied at once)
 __NAME__Ref.py set                # reference frame, flat wavefront
 __NAME__Calibrate.py              # interaction matrix -> __NAME__I2M (saved)
 __NAME__CloseLoop.py
 __NAME__TwinSetAtm.py on          # turbulence
 ```
 
-The calibration (valid pixels, reference, interaction matrix, flat) is saved in
+The calibration (Pup and Illum, reference, interaction matrix, flat) is saved in
 `$DAODATA/calibration` and loaded again by each `__NAME__Start`.
+
+**Pup and Illum.** Two masks of the frame, drawn by the control GUI (red and green):
+
+- **Pup** (`__NAME__WfsValidPix`): the pixels of the signal; their number is the
+  size of the signal and of the I2M. By default the 4 pupil discs of the
+  configuration (`wfs.pupilDiameter`, `pupilSeparation`, around the frame centre),
+  widened by `wfs.pupilMargin` pixels (2): a little bigger than the pupils, so the
+  illuminated pixels can move a little without changing the signal size. Without
+  `wfs.pupilDiameter`: the whole frame. `__NAME__ValidPix.py --pup` measures it
+  instead (next `__NAME__Start`, then calibrate again).
+- **Illum** (`__NAME__WfsIllumPix`): the illuminated pixels, inside Pup. The flux
+  is normalised on them and a Pup pixel outside them gives 0. By default the pupil
+  discs; `__NAME__ValidPix.py` measures them, applied at once to the running
+  pipeline (the signal keeps its size); set the reference and calibrate again
+  after.
+
+The defaults (32 pixels, 34 apart) match the twin's pyramid (`pyrPupilResElements`
+32, `pyrPixSeparation` 2); for a camera, set them to its pupil images.
 
 
 ## `__NAME__Start` -- start the pipeline
@@ -135,7 +152,7 @@ memories (`--keep-shm`: keeps them). NVIDIA MPS stays up (`daoGpuMps stop`).
 | Script | |
 |---|---|
 | `__NAME__TakeBg.py {wfs\|sci} [N]` | background: mean of N frames (default 100) into `__NAME__WfsBg` / `__NAME__SciBg` |
-| `__NAME__ValidPix.py [-n N] [--threshold T] [--modulate] [--show] [--reset]` | valid pixels: pixels above T (0.3) x their quadrant's maximum in the mean frame; `--modulate` pokes random DM commands meanwhile. Saved; applied by the next `__NAME__Start` (the signal and I2M sizes change); `--reset`: every pixel again |
+| `__NAME__ValidPix.py [-n N] [--threshold T] [--modulate] [--pup [M]] [--show] [--reset]` | Illum: pixels above T (0.3) x their quadrant's maximum in the mean frame, inside Pup; applied at once and saved. `--pup [M]`: also Pup = Illum widened by M pixels (default `wfs.pupilMargin`), at the next `__NAME__Start` (the signal and I2M sizes change). `--modulate` pokes random DM commands meanwhile; `--show` changes nothing; `--reset`: the pupil discs of the configuration again |
 | `__NAME__Ref.py {set\|reset\|save\|load} [-n N]` | the reference frame (`__NAME__WfsRef`): `set` = mean of N frames minus the background (saved); the signal is zero on that wavefront |
 | `__NAME__Calibrate.py [--amp 0.1] [--navg 20] [--skip 2] [--svd 1e-3]` | interaction matrix: pokes the M2A modes push-pull on `__NAME__DmCmd01`, drops the first `--skip` frames after each poke (its latency), averages `--navg`; writes `__NAME__I2M` = pinv and saves the matrix with the M2A it used |
 | `__NAME__ComputeCM.py [--svd 1e-3] [-n N]` | invert the saved interaction matrix again (another cut-off, the first N modes); puts its M2A back first |
@@ -181,7 +198,8 @@ Their widgets and layout (`daoAoWidgets`, `daoAoCtrl.ui`) come from daoTools.
 |---|---|---|
 | `WfsRaw` | frame, uint16 | the WFS frame (camera or twin) |
 | `WfsBg`, `WfsFF`, `WfsRef` | frame, float | background, flat field, reference frame |
-| `WfsValidPix`, `WfsIllumPix` | frame, uint32 | valid pixels (1) |
+| `WfsValidPix` | frame, uint32 | Pup: the pixels of the signal (1) |
+| `WfsIllumPix` | frame, uint32 | Illum: the illuminated pixels, inside Pup (1) |
 | `WfsSignal` | nValid x 1, float | normalised intensities minus reference |
 | `I2M` | nModes x nValid, float | reconstructor |
 | `Modes` | nModes x 1, float | measured modes |

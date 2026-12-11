@@ -80,8 +80,11 @@ wfs:
   sizeX: 128          # frame width (pixels)
   sizeY: 128          # frame height (pixels)
   nModes: 80          # modes reconstructed (columns of M2A), fewer than the actuators
-  # the valid pixels (the signal) are measured with myAosValidPix.py; until then
-  # every pixel of the frame is used
+  pupilDiameter: 32   # the 4 pupil images: diameter (pixels; null: the whole frame is Pup)
+  pupilSeparation: 34 # distance between their centres (pixels), around the frame centre
+  pupilMargin: 2      # Pup, the pixels of the signal: the discs widened by this (pixels)
+  # Illum, the illuminated pixels inside Pup, is measured by myAosValidPix.py
+  # (until then: the discs); myAosValidPix.py --pup measures Pup too
 
 dm:
   nActuators: 97      # dm.map gives their layout (default: ALPAO DM97-15)
@@ -184,6 +187,8 @@ def loadConfig(cfg, name):
         # the signal size follows the valid pixels (myAosValidPix.py), not the config
         resolved["wfs"]["sizeX"] = cfg["wfs"]["sizeX"]
         resolved["wfs"]["sizeY"] = cfg["wfs"]["sizeY"]
+        for key, default in (("pupilDiameter", None), ("pupilSeparation", None), ("pupilMargin", 2)):
+            resolved["wfs"][key] = cfg["wfs"].get(key, default)
     else:
         w = cfg["wfs"]
         nbSuba, subaSize = w["nbSuba"], w["subaSize"]

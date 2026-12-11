@@ -141,6 +141,8 @@ def test_generate(wfsType, tmp_path):
     else:
         assert "calIntensityNorm" in wfsModule
         assert "nSignal" not in resolved["wfs"]                 # from the valid pixels
+        for key in ("pupilDiameter", "pupilSeparation", "pupilMargin"):  # the default Pup
+            assert key in resolved["wfs"]
 
 
 def test_pipeline_config(tmp_path):

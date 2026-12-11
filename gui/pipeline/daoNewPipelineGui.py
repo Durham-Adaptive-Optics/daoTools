@@ -52,6 +52,11 @@ FIELDS = {
     'pyramid': [
         ('wfs', 'sizeX', 'frame width [pixels]', 'int', (8, 4096), ''),
         ('wfs', 'sizeY', 'frame height [pixels]', 'int', (8, 4096), ''),
+        ('wfs', 'pupilDiameter', 'pupil diameter [pixels]', 'int', (2, 4096), 'the 4 pupil images'),
+        ('wfs', 'pupilSeparation', 'pupil separation [pixels]', 'int', (2, 4096),
+         'distance between the pupil centres, around the frame centre'),
+        ('wfs', 'pupilMargin', 'Pup margin [pixels]', 'float', (0.0, 100.0),
+         'Pup (the signal pixels): the pupil discs widened by this'),
         ('wfs', 'nModes', 'modes reconstructed', 'int', (1, 10000), 'columns of M2A, fewer than the actuators'),
     ],
 }

@@ -122,7 +122,9 @@ The geometry follows the pipeline:
   the pipeline; OOPAO's valid sub-apertures are close to the pipeline's circular
   pupil (measure the pipeline's with `__NAME__ValidPix.py`).
 - **Pyramid**: OOPAO's frame, centre-cropped or padded to the pipeline's frame;
-  measure the valid pixels on it with `__NAME__ValidPix.py`.
+  its pupil images match the pipeline's default Pup (`wfs.pupilDiameter` 32,
+  `pupilSeparation` 34, from `pyrPupilResElements` and `pyrPixSeparation`);
+  measure the illuminated pixels on it with `__NAME__ValidPix.py`.
 
 At start-up the twin writes a KL basis (as many modes as the pipeline has, at
 most what the DM allows) into `__NAME__M2A`, when M2A is still zero; the

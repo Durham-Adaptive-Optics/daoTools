@@ -148,7 +148,9 @@ control GUI (fps, gain...), opened by the control GUI's camera buttons; empty, t
 buttons are greyed (the template drives no camera).
 
 A pyramid gives `sizeX` and `sizeY` (the frame) instead of the sub-aperture grid;
-its valid pixels are measured later (`myAosValidPix.py`). `sci.pixels`
+and the 4 pupil images (`pupilDiameter`, `pupilSeparation`): the signal's pixels
+(Pup) are those discs widened by `pupilMargin`; the illuminated pixels (Illum) are
+measured later (`myAosValidPix.py`). `sci.pixels`
 (optional) sizes the science image.
 
 

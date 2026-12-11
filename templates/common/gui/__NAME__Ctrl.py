@@ -155,13 +155,13 @@ class CtrlApp(QMainWindow, Ui_MainWindow):
                 self.canvas.set_illum(self.wfsIllum.get_data())
             except Exception as e:
                 print(f'illum overlay: {e}')
-        # pyramid, valid pixels not measured yet (the whole frame): no contour to draw
+        # pyramid without pupil geometry (wfs.pupilDiameter): Pup is the whole frame, no contour
         if self.wfsPup is not None and np.all(np.asarray(self.wfsPup.get_data()) > 0):
             for cb in (self.canvas.pup_cb, self.canvas.illum_cb):
                 cb.setChecked(False)
                 cb.setEnabled(False)
-                cb.setToolTip(f'every pixel is valid: measure the valid pixels first ({NAME}ValidPix.py, '
-                              f'then {NAME}Start)')
+                cb.setToolTip(f'Pup is the whole frame: set wfs.pupilDiameter in the configuration, '
+                              f'or measure it ({NAME}ValidPix.py --pup, then {NAME}Start)')
 
         # --- PSF ---
         self.canvasPsf = None
