@@ -73,6 +73,21 @@ The twin needs [OOPAO](https://github.com/cheritier/OOPAO); when it is missing,
 step 2 says how to install it and offers to, and step 3 warns. The pipeline
 installs and runs without it (`--random`, `--sim`).
 
+### Or with the GUI
+
+`daoNewPipelineGui.py` does steps 1 to 4 from one window: choose the WFS type,
+the name and the folder, fill in the dimensions (the YAML on the right follows
+and can also be edited by hand), then click *1. Create the project*,
+*2. Build and install* (into `$DAOROOT`) and *3. Open the launchpad*. It checks
+for OOPAO and can install it (`pip install oopao`).
+
+```bash
+daoNewPipelineGui.py                      # default: ~/dev/myAos
+daoNewPipelineGui.py -o ~/aos --name bench
+```
+
+![daoNewPipelineGui](../docs/source/_static/daoNewPipelineGui.png)
+
 ### `daoNewPipeline.py` options
 
 ```
