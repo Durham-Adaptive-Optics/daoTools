@@ -17,7 +17,10 @@ sim:
   sourceMagnitude: 8
   sciBand: K                   # science-path photometric band
   mechCoupling: 0.35           # DM influence-function coupling
-  dmCommandUnit: 1.0e-6        # [m] OPD of one DM command unit (1e-6: commands in um)
+  dmCommandUnit: 4.0e-6        # [m] OPD of one DM command unit: commands are normalised, +-1 = +-4 um,
+                               # room for r0 = 8 cm on 8 m with the 97-actuator DM (calibrate again
+                               # after changing it: the interaction matrix scales with it)
+  dmClip: 1.0                  # commands clipped to +-dmClip, as a real DM saturates (null: never)
   lightRatio: 0.5              # WFS valid sub-aperture / pixel threshold
   pupilPixels: null            # telescope resolution [pix]; null = auto from WFS
   psfSampling: 4               # science PSF sampling [pixels per lambda/D]

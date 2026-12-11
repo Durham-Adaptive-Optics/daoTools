@@ -4,7 +4,8 @@ __NAME__TwinItf.py — DAO shared-memory bridge for the __NAME__ numerical twin.
 
 The only place the twin touches DAO.
 
-    read  /tmp/__NAME__DmCmd.im.shm   -> dm.coefs  (x sim.dmCommandUnit: command unit -> m)
+    read  /tmp/__NAME__DmCmd.im.shm   -> dm.coefs  (clipped to +-sim.dmClip, as a real DM
+                                         saturates, then x sim.dmCommandUnit: unit -> m)
     write wfs.cam.frame               -> /tmp/__NAME__WfsRaw.im.shm  (uint16)
     write sci_cam.frame               -> /tmp/__NAME__SciImg.im.shm  (float32 PSF)
 
@@ -41,7 +42,10 @@ class TwinItf:
         self.model = model
         self.wfs_flux = wfs_flux          # peak counts the brightest pixel maps to
         # the DM command's unit in meters of OPD per actuator (1e-6: micrometers)
-        self.dm_unit = float(model.cfg['sim'].get('dmCommandUnit', 1e-6))
+        self.dm_unit = float(model.cfg['sim'].get('dmCommandUnit', 4e-6))
+        clip = model.cfg['sim'].get('dmClip', 1.0)
+        self.dm_clip = float(clip) if clip else None       # None: never clipped
+        self.saturated = 0                                 # actuators clipped in the last command
 
         for path in (DM_CMD, WFS_RAW):
             if not os.path.exists(path):
@@ -81,6 +85,9 @@ class TwinItf:
             fixed = np.zeros(nValid)
             fixed[:min(nValid, coefs.size)] = coefs[:min(nValid, coefs.size)]
             coefs = fixed
+        if self.dm_clip is not None:
+            self.saturated = int(np.count_nonzero(np.abs(coefs) > self.dm_clip))
+            coefs = np.clip(coefs, -self.dm_clip, self.dm_clip)
         self.model.dm.coefs = coefs * self.dm_unit
         return True
 

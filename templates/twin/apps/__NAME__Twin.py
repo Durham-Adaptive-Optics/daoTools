@@ -128,7 +128,8 @@ def main():
             sys.stdout.write(
                 f'\r[{i}] atm={"on " if atm_on else "off"} '
                 f'dm->wfs/sci {dt_ms:7.1f} ms  '
-                f'max|dm|={np.max(np.abs(dm.coefs)):.3e}  '
+                f'max|cmd|={np.max(np.abs(dm.coefs)) / itf.dm_unit:.3f}  '
+                f'saturated={itf.saturated}  '
                 f'max(wfs)={np.max(wfs.cam.frame):.3e}  '
                 f'max(sci)={np.max(sci_cam.frame):.3e}   ')
             sys.stdout.flush()

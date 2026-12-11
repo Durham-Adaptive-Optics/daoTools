@@ -107,7 +107,8 @@ always matches the pipeline, which must be started first:
 | `sim.telescopeDiameter`, `centralObstruction`, `samplingTime` | telescope [m], fraction, step [s] |
 | `sim.sourceBand`, `sourceMagnitude`, `sciBand` | guide star and science bands |
 | `sim.mechCoupling` | DM influence functions |
-| `sim.dmCommandUnit` | meters of OPD per DM command unit: `1e-6`, the command is in micrometers |
+| `sim.dmCommandUnit` | meters of OPD per DM command unit: `4e-6`, commands normalised, ±1 = ±4 µm (room for r0 = 8 cm on 8 m with the 97-actuator DM; calibrate again after changing it) |
+| `sim.dmClip` | commands clipped to ±`dmClip` (default 1), as a real DM saturates; the status line counts the saturated actuators; `null`: never |
 | `sim.lightRatio` | WFS valid sub-aperture threshold |
 | `sim.psfSampling` | science PSF sampling [pixels per lambda/D] |
 | `sim.modulation`, `pyrPupilResElements`, `pyrPixSeparation` | pyramid: modulation [lambda/D], pupil sampling, pupil separation [pixels] |
