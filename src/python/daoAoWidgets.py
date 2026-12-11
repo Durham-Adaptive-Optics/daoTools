@@ -400,7 +400,7 @@ class PgImageWidget(QWidget):
         if self.display_mode == "Sqrt":
             return np.sqrt(np.clip(image, 0, None))
         if self.display_mode == "Log":
-            return np.log10(np.clip(image, 1e-12, None))
+            return np.log10(1.0 + np.clip(image, 0, None))   # negative values -> 0
         return image
 
     def update_image(self, image):
