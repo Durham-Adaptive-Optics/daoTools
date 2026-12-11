@@ -25,19 +25,19 @@ with it. I2M starts at zero; everything instrument-specific (cameras, DM
 drivers, custom controllers) is left to add on top. The project is
 templates/common, then templates/<wfs type> over it.
 
-With --twin it also stamps out the OOPAO numerical twin (templates/twin) into
-<output>Twin: a bench simulator that reads the DM command and writes the WFS
-and science images over DAO shared memory, with a turbulence emulator.
+The project includes the OOPAO numerical twin (templates/twin, in <output>/twin,
+installed with the project; --no-twin: without it): a bench simulator that reads
+the DM command and writes the WFS and science images over DAO shared memory,
+with a turbulence emulator.
 
-The twin needs OOPAO (installed apart): when python3 cannot import it,
---twin says how to install it and, in a terminal, offers to (PyPI, or GitHub
+The twin needs OOPAO (installed apart): when python3 cannot import it, the
+generator says how to install it and, in a terminal, offers to (PyPI, or GitHub
 for the latest code); --install-oopao pypi|github installs it without asking,
 --no-install never offers. Nothing is installed without one or the other.
 
 Usage:
-    daoNewPipeline.py myConfig.yaml [-o OUTPUT_DIR] [--twin] [--git-init]
-    daoNewPipeline.py --example pyramid > myConfig.yaml
-    daoNewPipeline.py --example shack_hartmann > myConfig.yaml
+    daoNewPipeline.py --example shack_hartmann > myAos.yaml      # or --example pyramid
+    daoNewPipeline.py myAos.yaml -o ~/dev/myAos [--no-twin] [--git-init]
 """
 
 import argparse
@@ -72,7 +72,7 @@ DM97_MAP = [[int(c) for c in row] for row in (
 EXAMPLES = {
     "pyramid": """\
 project:
-  name: myWfs         # project name -> myWfsStart, myWfsCreateShm.py, ...
+  name: myAos         # project name -> myAosStart, myAosCreateShm.py, ...
                       # overridden by 'daoNewPipeline.py -o <dir>' or '--name'
 
 wfs:
@@ -80,7 +80,7 @@ wfs:
   sizeX: 128          # frame width (pixels)
   sizeY: 128          # frame height (pixels)
   nModes: 80          # modes reconstructed (columns of M2A), fewer than the actuators
-  # the valid pixels (the signal) are measured with myWfsValidPix.py; until then
+  # the valid pixels (the signal) are measured with myAosValidPix.py; until then
   # every pixel of the frame is used
 
 dm:
@@ -90,10 +90,16 @@ loop:
   rateHz: 500         # frame rate of the --random source
   gain: 0.3
   leak: 0.999
+
+cameras:              # each camera's control GUI (fps, gain...), opened by the control GUI's
+  wfs:                # "camera control" button; empty: the button is greyed
+    ctrl: ""          # e.g. "myCameraCtrl.py --shm /tmp/myAosWfsRaw.im.shm"
+  sci:
+    ctrl: ""
 """,
     "shack_hartmann": """\
 project:
-  name: myWfs         # project name -> myWfsStart, myWfsCreateShm.py, ...
+  name: myAos         # project name -> myAosStart, myAosCreateShm.py, ...
                       # overridden by 'daoNewPipeline.py -o <dir>' or '--name'
 
 wfs:
@@ -103,7 +109,7 @@ wfs:
   nModes: 80          # modes reconstructed (columns of M2A), fewer than the actuators
   obstruction: 0.0    # central obstruction (fraction of the diameter)
   lightRatio: 0.5     # a sub-aperture is valid with this fraction inside the pupil
-                      # (or measured with myWfsValidPix.py)
+                      # (or measured with myAosValidPix.py)
   threshold: 0.1      # centroider threshold, fraction of each spot's maximum
   minFlux: 0.0        # sub-apertures with less flux give slopes (0, 0)
 
@@ -114,6 +120,12 @@ loop:
   rateHz: 500         # frame rate of the --random source
   gain: 0.3
   leak: 0.999
+
+cameras:              # each camera's control GUI (fps, gain...), opened by the control GUI's
+  wfs:                # "camera control" button; empty: the button is greyed
+    ctrl: ""          # e.g. "myCameraCtrl.py --shm /tmp/myAosWfsRaw.im.shm"
+  sci:
+    ctrl: ""
 """,
 }
 
@@ -164,10 +176,12 @@ def loadConfig(cfg, name):
         "loop": {"rateHz": loopCfg.get("rateHz", 500),
                  "gain": loopCfg.get("gain", 0.3), "leak": loopCfg.get("leak", 0.999)},
         "sci": {"pixels": cfg.get("sci", {}).get("pixels", 256)},
+        "cameras": {cam: {"ctrl": ((cfg.get("cameras") or {}).get(cam) or {}).get("ctrl") or ""}
+                    for cam in ("wfs", "sci")},
     }
 
     if wfsType == "pyramid":
-        # the signal size follows the valid pixels (myWfsValidPix.py), not the config
+        # the signal size follows the valid pixels (myAosValidPix.py), not the config
         resolved["wfs"]["sizeX"] = cfg["wfs"]["sizeX"]
         resolved["wfs"]["sizeY"] = cfg["wfs"]["sizeY"]
     else:
@@ -238,28 +252,30 @@ CONFIG_HEADER = """\
 """
 
 
-def generatePipeline(cfg, outputDir, templatesDir, gitInit):
+def generatePipeline(cfg, outputDir, templatesDir, gitInit, twin=True):
     """templates/common, then templates/<wfs type> over it."""
     name = cfg["project"]["name"]
     wfsType = cfg["wfs"]["type"]
     stampDir(os.path.join(templatesDir, "common"), outputDir, name)
     stampDir(os.path.join(templatesDir, wfsType), outputDir, name)
     writeConfig(outputDir, name, cfg, CONFIG_HEADER.format(name=name, wfsType=wfsType))
+    if twin:
+        generateTwin(cfg, outputDir, templatesDir)
     if gitInit:
         gitInitCommit(outputDir, f"Initial {wfsType} pipeline scaffold from daoNewPipeline.py")
 
 
-def generateTwin(cfg, outputDir, templatesDir, gitInit):
+def generateTwin(cfg, outputDir, templatesDir):
+    """templates/twin into <project>/twin: installed with the project (its wscript)."""
     name = cfg["project"]["name"]
-    stampDir(os.path.join(templatesDir, "twin"), outputDir, name)
+    twinDir = os.path.join(outputDir, "twin")
+    stampDir(os.path.join(templatesDir, "twin"), twinDir, name)
     # the template's config, its WFS type set (the geometry comes from the SHMs)
-    path = os.path.join(outputDir, "config", f"{name}Twin.yaml")
+    path = os.path.join(twinDir, "config", f"{name}Twin.yaml")
     with open(path) as f:
         text = f.read()
     with open(path, "w") as f:
         f.write(re.sub(r"(?m)^(  type: )\w+", rf"\g<1>{cfg['wfs']['type']}", text, count=1))
-    if gitInit:
-        gitInitCommit(outputDir, f"Initial {cfg['wfs']['type']} OOPAO twin scaffold from daoNewPipeline.py")
 
 
 # --- OOPAO, the twin's simulator: installed apart, by python3 -m pip (the python3
@@ -323,14 +339,14 @@ def main():
     parser.add_argument("config", nargs="?", help="YAML pipeline description")
     parser.add_argument("-o", "--output", help="output directory (its basename is the project name unless --name is given)")
     parser.add_argument("--name", help="project name (overrides -o basename and config project.name)")
-    parser.add_argument("--twin", action="store_true",
-                        help="also generate the OOPAO numerical-twin project (<output>Twin)")
-    parser.add_argument("--twin-output", help="twin output directory (default: <output>Twin)")
+    parser.add_argument("--no-twin", action="store_true",
+                        help="without the OOPAO numerical twin (default: in <output>/twin, installed with the project)")
+    parser.add_argument("--twin", action="store_true", help=argparse.SUPPRESS)   # the default now
     parser.add_argument("--install-oopao", choices=sorted(OOPAO_SOURCES),
-                        help="with --twin: install OOPAO when missing, without asking, from PyPI "
+                        help="install OOPAO for the twin when missing, without asking, from PyPI "
                              "or from GitHub (cheritier/OOPAO)")
     parser.add_argument("--no-install", action="store_true",
-                        help="with --twin: never offer to install OOPAO, only say how")
+                        help="never offer to install OOPAO, only say how")
     parser.add_argument("--git-init", action="store_true",
                         help="run 'git init' and make an initial commit in each output dir")
     parser.add_argument("--example", choices=sorted(EXAMPLES),
@@ -354,24 +370,31 @@ def main():
         sys.exit(f"error: project name '{name}' must be a letter followed by letters/digits")
     cfg = loadConfig(rawCfg, name)
     outputDir = args.output or name
-    twinDir = args.twin_output or (outputDir.rstrip("/") + "Twin")
+    if os.path.exists(outputDir) and os.listdir(outputDir):
+        sys.exit(f"error: output directory '{outputDir}' already exists and is not empty")
 
-    for d in [outputDir] + ([twinDir] if args.twin else []):
-        if os.path.exists(d) and os.listdir(d):
-            sys.exit(f"error: output directory '{d}' already exists and is not empty")
-
-    generatePipeline(cfg, outputDir, templatesDir, args.git_init)
+    twin = not args.no_twin
+    generatePipeline(cfg, outputDir, templatesDir, args.git_init, twin)
     name = cfg["project"]["name"]
-    print(f"Generated '{outputDir}' ({cfg['wfs']['type']} baseline).")
-    print(f"  cd {outputDir} && waf configure --prefix=$DAOROOT && waf && waf install")
-    print(f"  {name}Start --help")
+    print(f"Generated '{outputDir}' ({cfg['wfs']['type']}{', with its OOPAO twin in twin/' if twin else ''}).")
+    oopao = ensureOopao(args.install_oopao, ask=not args.no_install) if twin else False
+    install = [(f"cd {outputDir}", ""),
+               ("waf configure --prefix=$DAOROOT && waf install", "the pipeline" + (" and the twin" if twin else ""))]
+    launch = [(f"{name}", "the launchpad: everything from buttons")]
+    cli = []
+    if twin:
+        cli.append((f"{name}Start", "the pipeline, fed by the twin" + ("" if oopao else " (needs OOPAO, above)")))
+    cli += [(f"{name}Start --random", "the pipeline on random frames: no optics, a benchmark"),
+            (f"{name}Start --sim", f"the pipeline alone: a camera writes /tmp/{name}WfsRaw.im.shm"),
+            (f"{name}Ctrl.py", "the control GUI"),
+            (f"{name}Stop", "stop everything")]
+    width = max(len(c) for c, _ in install + launch + cli)
+    for title, steps in (("Install:", install), ("Then open the launchpad:", launch),
+                         ("Or control by command line:", cli)):
+        print(f"\n{title}")
+        for c, comment in steps:
+            print(f"  {c:{width}}  # {comment}" if comment else f"  {c}")
 
-    if args.twin:
-        generateTwin(cfg, twinDir, templatesDir, args.git_init)
-        print(f"Generated '{twinDir}' (OOPAO twin).")
-        print(f"  cd {twinDir} && waf configure --prefix=$DAOROOT && waf && waf install")
-        print(f"  {name}Start          # the pipeline, fed by the twin")
-        ensureOopao(args.install_oopao, ask=not args.no_install)
 
 if __name__ == "__main__":
     main()

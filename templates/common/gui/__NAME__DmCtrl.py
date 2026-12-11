@@ -109,6 +109,8 @@ class DmCtrl(QWidget):
 
 def main():
     app = QApplication(sys.argv)
+    from daoAoWidgets import set_dao_icon
+    set_dao_icon(app)
     w = DmCtrl()
     w.resize(520, 420)
     w.show()

@@ -7,7 +7,7 @@
     <x>0</x>
     <y>0</y>
     <width>1129</width>
-    <height>940</height>
+    <height>840</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -19,14 +19,14 @@
      <x>650</x>
      <y>20</y>
      <width>471</width>
-     <height>301</height>
+     <height>441</height>
     </rect>
    </property>
    <widget class="QCheckBox" name="bgPSFCheckBox">
     <property name="geometry">
      <rect>
       <x>280</x>
-      <y>277</y>
+      <y>415</y>
       <width>181</width>
       <height>21</height>
      </rect>
@@ -39,7 +39,7 @@
     <property name="geometry">
      <rect>
       <x>10</x>
-      <y>280</y>
+      <y>418</y>
       <width>131</width>
       <height>16</height>
      </rect>
@@ -53,7 +53,7 @@
    <property name="geometry">
     <rect>
      <x>650</x>
-     <y>325</y>
+     <y>467</y>
      <width>210</width>
      <height>16</height>
     </rect>
@@ -66,9 +66,9 @@
    <property name="geometry">
     <rect>
      <x>650</x>
-     <y>345</y>
+     <y>487</y>
      <width>471</width>
-     <height>171</height>
+     <height>100</height>
     </rect>
    </property>
    <property name="frameShape">
@@ -94,7 +94,7 @@
     <property name="geometry">
      <rect>
       <x>145</x>
-      <y>10</y>
+      <y>8</y>
       <width>75</width>
       <height>24</height>
      </rect>
@@ -138,181 +138,24 @@
      <string>Reset BG</string>
     </property>
    </widget>
-   <widget class="QLabel" name="sciFpsLabel">
-    <property name="geometry">
-     <rect>
-      <x>145</x>
-      <y>40</y>
-      <width>35</width>
-      <height>24</height>
-     </rect>
-    </property>
-    <property name="text">
-     <string>FPS:</string>
-    </property>
-    <property name="alignment">
-     <set>Qt::AlignCenter</set>
-    </property>
-   </widget>
-   <widget class="QSpinBox" name="sciCamFpsBox">
-    <property name="geometry">
-     <rect>
-      <x>183</x>
-      <y>40</y>
-      <width>60</width>
-      <height>21</height>
-     </rect>
-    </property>
-    <property name="minimum">
-     <number>1</number>
-    </property>
-    <property name="maximum">
-     <number>2000</number>
-    </property>
-    <property name="value">
-     <number>500</number>
-    </property>
-   </widget>
-   <widget class="QPushButton" name="sciSetFpsDitButton">
-    <property name="geometry">
-     <rect>
-      <x>247</x>
-      <y>40</y>
-      <width>110</width>
-      <height>21</height>
-     </rect>
-    </property>
-    <property name="text">
-     <string>SET FPS+DIT</string>
-    </property>
-   </widget>
-   <widget class="QLabel" name="sciGainLabel">
-    <property name="geometry">
-     <rect>
-      <x>10</x>
-      <y>70</y>
-      <width>35</width>
-      <height>24</height>
-     </rect>
-    </property>
-    <property name="text">
-     <string>Gain:</string>
-    </property>
-    <property name="alignment">
-     <set>Qt::AlignCenter</set>
-    </property>
-   </widget>
-   <widget class="QSpinBox" name="sciCamGainBox">
-    <property name="geometry">
-     <rect>
-      <x>48</x>
-      <y>70</y>
-      <width>60</width>
-      <height>24</height>
-     </rect>
-    </property>
-    <property name="minimum">
-     <number>0</number>
-    </property>
-    <property name="maximum">
-     <number>8191</number>
-    </property>
-    <property name="value">
-     <number>1</number>
-    </property>
-   </widget>
-   <widget class="QPushButton" name="sciSetGainButton">
-    <property name="geometry">
-     <rect>
-      <x>111</x>
-      <y>70</y>
-      <width>90</width>
-      <height>24</height>
-     </rect>
-    </property>
-    <property name="text">
-     <string>SET GAIN</string>
-    </property>
-   </widget>
    <widget class="QProgressBar" name="sciProgressBgBar">
     <property name="geometry">
      <rect>
-      <x>215</x>
-      <y>70</y>
-      <width>216</width>
-      <height>24</height>
+      <x>285</x>
+      <y>10</y>
+      <width>176</width>
+      <height>21</height>
      </rect>
     </property>
     <property name="value">
      <number>0</number>
-    </property>
-   </widget>
-   <widget class="QLabel" name="sciPgaGainLabel">
-    <property name="geometry">
-     <rect>
-      <x>10</x>
-      <y>100</y>
-      <width>35</width>
-      <height>24</height>
-     </rect>
-    </property>
-    <property name="text">
-     <string>PGA:</string>
-    </property>
-    <property name="alignment">
-     <set>Qt::AlignCenter</set>
-    </property>
-   </widget>
-   <widget class="QSpinBox" name="sciCamPgaGainBox">
-    <property name="geometry">
-     <rect>
-      <x>48</x>
-      <y>100</y>
-      <width>55</width>
-      <height>24</height>
-     </rect>
-    </property>
-    <property name="minimum">
-     <number>0</number>
-    </property>
-    <property name="maximum">
-     <number>40</number>
-    </property>
-    <property name="value">
-     <number>0</number>
-    </property>
-   </widget>
-   <widget class="QPushButton" name="sciSetPgaGainButton">
-    <property name="geometry">
-     <rect>
-      <x>108</x>
-      <y>100</y>
-      <width>90</width>
-      <height>24</height>
-     </rect>
-    </property>
-    <property name="text">
-     <string>SET PGA</string>
-    </property>
-   </widget>
-   <widget class="QCheckBox" name="sciHcgCheckBox">
-    <property name="geometry">
-     <rect>
-      <x>210</x>
-      <y>100</y>
-      <width>141</width>
-      <height>24</height>
-     </rect>
-    </property>
-    <property name="text">
-     <string>HCG (High Gain)</string>
     </property>
    </widget>
    <widget class="QLabel" name="sciLogBgLabel">
     <property name="geometry">
      <rect>
       <x>10</x>
-      <y>140</y>
+      <y>70</y>
       <width>451</width>
       <height>21</height>
      </rect>
@@ -325,6 +168,19 @@
     </property>
     <property name="alignment">
      <set>Qt::AlignCenter</set>
+    </property>
+   </widget>
+   <widget class="QPushButton" name="sciCamButton">
+    <property name="geometry">
+     <rect>
+      <x>145</x>
+      <y>40</y>
+      <width>316</width>
+      <height>21</height>
+     </rect>
+    </property>
+    <property name="text">
+     <string>Science camera control…</string>
     </property>
    </widget>
   </widget>
@@ -344,10 +200,10 @@
   <widget class="QFrame" name="modesPanel">
    <property name="geometry">
     <rect>
-     <x>470</x>
-     <y>520</y>
-     <width>651</width>
-     <height>191</height>
+     <x>792</x>
+     <y>648</y>
+     <width>329</width>
+     <height>181</height>
     </rect>
    </property>
   </widget>
@@ -426,7 +282,7 @@
      <x>10</x>
      <y>487</y>
      <width>441</width>
-     <height>171</height>
+     <height>100</height>
     </rect>
    </property>
    <property name="frameShape">
@@ -452,7 +308,7 @@
     <property name="geometry">
      <rect>
       <x>145</x>
-      <y>10</y>
+      <y>8</y>
       <width>75</width>
       <height>24</height>
      </rect>
@@ -496,181 +352,24 @@
      <string>Reset BG</string>
     </property>
    </widget>
-   <widget class="QLabel" name="fpsLabel">
-    <property name="geometry">
-     <rect>
-      <x>145</x>
-      <y>40</y>
-      <width>35</width>
-      <height>24</height>
-     </rect>
-    </property>
-    <property name="text">
-     <string>FPS:</string>
-    </property>
-    <property name="alignment">
-     <set>Qt::AlignCenter</set>
-    </property>
-   </widget>
-   <widget class="QSpinBox" name="camFpsBox">
-    <property name="geometry">
-     <rect>
-      <x>183</x>
-      <y>40</y>
-      <width>60</width>
-      <height>21</height>
-     </rect>
-    </property>
-    <property name="minimum">
-     <number>1</number>
-    </property>
-    <property name="maximum">
-     <number>2000</number>
-    </property>
-    <property name="value">
-     <number>500</number>
-    </property>
-   </widget>
-   <widget class="QPushButton" name="setFpsDitButton">
-    <property name="geometry">
-     <rect>
-      <x>247</x>
-      <y>40</y>
-      <width>110</width>
-      <height>21</height>
-     </rect>
-    </property>
-    <property name="text">
-     <string>SET FPS+DIT</string>
-    </property>
-   </widget>
-   <widget class="QLabel" name="gainLabel">
-    <property name="geometry">
-     <rect>
-      <x>10</x>
-      <y>70</y>
-      <width>35</width>
-      <height>24</height>
-     </rect>
-    </property>
-    <property name="text">
-     <string>Gain:</string>
-    </property>
-    <property name="alignment">
-     <set>Qt::AlignCenter</set>
-    </property>
-   </widget>
-   <widget class="QSpinBox" name="camGainBox">
-    <property name="geometry">
-     <rect>
-      <x>48</x>
-      <y>70</y>
-      <width>60</width>
-      <height>24</height>
-     </rect>
-    </property>
-    <property name="minimum">
-     <number>0</number>
-    </property>
-    <property name="maximum">
-     <number>8191</number>
-    </property>
-    <property name="value">
-     <number>1</number>
-    </property>
-   </widget>
-   <widget class="QPushButton" name="setGainButton">
-    <property name="geometry">
-     <rect>
-      <x>111</x>
-      <y>70</y>
-      <width>90</width>
-      <height>24</height>
-     </rect>
-    </property>
-    <property name="text">
-     <string>SET GAIN</string>
-    </property>
-   </widget>
    <widget class="QProgressBar" name="progressBgBar">
     <property name="geometry">
      <rect>
-      <x>215</x>
-      <y>70</y>
-      <width>216</width>
-      <height>24</height>
+      <x>285</x>
+      <y>10</y>
+      <width>146</width>
+      <height>21</height>
      </rect>
     </property>
     <property name="value">
      <number>24</number>
     </property>
    </widget>
-   <widget class="QLabel" name="pgaGainLabel">
-    <property name="geometry">
-     <rect>
-      <x>10</x>
-      <y>100</y>
-      <width>35</width>
-      <height>24</height>
-     </rect>
-    </property>
-    <property name="text">
-     <string>PGA:</string>
-    </property>
-    <property name="alignment">
-     <set>Qt::AlignCenter</set>
-    </property>
-   </widget>
-   <widget class="QSpinBox" name="camPgaGainBox">
-    <property name="geometry">
-     <rect>
-      <x>48</x>
-      <y>100</y>
-      <width>55</width>
-      <height>24</height>
-     </rect>
-    </property>
-    <property name="minimum">
-     <number>0</number>
-    </property>
-    <property name="maximum">
-     <number>40</number>
-    </property>
-    <property name="value">
-     <number>0</number>
-    </property>
-   </widget>
-   <widget class="QPushButton" name="setPgaGainButton">
-    <property name="geometry">
-     <rect>
-      <x>108</x>
-      <y>100</y>
-      <width>90</width>
-      <height>24</height>
-     </rect>
-    </property>
-    <property name="text">
-     <string>SET PGA</string>
-    </property>
-   </widget>
-   <widget class="QCheckBox" name="hcgCheckBox">
-    <property name="geometry">
-     <rect>
-      <x>210</x>
-      <y>100</y>
-      <width>141</width>
-      <height>24</height>
-     </rect>
-    </property>
-    <property name="text">
-     <string>HCG (High Gain)</string>
-    </property>
-   </widget>
    <widget class="QLabel" name="logBgLabel">
     <property name="geometry">
      <rect>
       <x>10</x>
-      <y>140</y>
+      <y>70</y>
       <width>421</width>
       <height>21</height>
      </rect>
@@ -685,14 +384,27 @@
      <set>Qt::AlignCenter</set>
     </property>
    </widget>
+   <widget class="QPushButton" name="wfsCamButton">
+    <property name="geometry">
+     <rect>
+      <x>145</x>
+      <y>40</y>
+      <width>286</width>
+      <height>21</height>
+     </rect>
+    </property>
+    <property name="text">
+     <string>WFS camera control…</string>
+    </property>
+   </widget>
   </widget>
   <widget class="QFrame" name="lpFrame">
    <property name="geometry">
     <rect>
      <x>10</x>
-     <y>710</y>
+     <y>648</y>
      <width>441</width>
-     <height>161</height>
+     <height>181</height>
     </rect>
    </property>
    <property name="frameShape">
@@ -936,7 +648,7 @@
    <property name="geometry">
     <rect>
      <x>10</x>
-     <y>690</y>
+     <y>628</y>
      <width>130</width>
      <height>16</height>
     </rect>
@@ -948,8 +660,8 @@
   <widget class="QFrame" name="dmFrame">
    <property name="geometry">
     <rect>
-     <x>470</x>
-     <y>740</y>
+     <x>461</x>
+     <y>648</y>
      <width>321</width>
      <height>181</height>
     </rect>
@@ -1103,8 +815,8 @@
   <widget class="QLabel" name="freqLabel_5">
    <property name="geometry">
     <rect>
-     <x>470</x>
-     <y>720</y>
+     <x>461</x>
+     <y>628</y>
      <width>161</width>
      <height>16</height>
     </rect>
@@ -1119,16 +831,16 @@
      <x>660</x>
      <y>25</y>
      <width>451</width>
-     <height>271</height>
+     <height>411</height>
     </rect>
    </property>
   </widget>
   <widget class="GraphicsView" name="modesView">
    <property name="geometry">
     <rect>
-     <x>480</x>
-     <y>530</y>
-     <width>631</width>
+     <x>797</x>
+     <y>653</y>
+     <width>319</width>
      <height>171</height>
     </rect>
    </property>
@@ -1136,8 +848,8 @@
   <widget class="QLabel" name="freqLabel_6">
    <property name="geometry">
     <rect>
-     <x>470</x>
-     <y>497</y>
+     <x>792</x>
+     <y>628</y>
      <width>91</width>
      <height>16</height>
     </rect>
@@ -1150,7 +862,7 @@
    <property name="geometry">
     <rect>
      <x>10</x>
-     <y>667</y>
+     <y>597</y>
      <width>91</width>
      <height>21</height>
     </rect>
@@ -1163,7 +875,7 @@
    <property name="geometry">
     <rect>
      <x>120</x>
-     <y>667</y>
+     <y>597</y>
      <width>91</width>
      <height>21</height>
     </rect>
@@ -1176,7 +888,7 @@
    <property name="geometry">
     <rect>
      <x>250</x>
-     <y>667</y>
+     <y>597</y>
      <width>91</width>
      <height>21</height>
     </rect>
@@ -1189,7 +901,7 @@
    <property name="geometry">
     <rect>
      <x>360</x>
-     <y>667</y>
+     <y>597</y>
      <width>91</width>
      <height>21</height>
     </rect>
@@ -1217,25 +929,12 @@
     <bool>false</bool>
    </property>
   </widget>
-  <widget class="QPushButton" name="openTelemetryButton">
-   <property name="geometry">
-    <rect>
-     <x>140</x>
-     <y>885</y>
-     <width>181</width>
-     <height>21</height>
-    </rect>
-   </property>
-   <property name="text">
-    <string>TELEMETRY</string>
-   </property>
-  </widget>
   <widget class="QLabel" name="pwfsLabel_2">
    <property name="geometry">
     <rect>
      <x>10</x>
      <y>467</y>
-     <width>100</width>
+     <width>210</width>
      <height>16</height>
     </rect>
    </property>

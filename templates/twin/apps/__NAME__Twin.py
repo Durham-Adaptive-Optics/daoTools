@@ -17,9 +17,10 @@ Run it as the WFS source for the pipeline: the pipeline's __NAME__Start launches
 this by default; with '-sim' it does not, and you start this twin yourself
 (here or on another host sharing the SHM).
 
-Turbulence starts OFF (atm.enable in the config). Toggle it at runtime with
-__NAME__TwinSetAtm.py (via /tmp/__NAME__TwinAtmEnable.im.shm and
-/tmp/__NAME__TwinAtmR0.im.shm), or pass --atm to start with it on.
+Turbulence starts OFF (atm.enable in the config). Control it while it runs with
+__NAME__TwinCtrl.py or __NAME__TwinSetAtm.py, through /tmp/__NAME__TwinAtmEnable.im.shm
+(on / off), __NAME__TwinAtmR0 (r0 [m]), __NAME__TwinAtmWind (wind speed [m/s]) and
+__NAME__TwinAtmSeed (changed: a new phase screen); --atm starts with it on.
 """
 import argparse
 import os
@@ -36,6 +37,8 @@ from __NAME__TwinItf import TwinItf
 
 ATM_ENABLE = '/tmp/__NAME__TwinAtmEnable.im.shm'
 ATM_R0 = '/tmp/__NAME__TwinAtmR0.im.shm'
+ATM_WIND = '/tmp/__NAME__TwinAtmWind.im.shm'   # [m/s] the first layer's; the others keep their ratio
+ATM_SEED = '/tmp/__NAME__TwinAtmSeed.im.shm'   # changed: a new phase screen, from this seed
 
 
 def main():
@@ -71,6 +74,11 @@ def main():
     atm_default = 1 if (args.atm or model.cfg['atm'].get('enable')) else 0
     enable = dao.shm(ATM_ENABLE, np.array([[atm_default]], dtype=np.uint32))
     r0shm = dao.shm(ATM_R0, np.array([[atm.r0]], dtype=np.float32))
+    wind0 = np.asarray(atm.windSpeed, dtype=float)
+    windshm = dao.shm(ATM_WIND, np.array([[wind0[0]]], dtype=np.float32))
+    seed0 = int(model.cfg['atm'].get('seed') or 0)
+    seedshm = dao.shm(ATM_SEED, np.array([[seed0]], dtype=np.uint32))
+    wind, seed = float(wind0[0]), seed0
 
     tel.resetOPD()
     dm.coefs = 0
@@ -97,6 +105,14 @@ def main():
             new_r0 = float(np.asarray(r0shm.get_data()).ravel()[0])
             if new_r0 > 0 and abs(new_r0 - atm.r0) > 1e-6:
                 atm.r0 = new_r0
+            new_wind = float(np.asarray(windshm.get_data()).ravel()[0])
+            if new_wind > 0 and abs(new_wind - wind) > 1e-6 and wind0[0] > 0:
+                atm.windSpeed = list(wind0 * (new_wind / wind0[0]))
+                wind = new_wind
+            new_seed = int(np.asarray(seedshm.get_data()).ravel()[0])
+            if new_seed != seed:
+                atm.generateNewPhaseScreen(seed=new_seed)
+                seed = new_seed
             atm.update()
             ngs ** atm * tel * dm * wfs
             src ** atm * tel * dm * sci_cam

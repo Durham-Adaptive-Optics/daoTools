@@ -23,19 +23,52 @@ The centroider puts a box on each valid sub-aperture (`WfsSubApCentre`), keeps t
 pixels above a threshold relative to the spot's maximum (`WfsThreshold`), and
 subtracts the reference slopes (`WfsRef`). Its output `WfsSignal` holds the x
 slope of every valid sub-aperture, then the y slopes, then the flux and weight
-rows; the I2M uses the slopes. The box is `subaSize` pixels when odd,
-`subaSize - 1` when even (the centroider's box is always odd), so no box crosses
-the frame's edge; the reference slopes take up the half-pixel offset.
+rows; the I2M uses the slopes. The slopes are measured from each sub-aperture's
+geometric centre (3.5 pixels in for 8), so a spot centred in its sub-aperture gives
+(0, 0) from the start, with a zero reference. The box is `subaSize` pixels when
+odd, `subaSize - 1` when even (the centroider's box is always odd), so no box
+crosses the frame's edge.
 
 
 ## Install and run
 
 ```bash
-waf configure --prefix=$DAOROOT && waf && waf install    # scripts -> $DAOROOT/bin, config -> $DAODATA/config
-__NAME__Start                     # the pipeline, fed by the twin (__NAME__Twin, generated with --twin)
+waf configure --prefix=$DAOROOT && waf install    # the pipeline and its twin (twin/)
+```
+
+Then from the launchpad's buttons, or by hand with one of three sources:
+
+```bash
+__NAME__                          # the launchpad (__NAME__LaunchPad.py): everything from buttons
+__NAME__Start                     # the pipeline, fed by the twin (simulated bench, needs OOPAO)
+__NAME__Start --random            # the pipeline on random frames: no optics, a benchmark
+__NAME__Start --sim               # the pipeline alone: a camera writes __NAME__WfsRaw
 __NAME__Ctrl.py                   # the control GUI
 __NAME__Stop                      # stop everything
 ```
+
+In simulation the twin (`twin/`, its README) plays the bench:
+
+```mermaid
+flowchart LR
+    subgraph twin["the twin: OOPAO, tmux __NAME__Twin"]
+        atm["atmosphere<br/>r0, wind, phase screen"] --> tel["telescope"] --> dm["DM<br/>dm.map actuators"]
+        dm --> wfs["WFS<br/>pyramid or Shack-Hartmann"]
+        dm --> sci["science camera<br/>(PSF)"]
+    end
+    subgraph pipe["the pipeline: __NAME__Start"]
+        chain["WFS front -> I2M -> integrator<br/>-> M2A -> DM channels combiner"]
+    end
+    wfs -->|WfsRaw| chain
+    chain -->|DmCmd| dm
+    sci -->|SciImg| guis["GUIs: __NAME__Ctrl.py ..."]
+    ctrl["__NAME__TwinCtrl.py<br/>__NAME__TwinSetAtm.py"] -->|"TwinAtmEnable, TwinAtmR0,<br/>TwinAtmWind, TwinAtmSeed"| atm
+    twin -.->|"KL basis at start<br/>(when M2A is zero)"| m2a["M2A"]
+```
+
+One step per DM command: the twin waits for the pipeline's answer to its last frame
+(`DmCmd`), advances the turbulence, propagates, and writes the next `WfsRaw` and `SciImg`:
+the loop runs as fast as the pipeline and OOPAO allow, with one frame of delay, as a bench.
 
 A first closed loop on the twin:
 
@@ -149,7 +182,8 @@ writes it as soon as a channel changes. The channels:
 
 | GUI | |
 |---|---|
-| `__NAME__Ctrl.py` | WFS and science images, DM map, modes, loop, background, reference, flat, camera |
+| `__NAME__LaunchPad.py` | the launchpad (`__NAME__` opens it, detached; `-f` in the foreground): start and stop the pipeline (source, processing) and the twin, close and open the loop, turbulence on and off; open and close every GUI below and the twin control panel, the daoTools tools wired to the `__NAME__` SHMs (SHM viewer, telemetry (DAQ), WFS and science images, DM display and channels, latency, Fast & Furious, error transfer function). It runs off the real-time CPUs, so the GUIs it starts do too |
+| `__NAME__Ctrl.py` | WFS and science images, DM map, modes, loop, background, reference, flat; a button per camera opens its own control GUI (`cameras.wfs.ctrl`, `cameras.sci.ctrl` of the configuration; greyed when empty or while the twin runs). On the WFS image, each with a checkbox: the centroid boxes, their centres, the reference spots (centre + reference slopes), the centroids and the slopes (reference -> centroid, magnified ×1, ×5 or ×20) |
 | `__NAME__CalibrateCtrl.py` | interaction matrix (run in the GUI, with progress), control matrix, DM modulation |
 | `__NAME__DmCtrl.py` | one slider per mode, on the pokes channel |
 

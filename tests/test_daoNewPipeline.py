@@ -40,24 +40,25 @@ EXPECTED = {
     "gui/{name}Ctrl.py",
     "gui/{name}CalibrateCtrl.py",
     "gui/{name}DmCtrl.py",
+    "gui/{name}LaunchPad.py",
+    "scripts/{name}",
     "scripts/{name}Start",
     "scripts/{name}Stop",
     "config/{name}.yaml",
 }
 
-EXPECTED_TWIN = {
-    "wscript",
-    ".gitignore",
-    "README.md",
-    "apps/wscript_build",
-    "apps/{name}Twin.py",
-    "apps/{name}TwinModel.py",
-    "apps/{name}TwinItf.py",
-    "apps/{name}TwinSetAtm.py",
-    "apps/{name}TwinLoadM2A.py",
-    "scripts/{name}TwinStart",
-    "scripts/{name}TwinStop",
-    "config/{name}Twin.yaml",
+EXPECTED_TWIN = {                  # in the project's twin/, installed with it
+    "twin/wscript",
+    "twin/README.md",
+    "twin/apps/{name}Twin.py",
+    "twin/apps/{name}TwinModel.py",
+    "twin/apps/{name}TwinItf.py",
+    "twin/apps/{name}TwinSetAtm.py",
+    "twin/apps/{name}TwinLoadM2A.py",
+    "twin/gui/{name}TwinCtrl.py",
+    "twin/scripts/{name}TwinStart",
+    "twin/scripts/{name}TwinStop",
+    "twin/config/{name}Twin.yaml",
 }
 
 
@@ -94,10 +95,10 @@ def test_generate(wfsType, tmp_path):
     cfgPath.write_text(yaml.safe_dump(cfg))
 
     outDir = tmp_path / name
-    subprocess.run([*APP, str(cfgPath), "-o", str(outDir), "--twin", "--no-install"], check=True)
+    subprocess.run([*APP, str(cfgPath), "-o", str(outDir), "--no-install"], check=True, stdin=subprocess.DEVNULL)
 
-    _check_generated(outDir, EXPECTED, name)
-    _check_generated(tmp_path / (name + "Twin"), EXPECTED_TWIN, name)
+    _check_generated(outDir, EXPECTED | EXPECTED_TWIN, name)
+
 
     # start script: sources, processing modes; the chain comes from PipelineConfig
     start = (outDir / "scripts" / f"{name}Start").read_text()
@@ -113,13 +114,13 @@ def test_generate(wfsType, tmp_path):
     assert "DmCmd00" in createShm or "DmCmd{ch:02d}" in createShm
     assert "NB_DM_CHANNELS = 4" in createShm
     assert "gpu=args.gpu, mirror=True" in createShm         # GPU SHMs for the GPU modes
-    for rel in _fileset(outDir) | {"../" + name + "Twin/" + r for r in _fileset(tmp_path / (name + "Twin"))}:
+    for rel in _fileset(outDir):
         assert "semNb" not in (outDir / rel).read_text(errors="ignore"), rel
 
     # resolved config is self-consistent; the twin keeps only its optics and the
     # WFS type (its geometry comes from the pipeline's SHMs)
     resolved = yaml.safe_load((outDir / "config" / f"{name}.yaml").read_text())
-    twin = yaml.safe_load((tmp_path / (name + "Twin") / "config" / f"{name}Twin.yaml").read_text())
+    twin = yaml.safe_load((outDir / "twin" / "config" / f"{name}Twin.yaml").read_text())
     assert resolved["wfs"]["type"] == wfsType
     assert twin["wfs"] == {"type": wfsType} and "dm" not in twin
     assert "atm" in twin and "sim" in twin
@@ -149,7 +150,7 @@ def test_pipeline_config(tmp_path):
     cfgPath.write_text(subprocess.run([*APP, "--example", "pyramid"],
                                       capture_output=True, text=True, check=True).stdout)
     outDir = tmp_path / name
-    subprocess.run([*APP, str(cfgPath), "-o", str(outDir)], check=True)
+    subprocess.run([*APP, str(cfgPath), "-o", str(outDir), "--no-install"], check=True, stdin=subprocess.DEVNULL)
     env = dict(os.environ, DAODATA=str(outDir))           # config/<name>.yaml is there
     script = str(outDir / "apps" / f"{name}PipelineConfig.py")
 
@@ -190,19 +191,19 @@ def test_oopao_missing(tmp_path):
     cfgPath.write_text(subprocess.run([*APP, "--example", "pyramid"],
                                       capture_output=True, text=True, check=True).stdout)
     env = dict(os.environ, PATH=f"{fakeBin}:{os.environ['PATH']}")
-    out = subprocess.run([*APP, str(cfgPath), "-o", str(tmp_path / "p"), "--twin", "--no-install"],
+    out = subprocess.run([*APP, str(cfgPath), "-o", str(tmp_path / "p"), "--no-install"],
                          env=env, capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL).stdout
     assert "not importable by python3" in out
     assert "-m pip install --user oopao" in out or "-m pip install oopao" in out
     assert "git+https://github.com/cheritier/OOPAO.git" in out
     assert "Install it now?" not in out and "+ " not in out        # nothing asked, nothing run
-    assert (tmp_path / "pTwin" / "scripts" / "pTwinStart").exists()
+    assert (tmp_path / "p" / "twin" / "scripts" / "pTwinStart").exists()
     # the twin's start script refuses, and says how to install
-    r = subprocess.run(["bash", str(tmp_path / "pTwin" / "scripts" / "pTwinStart"), "--check"],
+    r = subprocess.run(["bash", str(tmp_path / "p" / "twin" / "scripts" / "pTwinStart"), "--check"],
                        env=env, capture_output=True, text=True)
     assert r.returncode == 1 and "python3 -m pip install oopao" in r.stderr
 
-    r = subprocess.run([*APP, str(cfgPath), "-o", str(tmp_path / "q"), "--twin",
+    r = subprocess.run([*APP, str(cfgPath), "-o", str(tmp_path / "q"),
                         "--no-install", "--install-oopao", "pypi"], capture_output=True, text=True)
     assert r.returncode != 0 and "exclusive" in r.stderr
 

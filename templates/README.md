@@ -8,10 +8,10 @@ once a camera and a DM driver write and read its shared memories.
 
 | Template | What it makes |
 |---|---|
-| `common/` | the pipeline, whatever the WFS: start / stop, shared memories, the real-time chain, calibration, loop, GUIs |
+| `common/` | the pipeline, whatever the WFS: start / stop, shared memories, the real-time chain, calibration, loop, GUIs and a launchpad |
 | `pyramid/` | over `common/`: what is pyramid (`__NAME__Wfs.py`: its shared memories and the front of the chain; reference, valid pixels, README) |
 | `shack_hartmann/` | over `common/`: what is Shack-Hartmann (the same files) |
-| `twin/` | the OOPAO numerical twin of either one: a bench simulator, with turbulence |
+| `twin/` | the OOPAO numerical twin of either one, in the project's `twin/`: a bench simulator, with turbulence |
 
 Each generated project has its own README with every script and its options;
 the template READMEs are those files before the name substitution:
@@ -19,26 +19,64 @@ the template READMEs are those files before the name substitution:
 [twin](twin/README.md).
 
 
-## Generate a project
+## Quick start
 
-```bash
-daoNewPipeline.py --example shack_hartmann > myWfs.yaml   # or --example pyramid; edit it
-daoNewPipeline.py myWfs.yaml -o ~/dev/myWfs --twin        # ~/dev/myWfs and ~/dev/myWfsTwin
-cd ~/dev/myWfs     && waf configure --prefix=$DAOROOT && waf && waf install
-cd ~/dev/myWfsTwin && waf configure --prefix=$DAOROOT && waf && waf install
-myWfsStart                                                # the pipeline, fed by the twin
-myWfsCtrl.py                                              # the control GUI
-```
+1. **Describe the system** (start from an example, then edit it):
 
-The project name is the output folder's name (`myWfs` above): it prefixes every
-script (`myWfsStart`, `myWfsCalibrate.py`...), shared memory (`/tmp/myWfsWfsRaw.im.shm`...)
-and tmux session (`myWfs_3_CENTROID`...). `waf install` puts the scripts in
-`$DAOROOT/bin` and the configuration in `$DAODATA/config`.
+   ```bash
+   daoNewPipeline.py --example shack_hartmann > myAos.yaml     # or --example pyramid
+   ```
+
+2. **Generate the project**, the pipeline and its OOPAO twin in one folder:
+
+   ```bash
+   daoNewPipeline.py myAos.yaml -o ~/dev/myAos
+   ```
+
+3. **Install it** (scripts in `$DAOROOT/bin`, configuration in `$DAODATA/config`):
+
+   ```bash
+   cd ~/dev/myAos
+   waf configure --prefix=$DAOROOT && waf install
+   ```
+
+4. **Run it**: open the launchpad (everything from buttons: pipeline, twin, GUIs, tools)
+
+   ```bash
+   myAos
+   ```
+
+   or control it by command line, with one of three sources:
+
+   ```bash
+   myAosStart                 # the pipeline, fed by the twin (simulated bench, needs OOPAO)
+   myAosStart --random        # the pipeline on random frames: no optics, a benchmark
+   myAosStart --sim           # the pipeline alone: a camera (or a twin elsewhere) writes myAosWfsRaw
+   myAosCtrl.py               # the control GUI
+   myAosStop                  # stop everything
+   ```
+
+5. **Close the loop** (with the twin):
+
+   ```bash
+   myAosRef.py set            # reference, flat wavefront
+   myAosCalibrate.py          # interaction matrix -> I2M (saved, reloaded by each start)
+   myAosCloseLoop.py
+   myAosTwinSetAtm.py on      # turbulence
+   ```
+
+The project name is the output folder's name (`myAos`, for "my AO system"): it
+prefixes every script (`myAosStart`, `myAosCalibrate.py`...), shared memory
+(`/tmp/myAosWfsRaw.im.shm`...) and tmux session (`myAos_PIPELINE`...).
+
+The twin needs [OOPAO](https://github.com/cheritier/OOPAO); when it is missing,
+step 2 says how to install it and offers to, and step 3 warns. The pipeline
+installs and runs without it (`--random`, `--sim`).
 
 ### `daoNewPipeline.py` options
 
 ```
-daoNewPipeline.py [-h] [-o OUTPUT] [--name NAME] [--twin] [--twin-output DIR]
+daoNewPipeline.py [-h] [-o OUTPUT] [--name NAME] [--no-twin]
                   [--install-oopao {github,pypi}] [--no-install]
                   [--git-init] [--example {pyramid,shack_hartmann}] [config]
 ```
@@ -48,23 +86,22 @@ daoNewPipeline.py [-h] [-o OUTPUT] [--name NAME] [--twin] [--twin-output DIR]
 | `config` | the YAML description (start from `--example`) |
 | `-o OUTPUT` | output folder; its name is the project name (default: `project.name` of the config, in the current folder) |
 | `--name NAME` | project name, if it must differ from the folder's name |
-| `--twin` | also generate the OOPAO twin project, in `<OUTPUT>Twin` |
-| `--twin-output DIR` | the twin's folder instead |
-| `--install-oopao pypi\|github` | with `--twin`: install OOPAO if python3 cannot import it, without asking: the PyPI release (`oopao`) or the latest code (GitHub, cheritier/OOPAO) |
-| `--no-install` | with `--twin`: never offer to install OOPAO, only say how |
-| `--git-init` | `git init` each generated folder and make a first commit |
+| `--no-twin` | without the OOPAO twin (by default in `OUTPUT/twin`, installed with the project) |
+| `--install-oopao pypi\|github` | install OOPAO if python3 cannot import it, without asking: the PyPI release (`oopao`) or the latest code (GitHub, cheritier/OOPAO) |
+| `--no-install` | never offer to install OOPAO, only say how |
+| `--git-init` | `git init` the project and make a first commit |
 | `--example TYPE` | print an example configuration and exit |
 | `-h` | the help |
 
 The output folder must not exist, or be empty.
 
 **OOPAO.** The twin runs on [OOPAO](https://github.com/cheritier/OOPAO), installed
-apart. With `--twin`, `daoNewPipeline.py` checks that `python3` (the one the twin
-runs with) can import it. If not, it prints the two install commands
+apart. `daoNewPipeline.py` checks that `python3` (the one the twin runs with) can
+import it. If not, it prints the two install commands
 (`python3 -m pip install oopao`, or `... git+https://github.com/cheritier/OOPAO.git`;
 `--user` outside a virtualenv or conda environment) and, in a terminal, asks
 whether to run one. Nothing is installed without that answer or
-`--install-oopao`. The twin's `waf configure` warns when OOPAO is missing,
+`--install-oopao`. The project's `waf configure` warns when OOPAO is missing,
 `<name>TwinStart` refuses to start and says how to install it, and `<name>Start`
 then falls back to `--random`.
 
@@ -72,7 +109,7 @@ then falls back to `--random`.
 
 ```yaml
 project:
-  name: myWfs         # replaced by the -o folder's name or --name
+  name: myAos         # replaced by the -o folder's name or --name
 wfs:
   type: shack_hartmann
   nbSuba: 16          # sub-apertures across (the frame is nbSuba*subaSize square)
@@ -91,8 +128,12 @@ loop:
   leak: 0.999
 ```
 
+`cameras.wfs.ctrl` and `cameras.sci.ctrl` (optional): the command of each camera's
+control GUI (fps, gain...), opened by the control GUI's camera buttons; empty, the
+buttons are greyed (the template drives no camera).
+
 A pyramid gives `sizeX` and `sizeY` (the frame) instead of the sub-aperture grid;
-its valid pixels are measured later (`myWfsValidPix.py`). `sci.pixels`
+its valid pixels are measured later (`myAosValidPix.py`). `sci.pixels`
 (optional) sizes the science image.
 
 
@@ -129,14 +170,28 @@ flowchart LR
     comb -->|DmCmd| dm["DM / twin"]
 ```
 
-**Twin**
+**Twin** (`myAosStart` starts it, the default source):
 
 ```mermaid
 flowchart LR
-    dmcmd["DmCmd"] --> twin["OOPAO model<br/>telescope, atmosphere,<br/>DM, WFS, science camera"]
-    twin -->|WfsRaw| pipe["the pipeline"]
-    twin -->|SciImg| gui["GUIs"]
+    subgraph twin["the twin: OOPAO, tmux myAosTwin"]
+        atm["atmosphere<br/>r0, wind, phase screen"] --> tel["telescope"] --> dm["DM<br/>dm.map actuators"]
+        dm --> wfs["WFS<br/>pyramid or Shack-Hartmann"]
+        dm --> sci["science camera<br/>(PSF)"]
+    end
+    subgraph pipe["the pipeline: myAosStart"]
+        chain["WFS front -> I2M -> integrator<br/>-> M2A -> DM channels combiner"]
+    end
+    wfs -->|WfsRaw| chain
+    chain -->|DmCmd| dm
+    sci -->|SciImg| guis["GUIs: myAosCtrl.py ..."]
+    ctrl["myAosTwinCtrl.py<br/>myAosTwinSetAtm.py"] -->|"TwinAtmEnable, TwinAtmR0,<br/>TwinAtmWind, TwinAtmSeed"| atm
+    twin -.->|"KL basis at start<br/>(when M2A is zero)"| m2a["M2A"]
 ```
+
+One step per DM command: the twin waits for the pipeline's answer to its last frame
+(`DmCmd`), advances the turbulence, propagates, and writes the next `WfsRaw` and `SciImg`:
+the loop runs as fast as the pipeline and OOPAO allow, with one frame of delay, as a bench.
 
 (the shared memories are `/tmp/<name><shown name>.im.shm`)
 

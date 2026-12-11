@@ -16,10 +16,14 @@ def configure(conf):
     conf.load('compiler_c compiler_cxx gnu_dirs')
     conf.write_config_header('config.h')
     print('→ prefix is ' + conf.options.prefix)
+    if os.path.isdir('twin'):                     # the OOPAO twin (twin/wscript)
+        conf.recurse('twin')
 
 def build(bld):
     bld.env.DEFINES = ['WAF=1']
     bld.recurse('apps')
+    if os.path.isdir('twin'):                     # the OOPAO twin, installed with the pipeline
+        bld.recurse('twin')
 
     # apps
     for file in glob.glob('apps/*.py'):

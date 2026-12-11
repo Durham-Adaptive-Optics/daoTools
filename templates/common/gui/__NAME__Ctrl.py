@@ -7,6 +7,7 @@ window layout (daoAoCtrl.ui) live in daoTools; this file only wires the widgets
 to the __NAME__ shared-memory segments and the generic __NAME__* apps.
 """
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -17,12 +18,14 @@ import dao
 import numpy as np
 import pyqtgraph as pg
 from PyQt5 import QtCore
-from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import QApplication, QVBoxLayout
 from PyQt5.QtCore import QThreadPool
 from PyQt5.uic import loadUiType
 
-from daoAoWidgets import PgImageWidget, PgModesWidget, SubprocessWorker
+from daoAoWidgets import PgImageWidget, PgModesWidget, ShOverlay, SubprocessWorker, dao_logo, set_dao_icon
+
+import __NAME__Wfs as wfs
+from __NAME__Paths import load_config
 
 pg.setConfigOption('background', '#1e1e1e')
 pg.setConfigOption('foreground', '#cccccc')
@@ -60,6 +63,15 @@ class CtrlApp(QMainWindow, Ui_MainWindow):
             QPushButton:hover { background-color:#4a4a4a; }
             QPushButton:pressed, QPushButton:checked { background-color:#555; }
             QCheckBox, QLabel { color:#cccccc; }
+            QCheckBox::indicator { width:13px; height:13px; border:1px solid #888888;
+                                   background-color:#2a2a2a; border-radius:2px; }
+            QCheckBox::indicator:hover { border-color:#bbbbbb; }
+            QCheckBox::indicator:checked { background-color:#3fae63; border-color:#3fae63; }
+            QCheckBox::indicator:disabled { border-color:#555555; background-color:#262626; }
+            QCheckBox:disabled, QLabel:disabled { color:#666666; }
+            QPushButton:disabled { color:#666666; border-color:#444444; background-color:#2a2a2a; }
+            QDoubleSpinBox:disabled, QSpinBox:disabled { color:#666666; border-color:#444444;
+                                                         background-color:#2a2a2a; }
             QDoubleSpinBox, QSpinBox, QComboBox { background-color:#3a3a3a; color:#cccccc;
                                                  border:1px solid #555; }
             QProgressBar { background-color:#3a3a3a; color:#cccccc; border:1px solid #555; }
@@ -76,9 +88,9 @@ class CtrlApp(QMainWindow, Ui_MainWindow):
         self.threadpool = QThreadPool()
 
         # --- DAO logo, centred, big ---
-        logo = os.path.join(DAOROOT, 'data', 'daoLogo.png')
-        if os.path.exists(logo):
-            self.label_6.setPixmap(QPixmap(logo).scaledToHeight(180, QtCore.Qt.SmoothTransformation))
+        logo = dao_logo(180)                                 # white, on the dark theme
+        if logo is not None:
+            self.label_6.setPixmap(logo)
         self.label_6.setAlignment(QtCore.Qt.AlignCenter)
 
         # --- SHM ---
@@ -117,13 +129,25 @@ class CtrlApp(QMainWindow, Ui_MainWindow):
         im = self.shmim.get_data().astype(np.float32)
         self.imageSizeX, self.imageSizeY = im.shape
         self.canvas = PgImageWidget(im, cmap='hot')
+        self.canvas.roi_cb.setVisible(False)             # keep it simple: the image as it is
         lay = QVBoxLayout(); lay.setContentsMargins(0, 0, 0, 0); lay.addWidget(self.canvas)
         self.imageView.setLayout(lay)
+        # Shack-Hartmann: boxes, centres, reference spots, centroids, slopes; pyramid: the
+        # valid pixels' contour (Pup, Illum); no ROI rearrangement: the image as it is
+        self.sh = None
+        if wfs.TYPE == 'shack_hartmann':
+            self.wfsPup = self.wfsIllum = None          # the boxes are drawn by the overlay
+            self.canvas.pup_cb.setVisible(False)
+            self.canvas.illum_cb.setVisible(False)
+            centres = _shm(f'/tmp/{NAME}WfsSubApCentre.im.shm')
+            self.shRef = _shm(f'/tmp/{NAME}WfsRef.im.shm')
+            self.shSignal = _shm(f'/tmp/{NAME}WfsSignal.im.shm')
+            if centres is not None:
+                self.sh = ShOverlay(self.canvas, centres.get_data(), wfs.box_size(load_config()))
+                lay.addWidget(self.sh.controls())
         if self.wfsPup is not None:
             try:
                 self.canvas.set_pupil(self.wfsPup.get_data())
-                if self.canvas.roi_cb.isEnabled():
-                    self.canvas.roi_cb.setChecked(True)
             except Exception as e:
                 print(f'pupil overlay: {e}')
         if self.wfsIllum is not None:
@@ -131,6 +155,13 @@ class CtrlApp(QMainWindow, Ui_MainWindow):
                 self.canvas.set_illum(self.wfsIllum.get_data())
             except Exception as e:
                 print(f'illum overlay: {e}')
+        # pyramid, valid pixels not measured yet (the whole frame): no contour to draw
+        if self.wfsPup is not None and np.all(np.asarray(self.wfsPup.get_data()) > 0):
+            for cb in (self.canvas.pup_cb, self.canvas.illum_cb):
+                cb.setChecked(False)
+                cb.setEnabled(False)
+                cb.setToolTip(f'every pixel is valid: measure the valid pixels first ({NAME}ValidPix.py, '
+                              f'then {NAME}Start)')
 
         # --- PSF ---
         self.canvasPsf = None
@@ -138,6 +169,7 @@ class CtrlApp(QMainWindow, Ui_MainWindow):
             self.canvasPsf = PgImageWidget(self.shmPsf.get_data(), cmap='hot')
             self.canvasPsf.pup_cb.setVisible(False)
             self.canvasPsf.illum_cb.setVisible(False)
+            self.canvasPsf.roi_cb.setVisible(False)
             layP = QVBoxLayout(); layP.setContentsMargins(0, 0, 0, 0)
             layP.addWidget(self.canvasPsf); self.psfView.setLayout(layP)
 
@@ -158,26 +190,10 @@ class CtrlApp(QMainWindow, Ui_MainWindow):
         self.acqBgButton.clicked.connect(
             lambda: self._run([f'{NAME}TakeBg.py', 'wfs', str(self.nbFrameBgBox.value())]))
         self.resetBgButton.clicked.connect(self.resetBg)
-        self.setFpsDitButton.clicked.connect(
-            lambda: self._run([f'{NAME}SetCam.py', 'wfs', 'fps', str(self.camFpsBox.value())]))
-        self.setGainButton.clicked.connect(
-            lambda: self._run([f'{NAME}SetCam.py', 'wfs', 'gain', str(self.camGainBox.value())]))
-        self.setPgaGainButton.clicked.connect(
-            lambda: self._run([f'{NAME}SetCam.py', 'wfs', 'pgagain', str(self.camPgaGainBox.value())]))
-        self.hcgCheckBox.stateChanged.connect(
-            lambda c: self._run([f'{NAME}SetCam.py', 'wfs', 'hcg', '1' if c else '0']))
 
         self.sciAcqBgButton.clicked.connect(
             lambda: self._run([f'{NAME}TakeBg.py', 'sci', str(self.sciNbFrameBgBox.value())]))
         self.sciResetBgButton.clicked.connect(self.resetSciBg)
-        self.sciSetFpsDitButton.clicked.connect(
-            lambda: self._run([f'{NAME}SetCam.py', 'sci', 'fps', str(self.sciCamFpsBox.value())]))
-        self.sciSetGainButton.clicked.connect(
-            lambda: self._run([f'{NAME}SetCam.py', 'sci', 'gain', str(self.sciCamGainBox.value())]))
-        self.sciSetPgaGainButton.clicked.connect(
-            lambda: self._run([f'{NAME}SetCam.py', 'sci', 'pgagain', str(self.sciCamPgaGainBox.value())]))
-        self.sciHcgCheckBox.stateChanged.connect(
-            lambda c: self._run([f'{NAME}SetCam.py', 'sci', 'hcg', '1' if c else '0']))
 
         self.lpLeakButton.clicked.connect(self.updateLpLeak)
         self.lpGainButton.clicked.connect(self.updateLpGain)
@@ -193,19 +209,50 @@ class CtrlApp(QMainWindow, Ui_MainWindow):
 
         self.calibrateButton.clicked.connect(
             lambda: subprocess.Popen([f'{NAME}CalibrateCtrl.py']))
-        self.openTelemetryButton.clicked.connect(
-            lambda: subprocess.Popen(['daoShmViewer.py']))
 
         self.takeRefButton.clicked.connect(lambda: self._run([f'{NAME}Ref.py', 'set']))
         self.resetRefButton.clicked.connect(lambda: self._run([f'{NAME}Ref.py', 'reset']))
         self.saveRefButton.clicked.connect(lambda: self._run([f'{NAME}Ref.py', 'save']))
         self.loadRefButton.clicked.connect(lambda: self._run([f'{NAME}Ref.py', 'load']))
+        # what the reference is: the slopes for a Shack-Hartmann, a frame for a pyramid
+        what = ('reference slopes (WfsRef: x, y of each sub-aperture, subtracted by the centroider)'
+                if wfs.TYPE == 'shack_hartmann' else 'reference frame (WfsRef, subtracted by the normalisation)')
+        self.takeRefButton.setToolTip(
+            f'{NAME}Ref.py set: ' + ('the mean of 50 frames of slopes added to the reference slopes'
+                                     if wfs.TYPE == 'shack_hartmann' else
+                                     'the reference frame = the mean of 50 frames minus the background')
+            + ', so the current wavefront gives 0; saved')
+        self.resetRefButton.setToolTip(f'{NAME}Ref.py reset: zero {what}')
+        self.saveRefButton.setToolTip(f'{NAME}Ref.py save: the {what} to $DAODATA/calibration')
+        self.loadRefButton.setToolTip(f'{NAME}Ref.py load: the saved {what}')
 
         self.dmDispButton.clicked.connect(lambda: subprocess.Popen(
             ['daoDmDisp6.py', '-s', f'{NAME}DmCmd', '-m', f'{NAME}DmMap']))
         self.dmCtrlButton.clicked.connect(lambda: subprocess.Popen([f'{NAME}DmCtrl.py']))
 
         self._read_status()
+
+        # the cameras: the background here, the rest in each camera's own GUI (cameras.wfs.ctrl,
+        # cameras.sci.ctrl of the configuration), opened by one button: greyed without one, and
+        # in simulation (the twin ignores the cameras)
+        cams = (load_config().get('cameras') or {})
+        self.camButtons = {}
+        for cam, b in (('wfs', self.wfsCamButton), ('sci', self.sciCamButton)):
+            cmd = ((cams.get(cam) or {}).get('ctrl') or '').strip()
+            b.clicked.connect(lambda _=False, c=cmd: subprocess.Popen(shlex.split(c), start_new_session=True))
+            self.camButtons[cam] = (b, cmd)
+        self.simTimer = QtCore.QTimer(self)
+        self.simTimer.timeout.connect(self._sim_mode)
+        self.simTimer.start(2000)
+        self._sim_mode()
+
+    def _sim_mode(self):
+        """The camera buttons: greyed without a camera GUI, or while the twin runs."""
+        sim = subprocess.run(['tmux', 'has-session', '-t', f'={NAME}Twin'], capture_output=True).returncode == 0
+        for cam, (b, cmd) in self.camButtons.items():
+            b.setEnabled(bool(cmd) and not sim)
+            b.setToolTip(f'simulation: the twin ignores the {cam} camera' if sim and cmd else
+                         cmd if cmd else f'no camera GUI: set cameras.{cam}.ctrl in $DAODATA/config/{NAME}.yaml')
 
     def _run(self, cmd):
         w = SubprocessWorker(cmd)
@@ -237,6 +284,8 @@ class CtrlApp(QMainWindow, Ui_MainWindow):
         if self.bgCheckBox.isChecked() and self.shmBg:
             im = im - self.shmBg.get_data().reshape(im.shape)
         self.canvas.update_image(im)
+        if self.sh is not None and self.shRef is not None and self.shSignal is not None:
+            self.sh.update(self.shRef.get_data(), self.shSignal.get_data())
         if self.wfsPup is not None:
             try:
                 self.canvas.update_pupil(self.wfsPup.get_data())
@@ -323,6 +372,7 @@ class CtrlApp(QMainWindow, Ui_MainWindow):
 
 def main():
     app = QApplication([])
+    set_dao_icon(app)
     signal.signal(signal.SIGINT, lambda *a: app.quit())
     t = QtCore.QTimer(); t.timeout.connect(lambda: None); t.start(200)
     win = CtrlApp()

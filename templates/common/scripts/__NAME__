@@ -1,0 +1,20 @@
+#!/bin/bash
+# __NAME__ -- open the __NAME__ launchpad (__NAME__LaunchPad.py): start and stop the
+# pipeline and the twin, open the GUIs and the daoTools tools, from buttons.
+#
+# Usage: __NAME__ [-f | -h]
+#   (none)   the launchpad, detached from this terminal (it stays when the terminal closes)
+#   -f       in the foreground: its messages in this terminal
+#   -h       this help
+
+case "${1:-}" in
+    -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -f|--foreground) exec __NAME__LaunchPad.py ;;
+    "") ;;
+    *) echo "__NAME__: unknown option '$1' (-h)" >&2; exit 2 ;;
+esac
+
+command -v __NAME__LaunchPad.py >/dev/null 2>&1 \
+    || { echo "__NAME__: __NAME__LaunchPad.py not on the PATH (waf install this project)" >&2; exit 1; }
+setsid __NAME__LaunchPad.py </dev/null >/dev/null 2>&1 &
+echo "__NAME__ launchpad opened"

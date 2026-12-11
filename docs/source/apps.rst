@@ -530,18 +530,34 @@ it builds, installs and runs at once, in simulation:
 
 .. code-block:: bash
 
-    daoNewPipeline.py --example shack_hartmann > myWfs.yaml   # or --example pyramid
-    daoNewPipeline.py myWfs.yaml -o ~/dev/myWfs --twin        # ~/dev/myWfs and ~/dev/myWfsTwin
-    cd ~/dev/myWfs && waf configure --prefix=$DAOROOT && waf && waf install
-    cd ~/dev/myWfsTwin && waf configure --prefix=$DAOROOT && waf && waf install
-    myWfsStart                                                # the pipeline, fed by the twin
+    daoNewPipeline.py --example shack_hartmann > myAos.yaml   # or --example pyramid
+    daoNewPipeline.py myAos.yaml -o ~/dev/myAos                # the pipeline and its twin (twin/)
+    cd ~/dev/myAos && waf configure --prefix=$DAOROOT && waf install
+    myAosStart                 # the pipeline, fed by the twin (--random: random frames, --sim: a camera)
+    myAos                      # the launchpad: everything from buttons
+
+The twin plays the bench in simulation: it reads the pipeline's DM command and
+writes the WFS frame and a science image, one step per command (one frame of delay,
+as a bench); its turbulence is controlled while it runs:
+
+.. code-block:: text
+
+      myAosTwinCtrl.py / myAosTwinSetAtm.py
+                 |  TwinAtmEnable, TwinAtmR0, TwinAtmWind, TwinAtmSeed
+                 v
+    +---------------- twin (OOPAO, tmux myAosTwin) ----------------+
+    |  atmosphere -> telescope -> DM -+-> WFS ----------------------+-- WfsRaw --> pipeline (myAosStart):
+    |                       ^         +-> science camera -----------+-- SciImg --> GUIs     WFS front -> I2M
+    +-----------------------|---------------------------------------+               -> integrator -> M2A
+                            |                                                       -> DM channels combiner
+                            +----------------------------- DmCmd <--------------------------------+
 
 Options: ``-o`` the output folder (its name is the project name), ``--name``,
-``--twin`` (also the twin, in ``<output>Twin``), ``--twin-output``,
-``--install-oopao pypi|github``, ``--no-install``, ``--git-init``,
+``--no-twin`` (without the twin, by default in ``<output>/twin``), ``--install-oopao
+pypi|github``, ``--no-install``, ``--git-init``,
 ``--example pyramid|shack_hartmann``.
 
-The twin runs on OOPAO, installed apart. With ``--twin`` the generator checks that
+The twin runs on OOPAO, installed apart. The generator checks that
 ``python3`` can import it; if not, it prints the install commands
 (``python3 -m pip install oopao``, or from ``git+https://github.com/cheritier/OOPAO.git``)
 and, in a terminal, asks whether to run one; ``--install-oopao`` installs without

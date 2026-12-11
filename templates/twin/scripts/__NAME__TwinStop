@@ -7,7 +7,7 @@ sleep 2
 tmux kill-session -t __NAME__Twin 2>/dev/null
 
 echo "Removing __NAME__ twin control shared memory..."
-rm -f /tmp/__NAME__TwinAtmEnable.im.shm /tmp/__NAME__TwinAtmR0.im.shm
+rm -f /tmp/__NAME__TwinAtm*.im.shm
 rm -f /dev/shm/sem.__NAME__TwinAtm*
 
 echo "Done."

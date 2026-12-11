@@ -116,7 +116,7 @@ case "$MODE" in
 esac
 if [ "$SOURCE" = twin ]; then
     if ! command -v __NAME__TwinStart >/dev/null 2>&1; then
-        echo "__NAME__Start: __NAME__TwinStart not found (generate the twin: daoNewPipeline.py --twin):" \
+        echo "__NAME__Start: __NAME__TwinStart not found (project generated with --no-twin, or not installed):" \
              "using --random" >&2
         SOURCE=random
     elif ! __NAME__TwinStart --check; then     # says why (OOPAO) and how to install it

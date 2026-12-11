@@ -1,43 +1,26 @@
 #! /usr/bin/env python
 # encoding: utf-8
+# The OOPAO twin, a part of the __NAME__ project: the project's wscript recurses here
+# (waf configure / waf install at the project's top install the twin too).
 import os
-import glob
 
-VERSION = '0.0.1'
-APPNAME = '__NAME__Twin'
-
-top = '.'
-
-
-def options(opt):
-    opt.load('compiler_c compiler_cxx gnu_dirs')
 
 def configure(conf):
-    conf.load('compiler_c compiler_cxx gnu_dirs')
-    conf.write_config_header('config.h')
-    print('→ prefix is ' + conf.options.prefix)
-    # OOPAO, the simulator: a warning only (the twin can be installed here and OOPAO later)
+    # OOPAO, the simulator: a warning only (the pipeline installs and runs without it)
     import subprocess
     probe = "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('OOPAO') else 1)"
     if subprocess.run(['python3', '-c', probe], capture_output=True).returncode == 0:
-        print('→ OOPAO found (python3)')
+        print('→ OOPAO found (python3): the twin can run')
     else:
         print('→ WARNING: OOPAO is not importable by python3: the twin will not run. Install it with')
         print('    python3 -m pip install oopao                                       (PyPI release)')
         print('    python3 -m pip install git+https://github.com/cheritier/OOPAO.git  (latest code)')
 
+
 def build(bld):
-    bld.env.DEFINES = ['WAF=1']
-
-    # apps
-    for file in glob.glob('apps/*.py'):
-        bld.install_files(bld.env.PREFIX + '/bin', file, chmod=0o755, relative_trick=False)
-
-    # start/stop scripts
-    for file in glob.glob('scripts/__NAME__*'):
-        bld.install_files(bld.env.PREFIX + '/bin', file, chmod=0o755, relative_trick=False)
-
-    # config
-    for ext in ('yaml', 'npy', 'fits'):
-        for file in glob.glob(f'config/*.{ext}'):
-            bld.install_files((os.getenv('DAODATA') or os.path.expanduser('~/DAODATA')) + '/config', file, relative_trick=False)
+    bindir = bld.env.PREFIX + '/bin'
+    for node in bld.path.ant_glob('apps/*.py gui/*.py') + bld.path.ant_glob('scripts/__NAME__*'):
+        bld.install_files(bindir, node, chmod=0o755)
+    datadir = (os.getenv('DAODATA') or os.path.expanduser('~/DAODATA')) + '/config'
+    for node in bld.path.ant_glob('config/*.yaml config/*.npy config/*.fits'):
+        bld.install_files(datadir, node)

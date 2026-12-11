@@ -10,9 +10,10 @@ Valid sub-apertures: $DAODATA/calibration/__NAME__ValidSuba.npy when it exists
 (__NAME__ValidPix.py measures it), otherwise a circular pupil (wfs.obstruction,
 wfs.lightRatio: valid when at least that fraction of it is inside the pupil).
 
-The centroider (daoComputeCentroidRelativeRef) uses a box centred on each valid
-sub-aperture: subaSize pixels when odd, subaSize - 1 when even (its box is always
-odd), so no box crosses the frame's edge. It subtracts the reference slopes
+The centroider (daoComputeCentroidRelativeRef) measures each spot from the
+sub-aperture's geometric centre (3.5 for 8 pixels), so a centred spot gives slopes
+(0, 0) at start, with a box of subaSize pixels when odd, subaSize - 1 when even (its
+box is always odd) around it, so no box crosses the frame's edge. It subtracts the reference slopes
 (__NAME__WfsRef, __NAME__Ref.py set), thresholds each spot relative to its maximum
 (__NAME__WfsThreshold) and zeroes sub-apertures below __NAME__WfsMinFlux.
 """
@@ -63,15 +64,19 @@ def create_shms(cfg, create):
     rows, cols = np.nonzero(valid)                           # row-major order
     nValid = rows.size
     box = box_size(cfg)
-    half = (box - 1) // 2
-    centreX = cols * b + half                                # box [c - half, c + half]
-    centreY = rows * b + half
+    half = box // 2
+    # the sub-apertures' geometric centres (3.5 for 8 pixels): a spot centred in its
+    # sub-aperture gives slopes (0, 0), no reference needed
+    centreX = cols * b + (b - 1) / 2.0
+    centreY = rows * b + (b - 1) / 2.0
     print(f'__NAME__: {nValid} valid sub-apertures of {w["nbSuba"]}x{w["nbSuba"]}, '
           f'from {origin}; centroid box {box} px')
 
     boxes = np.zeros((size, size), dtype=np.uint32)          # the boxes, for the GUIs
     for x, y in zip(centreX, centreY):
-        boxes[y - half:y + half + 1, x - half:x + half + 1] = 1
+        # the centroider's box: round(centre) +- box // 2 (roundf: halves away from 0)
+        xi, yi = int(np.floor(x + 0.5)), int(np.floor(y + 0.5))
+        boxes[yi - half:yi + half + 1, xi - half:xi + half + 1] = 1
 
     create('WfsRaw', np.zeros((size, size), dtype=np.uint16))
     create('WfsFF', np.ones((size, size), dtype=np.float32))

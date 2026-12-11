@@ -4,7 +4,7 @@ __NAME__CalibrateCtrl.py — calibration panel for the __NAME__ pipeline.
 
 It does not shell the calibration out to a terminal / tmux: "Run Calibration" calls
 __NAME__Calibrate.py's calibrate() directly in a worker thread and shows
-progress here. "Compute CM" and "Modulate" run the small generic apps.
+progress here. "Compute CM" and, for a pyramid, "Modulate" run the small generic apps.
 """
 import os
 import signal
@@ -21,6 +21,7 @@ _here = os.path.dirname(os.path.realpath(__file__))
 if _here not in sys.path:
     sys.path.insert(0, _here)
 from __NAME__Calibrate import calibrate                       # noqa: E402
+import __NAME__Wfs as wfs                                     # noqa: E402
 
 NAME = '__NAME__'
 
@@ -127,6 +128,7 @@ class CalibrateCtrl(QMainWindow):
         row.addWidget(b_start); row.addWidget(b_stop)
         w = QWidget(); w.setLayout(row); mf.addRow(w)
         root.addWidget(mod)
+        mod.setVisible(wfs.TYPE != 'shack_hartmann')   # the DM modulation: for the pyramid
 
         self.bar = QProgressBar(); self.bar.setValue(0)
         root.addWidget(self.bar)
@@ -189,6 +191,8 @@ class CalibrateCtrl(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
+    from daoAoWidgets import set_dao_icon
+    set_dao_icon(app)
     win = CalibrateCtrl()
     win.show()
     sys.exit(app.exec_())

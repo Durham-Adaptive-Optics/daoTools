@@ -24,6 +24,127 @@ pg.setConfigOption('background', '#1e1e1e')
 pg.setConfigOption('foreground', '#cccccc')
 
 
+def dao_logo(height=None, white=True):
+    """The DAO logo ($DAOROOT/data/daoLogo.png, from daoBase) as a QPixmap, scaled to
+    `height` pixels; white (on the dark theme) unless white=False. None when missing."""
+    import os
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtGui import QPainter, QPixmap
+    path = os.path.join(os.getenv('DAOROOT', ''), 'data', 'daoLogo.png')
+    if not os.path.exists(path):
+        return None
+    pix = QPixmap(path)
+    if height:
+        pix = pix.scaledToHeight(height, Qt.SmoothTransformation)
+    if white:
+        # white where the logo is, its own transparency kept
+        out = QPixmap(pix.size())
+        out.fill(Qt.transparent)
+        p = QPainter(out)
+        p.drawPixmap(0, 0, pix)
+        p.setCompositionMode(QPainter.CompositionMode_SourceIn)
+        p.fillRect(out.rect(), Qt.white)
+        p.end()
+        pix = out
+    return pix
+
+
+def set_dao_icon(app):
+    """The DAO logo as the application's window icon, as the daoTools GUIs."""
+    from PyQt5.QtGui import QIcon
+    pix = dao_logo(white=False)
+    if pix is not None:
+        app.setWindowIcon(QIcon(pix))
+
+
+class ShOverlay:
+    """Shack-Hartmann overlays on a PgImageWidget: the boxes, their centres, the reference
+    spots, the centroids and the slopes (reference -> centroid, magnified), each with a
+    checkbox (controls()).
+
+    The SHMs of daoComputeCentroidRelativeRef: subApCentre (x of every box centre, then y,
+    in pixels), ref (reference slopes, x then y) and the signal (slopes x then y, then flux
+    and weight): reference spot = centre + ref, centroid = centre + ref + slope.
+    """
+
+    COLORS = {'boxes': '#808080', 'centres': '#bbbbbb', 'reference': '#66ff88',
+              'centroids': '#ff6666', 'slopes': '#ffa500'}
+
+    def __init__(self, canvas, centres, box):
+        from PyQt5.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QWidget
+        self.vb = canvas.vb
+        centres = np.asarray(centres, dtype=float).ravel()
+        self.n = centres.size // 2
+        # pixel i covers [i, i + 1] in the view (x the column, y the row)
+        self.cx, self.cy = centres[:self.n] + 0.5, centres[self.n:2 * self.n] + 0.5
+        self.half = box / 2.0
+        c = self.COLORS
+        self.items = {
+            'boxes': pg.PlotCurveItem(pen=pg.mkPen(c['boxes'], width=1), connect='pairs'),
+            'centres': pg.ScatterPlotItem(pen=pg.mkPen(c['centres']), brush=pg.mkBrush(None), symbol='x', size=5),
+            'reference': pg.ScatterPlotItem(pen=pg.mkPen(c['reference']), brush=pg.mkBrush(None), symbol='+', size=10),
+            'centroids': pg.ScatterPlotItem(pen=pg.mkPen(c['centroids']), brush=pg.mkBrush(None), symbol='o', size=6),
+            'slopes': pg.PlotCurveItem(pen=pg.mkPen(c['slopes'], width=2), connect='pairs'),
+        }
+        for it in self.items.values():
+            it.setZValue(10)
+            self.vb.addItem(it)
+        # the boxes once, as the centroider takes them: round(centre) +- box // 2 (pixel
+        # edges in the view), 4 segments each
+        hb = int(box) // 2
+        rx, ry = np.floor(centres[:self.n] + 0.5), np.floor(centres[self.n:2 * self.n] + 0.5)
+        x0, x1, y0, y1 = rx - hb, rx + hb + 1, ry - hb, ry + hb + 1
+        xs = np.stack([x0, x1, x1, x1, x1, x0, x0, x0], axis=1).ravel()
+        ys = np.stack([y0, y0, y0, y1, y1, y1, y1, y0], axis=1).ravel()
+        self.items['boxes'].setData(xs, ys)
+        self.items['centres'].setData(self.cx, self.cy)
+        # the controls: a checkbox per overlay, the slopes' magnification
+        self.widget = QWidget()
+        lay = QHBoxLayout(self.widget)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.checks = {}
+        for name, on in (('boxes', True), ('centres', False), ('reference', True), ('centroids', True),
+                         ('slopes', False)):
+            cb = QCheckBox({'boxes': 'box', 'centres': 'centre', 'reference': 'ref',
+                            'centroids': 'centroid', 'slopes': 'slope'}[name])
+            cb.setToolTip({'boxes': 'the centroid boxes', 'centres': 'the boxes\' centres',
+                           'reference': 'the reference spots (centre + reference slopes)',
+                           'centroids': 'the measured centroids', 'slopes': 'reference -> centroid, magnified'}[name])
+            cb.setChecked(on)
+            cb.setStyleSheet(f'color: {c[name]};')
+            cb.toggled.connect(lambda v, n=name: self.items[n].setVisible(v))
+            self.items[name].setVisible(on)
+            lay.addWidget(cb)
+            self.checks[name] = cb
+        self.gain = QComboBox()
+        self.gain.addItems(['×1', '×5', '×20'])
+        self.gain.setToolTip('magnification of the drawn slopes')
+        lay.addWidget(self.gain)
+        lay.addStretch()
+
+    def controls(self):
+        return self.widget
+
+    def update(self, ref, signal):
+        """New reference slopes and signal (the SHMs' data)."""
+        n = self.n
+        ref = np.asarray(ref, dtype=float).ravel()
+        sig = np.asarray(signal, dtype=float).ravel()
+        if ref.size < 2 * n or sig.size < 2 * n:
+            return
+        rx, ry = self.cx + ref[:n], self.cy + ref[n:2 * n]
+        dx, dy = sig[:n], sig[n:2 * n]
+        if self.checks['reference'].isChecked():
+            self.items['reference'].setData(rx, ry)
+        if self.checks['centroids'].isChecked():
+            self.items['centroids'].setData(rx + dx, ry + dy)
+        if self.checks['slopes'].isChecked():
+            g = (1.0, 5.0, 20.0)[self.gain.currentIndex()]
+            xs = np.stack([rx, rx + g * dx], axis=1).ravel()
+            ys = np.stack([ry, ry + g * dy], axis=1).ravel()
+            self.items['slopes'].setData(xs, ys)
+
+
 class SubprocessWorker(QRunnable):
     def __init__(self, command):
         super().__init__()
@@ -133,9 +254,9 @@ class PgImageWidget(QWidget):
         self.vb.addItem(self.img_item)
         self.img_item.setColorMap(make_colormap(cmap))
 
-        self.pup_contour = pg.IsocurveItem(level=0.5, pen=pg.mkPen('#ff4444', width=1.5))
+        self.pup_contour = pg.IsocurveItem(level=0.5, pen=pg.mkPen('#ff4444', width=2.5))
         self.pup_contour.setParentItem(self.img_item); self.pup_contour.setVisible(False)
-        self.illum_contour = pg.IsocurveItem(level=0.5, pen=pg.mkPen('#44ff66', width=1.5))
+        self.illum_contour = pg.IsocurveItem(level=0.5, pen=pg.mkPen('#44ff66', width=2.5))
         self.illum_contour.setParentItem(self.img_item); self.illum_contour.setVisible(False)
 
         self.hline = pg.InfiniteLine(angle=0, movable=False,

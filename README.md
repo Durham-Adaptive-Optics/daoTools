@@ -327,12 +327,15 @@ mapping, before/after numerical checks, and validation limits.
 `daoNewPipeline.py` generates a complete pyramid or Shack-Hartmann pipeline
 project from a short YAML file, made of daoTools programs only, with its start
 scripts (`daoCpuPipeline` by default, one process per stage, GPU MVMs or `daoGpuPipeline`,
-CPU pinning), calibration scripts, GUIs and, with `--twin`, an OOPAO numerical
-twin to run it without hardware:
+CPU pinning), calibration scripts, GUIs, a launchpad and an OOPAO numerical twin (in the
+project, installed with it) to run it without hardware:
 
 ```bash
-daoNewPipeline.py --example shack_hartmann > myWfs.yaml
-daoNewPipeline.py myWfs.yaml -o ~/dev/myWfs --twin
+daoNewPipeline.py --example shack_hartmann > myAos.yaml     # describe the system ("my AO system")
+daoNewPipeline.py myAos.yaml -o ~/dev/myAos                 # generate: the pipeline and its twin
+cd ~/dev/myAos && waf configure --prefix=$DAOROOT && waf install
+myAosStart                 # run it on the twin   (--random: random frames, --sim: a camera)
+myAos                      # or everything from buttons (the launchpad)
 ```
 
 See [templates/README.md](templates/README.md).
