@@ -138,22 +138,6 @@
      int rawType = rawShm[0].md[0].atype;
      daoInfo("Raw image type: %d\n", rawType);
  
-     // Macro to extract one raw pixel as float, for any data type
-     #define RAW_TO_FLOAT(shm, idx)                                          \
-         ( (rawType == _DATATYPE_UINT8)   ? (float)(shm).array.UI8[idx]  :  \
-           (rawType == _DATATYPE_INT8)    ? (float)(shm).array.SI8[idx]  :  \
-           (rawType == _DATATYPE_UINT16)  ? (float)(shm).array.UI16[idx] :  \
-           (rawType == _DATATYPE_INT16)   ? (float)(shm).array.SI16[idx] :  \
-           (rawType == _DATATYPE_UINT32)  ? (float)(shm).array.UI32[idx] :  \
-           (rawType == _DATATYPE_INT32)   ? (float)(shm).array.SI32[idx] :  \
-           (rawType == _DATATYPE_UINT64)  ? (float)(shm).array.UI64[idx] :  \
-           (rawType == _DATATYPE_INT64)   ? (float)(shm).array.SI64[idx] :  \
-           (rawType == _DATATYPE_FLOAT)   ? (shm).array.F[idx]           :  \
-           (rawType == _DATATYPE_DOUBLE)  ? (float)(shm).array.D[idx]    :  \
-           0.0f )
- 
- 
- 
      daoInfo("Entering real-time loop\n");
      daoToolsLoopStatus status;
      daoToolsLoopStatusInit(&status);
@@ -165,38 +149,12 @@
              daoToolsLoopStatusStart(&status);
 
              // ----------------------------------------------------------------
-             // Pass 1: calibrate valid pixels only, accumulate sum over
-             //         sub-aperture pixels
+             // Calibrate the valid pixels, sum over the sub-aperture pixels,
+             // normalize (libdaoTools: daoCpuPipeline runs the same code)
              // ----------------------------------------------------------------
-             float sum = 0.0f;
- 
-             for (k = 0; k < nValid; k++)
-             {
-                 int idx  = lut[k];
-                 float ff = ffShm[0].array.F[idx];
-                 float bg = bgShm[0].array.F[idx];
-                 float r = refShm[0].array.F[idx];
-                 float raw = RAW_TO_FLOAT(rawShm[0], idx);
-                 float v  = (ff > 0.0f) ? (raw - bg) * ff : 0.0f;
-                 cal[k] = v;
-                 ref[k] = r;
-                 if (illumPixShm[0].array.UI32[idx] == 1)
-                 {
-                     sum += v;
-                 }
-             }
- 
-             // ----------------------------------------------------------------
-             // Pass 2: normalize and write to output SHM
-             // ----------------------------------------------------------------
-             float invSum = (sum > 0.0f) ? 1.0f / sum : 0.0f;
-             for (k = 0; k < nValid; k++)
-             {
-                 int idx = lut[k];
-                 intensityShm[0].array.F[k] =
-                     (cal[k] - ref[k]) * invSum * (float)illumPixShm[0].array.UI32[idx];
-             }
- 
+             float sum = daoCalIntensityFrame(rawShm, ffShm, bgShm, refShm, illumPixShm, lut, nValid,
+                                              cal, ref, intensityShm[0].array.F);
+
              // Propagate frame counter from raw image
              intensityShm[0].md[0].cnt2 = rawShm[0].md[0].cnt2;
  

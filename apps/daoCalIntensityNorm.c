@@ -86,44 +86,6 @@
  }
 
  /*--------------------------------------------------------------------------*/
- /* Gather the raw pixels listed in lut[] into a contiguous float buffer.
-  * The data-type switch is hoisted out of the per-pixel loop so each
-  * branch is a tight, vectorizable gather. */
- #define DAO_GATHER_RAW(MEMBER)                                  \
-     do {                                                       \
-         for (int k = 0; k < n; k++)                             \
-         {                                                      \
-             dst[k] = (float)raw->array.MEMBER[lut[k]];          \
-         }                                                      \
-     } while (0)
-
- static void gatherRawToFloat(float *dst, const IMAGE *raw,
-                              const int *lut, int n, int rawType)
- {
-     switch (rawType)
-     {
-         case _DATATYPE_UINT16: DAO_GATHER_RAW(UI16); break;
-         case _DATATYPE_FLOAT:  DAO_GATHER_RAW(F);    break;
-         case _DATATYPE_INT16:  DAO_GATHER_RAW(SI16); break;
-         case _DATATYPE_UINT8:  DAO_GATHER_RAW(UI8);  break;
-         case _DATATYPE_INT8:   DAO_GATHER_RAW(SI8);  break;
-         case _DATATYPE_UINT32: DAO_GATHER_RAW(UI32); break;
-         case _DATATYPE_INT32:  DAO_GATHER_RAW(SI32); break;
-         case _DATATYPE_UINT64: DAO_GATHER_RAW(UI64); break;
-         case _DATATYPE_INT64:  DAO_GATHER_RAW(SI64); break;
-         case _DATATYPE_DOUBLE: DAO_GATHER_RAW(D);    break;
-         default:
-             for (int k = 0; k < n; k++)
-             {
-                 dst[k] = 0.0f;
-             }
-             break;
-     }
- }
-
- #undef DAO_GATHER_RAW
-
- /*--------------------------------------------------------------------------*/
  static int realTimeLoop()
  {
      daoToolsOnExitSignals(endme);   // Ctrl+C, kill, tmux kill-session
@@ -204,7 +166,6 @@
      // Reference normalization: invSumRef = 1 / sum(ref * illum) over
      // valid pixels. Only recomputed when refShm or illumPixShm changes.
      // ----------------------------------------------------------------
-     float invSumRef = 0.0f;
      float sumRef    = 0.0f;
      unsigned long cnt0Ref   = refShm[0].md[0].cnt0 - 1;
      unsigned long cnt0Illum = illumPixShm[0].md[0].cnt0 - 1;
@@ -234,27 +195,8 @@
                  cnt0Bg    != bgShm[0].md[0].cnt0)
              {
                  daoInfo("New ff/bg/ref/illumPix detected, repacking buffers.\n");
-                 sumRef = 0.0f;
-                 for (k = 0; k < nValid; k++)
-                 {
-                     int   idx = lut[k];
-                     int   il  = (illumPixShm[0].array.UI32[idx] == 1);
-                     float ff  = ffShm[0].array.F[idx];
-                     float ffe = (ff > 0.0f) ? ff : 0.0f;
-                     bgp[k] = bgShm[0].array.F[idx];
-                     w[k]   = il ? ffe : 0.0f;
-                     if (il)
-                     {
-                         sumRef += refShm[0].array.F[idx];
-                     }
-                 }
-                 invSumRef = (sumRef > 0.0f) ? 1.0f / sumRef : 0.0f;
-                 for (k = 0; k < nValid; k++)
-                 {
-                     int   idx = lut[k];
-                     float il  = (float)(illumPixShm[0].array.UI32[idx] == 1);
-                     refTerm[k] = refShm[0].array.F[idx] * invSumRef * il;
-                 }
+                 daoCalIntensityNormPack(ffShm, bgShm, refShm, illumPixShm, lut, nValid,
+                                         w, bgp, refTerm, &sumRef);
                  cnt0Ref   = refShm[0].md[0].cnt0;
                  cnt0Illum = illumPixShm[0].md[0].cnt0;
                  cnt0Ff    = ffShm[0].md[0].cnt0;
@@ -262,32 +204,12 @@
              }
 
              // ----------------------------------------------------------------
-             // Gather raw pixels into a contiguous float buffer (type hoisted)
+             // Gather the raw pixels to float, calibrate (w is 0 outside the
+             // sub-aperture: so is cal), normalize, subtract the reference
+             // (libdaoTools: daoCpuPipeline runs the same code)
              // ----------------------------------------------------------------
-             gatherRawToFloat(rawf, &rawShm[0], lut, nValid, rawType);
-
-             // ----------------------------------------------------------------
-             // Pass 1: calibrate. w[k] is 0 outside the sub-aperture, so cal[k]
-             //         is 0 there and the sum needs no per-pixel branch.
-             // ----------------------------------------------------------------
-             float sum = 0.0f;
-             for (k = 0; k < nValid; k++)
-             {
-                 float v = (rawf[k] - bgp[k]) * w[k];
-                 cal[k]  = v;
-                 sum    += v;
-             }
-
-             // ----------------------------------------------------------------
-             // Pass 2: normalize, subtract the (self-normalized) reference.
-             //         Both terms are already 0 outside the sub-aperture.
-             // ----------------------------------------------------------------
-             float invSum = (sum > 0.0f) ? 1.0f / sum : 0.0f;
-             float *out   = intensityShm[0].array.F;
-             for (k = 0; k < nValid; k++)
-             {
-                 out[k] = cal[k] * invSum - refTerm[k];
-             }
+             float sum = daoCalIntensityNormFrame(rawShm, lut, nValid, w, bgp, refTerm,
+                                                  rawf, cal, intensityShm[0].array.F);
 
              // Propagate frame counter from raw image
              intensityShm[0].md[0].cnt2 = rawShm[0].md[0].cnt2;

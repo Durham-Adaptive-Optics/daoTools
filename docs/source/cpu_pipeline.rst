@@ -56,15 +56,39 @@ The :doc:`gpu_pipeline` configuration, with host SHMs only:
       - mvm:              {in: /tmp/shCentroids.im.shm, matrix: /tmp/shRecon.im.shm,
                            out: /tmp/dmResWf.im.shm}
 
-Stages: ``pixelCalibrate``, ``pixelExtract``, ``pixelSubstractExtract``,
-``centroid``, ``centroidRelative``, ``centroidRelativeRef``,
-``centroidCorrelation``, ``centroidCorrelationFFT`` (when libdaoTools has FFTW),
-``centroidWindows``, ``mvm``, ``applyGain``, ``leakyIntegrator``, ``slice``,
-with the keys of :doc:`gpu_pipeline`. Float data, except ``pixelCalibrate``,
-``pixelExtract``, ``pixelSubstractExtract`` and ``slice``, which take what their
-applications take. Not yet: ``calIntensity``, ``calIntensityNorm``,
-``pixelSubstractExtractNorm``, ``pixelSubstractExtractNormImage``,
-``descrambleOcam2``; run their applications next to the pipeline.
+Stages: ``pixelCalibrate``, ``calIntensityNorm``, ``calIntensity``,
+``pixelExtract``, ``pixelSubstractExtract``, ``pixelSubstractExtractNorm``,
+``pixelSubstractExtractNormImage``, ``centroid``, ``centroidRelative``,
+``centroidRelativeRef``, ``centroidCorrelation``, ``centroidCorrelationFFT``
+(when libdaoTools has FFTW), ``centroidWindows``, ``mvm``, ``applyGain``,
+``leakyIntegrator``, ``slice``, ``combine``, with the keys of
+:doc:`gpu_pipeline`. Float data, except ``pixelCalibrate``, the pixel extractors,
+``slice`` and ``combine``, which take what their applications take, and the raw
+frame of ``calIntensity(Norm)`` (any type). Not yet: ``descrambleOcam2``; run its
+application next to the pipeline.
+
+- ``calIntensityNorm`` and ``calIntensity`` run the code of
+  ``daoCalIntensityNorm`` and ``daoCalIntensity`` (in libdaoTools, called by the
+  applications too): the same output bits. They run on the loop thread (the
+  normalizing sum is computed in the applications' order). As the applications,
+  ``validPix`` is read once, at start-up; ``calIntensityNorm`` repacks the flat,
+  background and reference when ``ff``, ``bg``, ``ref`` or ``illumPix`` change.
+- ``combine`` is ``daoShmCombiner``: ``out`` is the sum of its channels
+  (``daoShmCombine``, the same sum in the same order), so the stage after the
+  M2A ``mvm`` writes the DM command itself, with no other process to wake up:
+
+  .. code-block:: yaml
+
+      - mvm:     {in: /tmp/modes.im.shm, matrix: /tmp/m2a.im.shm, out: /tmp/dmCmd00.im.shm}
+      - combine: {out: /tmp/dmCmd.im.shm, channels: [/tmp/dmCmd00.im.shm, /tmp/dmCmd01.im.shm]}
+
+  ``nb: 2`` instead of ``channels`` names them ``<out>00``, ``<out>01``, ... as
+  ``daoShmCombiner -S /tmp/dmCmd.im.shm 2``. The channels the pipeline does not
+  write (other processes': offsets, tests) are read as they are when the stage
+  runs, once per frame: a change shows at the next frame, as with
+  ``daoShmCombiner -m 0``; stop ``daoShmCombiner`` for that output. The stage
+  follows the first channel an earlier stage writes: silent when that stage is,
+  and the output's ``cnt2`` is that channel's (else the first channel's).
 
 ``device``, ``hostAccess`` and ``stageTimestamps`` are ignored, and GPU SHMs are
 refused. ``plugins`` lists CPU stage plugins (see :ref:`cpu-pipeline-plugins`):

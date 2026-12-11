@@ -42,6 +42,12 @@
  *     - pixelCalibrate:        {in: ..., ff: ..., bg: ..., out: ...}         # float or double out
  *     - pixelExtract:          {in: ..., mask: ..., out: ...}
  *     - pixelSubstractExtract: {in: ..., sub: ..., mask: ..., out: ..., norm: ...}   # norm optional
+ *     - pixelSubstractExtractNorm:      {in: ..., sub: ..., mask: ..., out: ...}
+ *     - pixelSubstractExtractNormImage: {in: ..., sub: ..., mask: ..., out: ...}
+ *     - calIntensityNorm: {in: ..., ff: ..., bg: ..., ref: ..., validPix: ..., illumPix: ..., out: ...}
+ *     - calIntensity:     {in: ..., ff: ..., bg: ..., ref: ..., validPix: ..., illumPix: ..., out: ...}
+ *       the apps' code (libdaoTools): the same results, bit for bit; on the loop thread
+ *       (the normalizing sum is in the apps' order). validPix is read once, at start-up
  *     - centroid:            {in: ..., ref: ..., threshold: ..., out: ..., subaSize: 20, nbSuba: 52}
  *     - centroidRelative:    {in: ..., ref: ..., threshold: ..., out: ..., subaSize: 20, nbSuba: 52}
  *     - centroidRelativeRef: {in: ..., subApCentre: ..., ref: ..., threshold: ..., out: ...,
@@ -59,9 +65,16 @@
  *     - leakyIntegrator: {in: ..., out: ..., loop: ..., gain: ..., leak: ...,
  *                         enable: ..., offset: ..., modal: false, keepPiston: false, clip: 10}
  *     - slice:     {in: ..., out: ..., offset: 0, count: n}      # count: default the size of out
- * Float data, as daoGpuPipeline (pixelCalibrate, pixelExtract, pixelSubstractExtract and
- * slice: any type, as their apps). Not yet: calIntensity, calIntensityNorm,
- * pixelSubstractExtractNorm(Image), descrambleOcam2: run their apps as processes.
+ *     - combine:   {out: /tmp/dmCmd.im.shm, channels: [/tmp/dmCmd00.im.shm, /tmp/dmCmd01.im.shm]}
+ *       daoShmCombiner: out = the sum of the channels (daoShmCombine), each read as it is
+ *       when the stage runs (the others written by other processes); nb: N instead of
+ *       channels: <out>00 .. <out>NN, as daoShmCombiner -S <out> N. No 'in': the stage
+ *       follows the first channel an earlier stage writes (silent with it; its cnt2),
+ *       else the first channel. Run once per frame: an update of another channel
+ *       between frames shows at the next frame (daoShmCombiner -m <channel>)
+ * Float data, as daoGpuPipeline (pixelCalibrate, the pixel extractors, slice and combine:
+ * any type, as their apps; calIntensity(Norm): a raw image of any type). Not yet:
+ * descrambleOcam2: run its app as a process.
  *
  * Parameter SHMs (ff, bg, ref, matrix, gain, ...) are read in place every frame, as
  * the apps do: a new matrix is used from the next frame, with no copy.
@@ -456,14 +469,81 @@ static bool builtIn(const std::string &type)
     static const char *const types[] = {
         "pixelCalibrate", "pixelExtract", "pixelSubstractExtract", "centroid", "centroidRelative",
         "centroidRelativeRef", "centroidCorrelation", "centroidCorrelationFFT", "centroidWindows", "mvm",
-        "applyGain", "leakyIntegrator", "slice",
+        "applyGain", "leakyIntegrator", "slice", "calIntensity", "calIntensityNorm", "pixelSubstractExtractNorm",
+        "pixelSubstractExtractNormImage", "combine",
         // daoGpuPipeline's, not here yet (a clear message below)
-        "calIntensity", "calIntensityNorm", "pixelSubstractExtractNorm", "pixelSubstractExtractNormImage",
         "descrambleOcam2"};
     for (const char *t : types)
         if (type == t)
             return true;
     return false;
+}
+
+/* combine: daoShmCombiner in the pipeline, out = the sum of its channels (daoShmCombine:
+ * the same sum, in the same order), each read as it is when the stage runs. channels:
+ * [..], or nb: N for <out>00 .. <out>NN as daoShmCombiner -S <out> N. Its input, for
+ * the silent-stage rule and cnt2, is the first channel an earlier stage writes (the
+ * pipeline's own channel), else the first channel. */
+static std::vector<std::string> combineChannels(const YAML::Node &a, const std::string &out)
+{
+    std::vector<std::string> names;
+    if (a["channels"]) {
+        if (a["nb"])
+            throw std::runtime_error("combine: channels or nb, not both");
+        for (const auto &c : a["channels"])
+            names.push_back(c.as<std::string>());
+    } else if (a["nb"]) {
+        int nb = a["nb"].as<int>();
+        if (nb < 1 || nb > DAO_MAX_COMBINE_CHANNELS)
+            throw std::runtime_error("combine: nb 1 to " + std::to_string(DAO_MAX_COMBINE_CHANNELS));
+        for (int k = 0; k < nb; k++) {
+            char id[16], name[DAO_SHM_NAME_LEN];
+            snprintf(id, sizeof id, "%02d", k);
+            if (daoToolsInsertShmNamePrefixN(out.c_str(), id, name, sizeof name) != DAO_SUCCESS)
+                throw std::runtime_error("combine: " + out + " is not a <name>.im.shm");
+            names.push_back(name);
+        }
+    } else
+        throw std::runtime_error("combine: missing 'channels' (or 'nb')");
+    if (names.empty() || names.size() > DAO_MAX_COMBINE_CHANNELS)
+        throw std::runtime_error("combine: 1 to " + std::to_string(DAO_MAX_COMBINE_CHANNELS) + " channels");
+    return names;
+}
+
+static Stage combineStage(Pipeline &p, const YAML::Node &a)
+{
+    const std::string type = "combine";
+    Stage s;
+    s.type = type;
+    IMAGE *out = s.out = p.shm(need(a, "out", type));
+    auto chans = std::make_shared<std::vector<IMAGE *>>();
+    for (const std::string &name : combineChannels(a, out->name)) {
+        IMAGE *c = p.shm(name);
+        if (c == out)
+            throw std::runtime_error(type + ": " + name + " is the output");
+        chans->push_back(c);
+    }
+    long n = (long) out->md[0].size[0] * out->md[0].size[1];   // as daoShmCombiner
+    for (IMAGE *c : *chans)
+        check(c, type, out->md[0].atype, n);
+    s.in = (*chans)[0];
+    for (IMAGE *c : *chans) {
+        bool written = false;
+        for (const Stage &prev : p.stages)
+            written = written || prev.out == c;
+        if (written) {
+            s.in = c;
+            break;
+        }
+    }
+    IMAGE *in = s.in;
+    daoInfo("%s: %zu channels -> %s\n", type.c_str(), chans->size(), out->name);
+    s.run = [=]() {
+        out->md[0].cnt2 = in->md[0].cnt2;
+        // publishes
+        return daoShmCombine(chans->data(), out, (int) chans->size(), (int) n) == DAO_ERROR ? -1 : 1;
+    };
+    return s;
 }
 
 static Stage makeStage(Pipeline &p, const std::string &type, const YAML::Node &a)
@@ -481,6 +561,8 @@ static Stage makeStage(Pipeline &p, const std::string &type, const YAML::Node &a
     const float zero = 0.f;
     Stage s;
     s.type = type;
+    if (type == "combine")                           // no 'in': its channels
+        return combineStage(p, a);
     IMAGE *in = s.in = shm("in");
     IMAGE *out = s.out = shm("out");
 
@@ -500,9 +582,14 @@ static Stage makeStage(Pipeline &p, const std::string &type, const YAML::Node &a
                 daoToolsShmCalibrate64(in, ff, bg, out);
             return 1;
         };
-    } else if (type == "pixelExtract" || type == "pixelSubstractExtract") {   // daoPixelExtract, ...
-        bool sub = type == "pixelSubstractExtract";
-        IMAGE *mask = shm("mask"), *bgShm = sub ? shm("sub") : nullptr, *norm = sub ? optShm("norm") : nullptr;
+    } else if (type == "pixelExtract" || type == "pixelSubstractExtract" || type == "pixelSubstractExtractNorm"
+               || type == "pixelSubstractExtractNormImage") {   // daoPixelExtract, ...
+        // 0: extract, 1: subtract (norm: optional), 2: normalized by the flux of in - sub
+        // (daoPixelSubstractExtractNorm), 3: in normalized by its flux, minus sub (...NormImage)
+        int kind = type == "pixelExtract" ? 0 : type == "pixelSubstractExtract" ? 1
+                 : type == "pixelSubstractExtractNorm" ? 2 : 3;
+        bool sub = kind > 0;
+        IMAGE *mask = shm("mask"), *bgShm = sub ? shm("sub") : nullptr, *norm = kind == 1 ? optShm("norm") : nullptr;
         long n = (long) in->md[0].size[0] * in->md[0].size[1];
         check(mask, type, _DATATYPE_UINT32, n);
         check(out, type, in->md[0].atype, nbOnes(mask, n));
@@ -521,9 +608,13 @@ static Stage makeStage(Pipeline &p, const std::string &type, const YAML::Node &a
                     return -1;
                 }
             }
-            if (!sub)
+            if (kind == 0)
                 daoToolsShmExtract(in, mask, out);   // publishes
-            else if (daoToolsShmSubstractExtractFinalize(in, bgShm, mask, out, norm, norm != nullptr) != DAO_SUCCESS)
+            else if (kind == 1) {
+                if (daoToolsShmSubstractExtractFinalize(in, bgShm, mask, out, norm, norm != nullptr) != DAO_SUCCESS)
+                    return -1;
+            } else if ((kind == 2 ? daoToolsShmSubstractExtractNorm(in, bgShm, mask, out)   // publish
+                                  : daoToolsShmSubstractExtractNormImage(in, bgShm, mask, out)) != DAO_SUCCESS)
                 return -1;
             return 1;
         };
@@ -876,8 +967,56 @@ static Stage makeStage(Pipeline &p, const std::string &type, const YAML::Node &a
             daoShmSetDataPartFinalize(out);
             return 1;
         };
-    } else if (type == "calIntensity" || type == "calIntensityNorm" || type == "pixelSubstractExtractNorm"
-               || type == "pixelSubstractExtractNormImage" || type == "descrambleOcam2")
+    } else if (type == "calIntensityNorm" || type == "calIntensity") {   // daoCalIntensityNorm, daoCalIntensity
+        // the apps' code (libdaoTools daoCalIntensity*): the same results, bit for bit. One
+        // thread: the sum is in the apps' order
+        bool norm = type == "calIntensityNorm";
+        IMAGE *ff = shm("ff"), *bg = shm("bg"), *ref = shm("ref"), *valid = shm("validPix"),
+              *illum = shm("illumPix");
+        long n = (long) in->md[0].size[0] * in->md[0].size[1];
+        check(valid, type, _DATATYPE_UINT32, n);
+        struct Cal {
+            std::vector<int> lut;                    // the valid pixels, made once (as the apps)
+            std::vector<float> rawf, cal, w, bgp, refTerm;
+            uint64_t c0ff, c0bg, c0ref, c0illum;
+            float sumRef = 0;
+        };
+        auto c = std::make_shared<Cal>();
+        for (long k = 0; k < n; k++)
+            if (valid->array.UI32[k] == 1)
+                c->lut.push_back((int) k);
+        int nValid = (int) c->lut.size();
+        long used = nValid ? c->lut.back() + 1 : 0;  // the maps are read up to the last valid pixel
+        check(ff, type, F, used);
+        check(bg, type, F, used);
+        check(ref, type, F, used);
+        check(illum, type, _DATATYPE_UINT32, used);
+        check(out, type, F, nValid);
+        for (auto *v : {&c->rawf, &c->cal, &c->w, &c->bgp, &c->refTerm})
+            v->resize(std::max(nValid, 1));
+        c->c0ff = ff->md[0].cnt0 - 1;                // packed at the first frame
+        daoInfo("%s: %d valid pixels -> %s\n", type.c_str(), nValid, out->name);
+        s.run = [=]() {
+            if (norm && (c->c0ff != ff->md[0].cnt0 || c->c0bg != bg->md[0].cnt0 || c->c0ref != ref->md[0].cnt0
+                         || c->c0illum != illum->md[0].cnt0)) {   // new ff / bg / ref / illumPix
+                daoCalIntensityNormPack(ff, bg, ref, illum, c->lut.data(), nValid, c->w.data(), c->bgp.data(),
+                                        c->refTerm.data(), &c->sumRef);
+                c->c0ff = ff->md[0].cnt0;
+                c->c0bg = bg->md[0].cnt0;
+                c->c0ref = ref->md[0].cnt0;
+                c->c0illum = illum->md[0].cnt0;
+            }
+            if (norm)
+                daoCalIntensityNormFrame(in, c->lut.data(), nValid, c->w.data(), c->bgp.data(), c->refTerm.data(),
+                                         c->rawf.data(), c->cal.data(), out->array.F);
+            else
+                daoCalIntensityFrame(in, ff, bg, ref, illum, c->lut.data(), nValid, c->cal.data(), c->rawf.data(),
+                                     out->array.F);
+            out->md[0].cnt2 = in->md[0].cnt2;
+            daoShmSetDataPartFinalize(out);
+            return 1;
+        };
+    } else if (type == "descrambleOcam2")
         throw std::runtime_error(type + ": not in daoCpuPipeline yet (run its daoTools app as a process)");
     else
         throw std::runtime_error("unknown stage type '" + type + "'");

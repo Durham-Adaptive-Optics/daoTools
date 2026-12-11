@@ -64,6 +64,15 @@
  *       a GPU SHM (mirrored if CPU tools read it). keepPiston: true on modes (the mean
  *       is only removed from actuator commands).
  *     - slice:     {in: ..., out: ..., offset: 0, count: n}      # count: default the size of out
+ *     # after the GPU stages, on the host
+ *     - combine:   {out: /tmp/dmCmd.im.shm, channels: [/tmp/dmCmd00.im.shm, /tmp/dmCmd01.im.shm]}
+ *       daoShmCombiner: out = the sum of the channels (daoShmCombine), host SHMs, each
+ *       read as it is after the frame (the others written by other processes); nb: N
+ *       instead of channels: <out>00 .. <out>NN, as daoShmCombiner -S <out> N. Run by
+ *       the loop thread once the frame's outputs are published (e.g. the M2A's output,
+ *       a host SHM, as channel 00): the DM command without waking another process.
+ *       Silent with the stage writing one of its channels (the first such); cnt2 from
+ *       that channel, else from the first. Last in the list; not with -s
  *
  * Stage types from other libraries (see daoGpuStages.h, daoGpuRegisterStage):
  *   plugins: [/path/to/libmyStages.so]    # each exports daoGpuPluginRegister()
@@ -139,6 +148,15 @@ static int spinWait(IMAGE *shm, uint64_t *last, double seconds)
     }
 }
 
+/* combine: daoShmCombiner after the GPU stages, on the host: out = the sum of the
+ * channels (daoShmCombine), host SHMs, after the frame's outputs are published. */
+struct HostCombine {
+    IMAGE *out = nullptr, *in = nullptr;                      // in: the channel it follows (cnt2)
+    std::vector<IMAGE *> chans;
+    long n = 0;
+    int producer = -1;                                        // the stage writing in, or -1
+};
+
 struct Pipeline {
     int device = 0;
     std::string triggerName;
@@ -154,6 +172,7 @@ struct Pipeline {
     std::vector<int> producer;                                // stage writing each stage's input, or -1
     std::vector<char> upstream;                               // its input was published this frame: run it
     std::vector<char> pub;                                    // its output is published this frame
+    std::vector<HostCombine> combines;                        // after the stages, on the host
 
     IMAGE *shm(const std::string &name)
     {
@@ -254,6 +273,69 @@ static void loadPlugins(const YAML::Node &cfg)
     }
 }
 
+/* combine's channels: channels: [..], or nb: N for <out>00 .. <out>NN (daoShmCombiner -S <out> N) */
+static std::vector<std::string> combineChannels(const YAML::Node &a, const std::string &out)
+{
+    std::vector<std::string> names;
+    if (a["channels"]) {
+        if (a["nb"])
+            throw std::runtime_error("combine: channels or nb, not both");
+        for (const auto &c : a["channels"])
+            names.push_back(c.as<std::string>());
+    } else if (a["nb"]) {
+        int nb = a["nb"].as<int>();
+        if (nb < 1 || nb > DAO_MAX_COMBINE_CHANNELS)
+            throw std::runtime_error("combine: nb 1 to " + std::to_string(DAO_MAX_COMBINE_CHANNELS));
+        for (int k = 0; k < nb; k++) {
+            char id[16], name[DAO_SHM_NAME_LEN];
+            snprintf(id, sizeof id, "%02d", k);
+            if (daoToolsInsertShmNamePrefixN(out.c_str(), id, name, sizeof name) != DAO_SUCCESS)
+                throw std::runtime_error("combine: " + out + " is not a <name>.im.shm");
+            names.push_back(name);
+        }
+    } else
+        throw std::runtime_error("combine: missing 'channels' (or 'nb')");
+    if (names.empty() || names.size() > DAO_MAX_COMBINE_CHANNELS)
+        throw std::runtime_error("combine: 1 to " + std::to_string(DAO_MAX_COMBINE_CHANNELS) + " channels");
+    return names;
+}
+
+/* a combine step: host SHMs only; it follows the first channel a stage writes, else the first */
+static HostCombine makeCombine(Pipeline &p, const YAML::Node &a)
+{
+    HostCombine c;
+    c.out = p.shm(need(a, "out", "combine"));
+    for (const std::string &name : combineChannels(a, c.out->name)) {
+        IMAGE *im = p.shm(name);
+        if (im == c.out)
+            throw std::runtime_error("combine: " + name + " is the output");
+        c.chans.push_back(im);
+    }
+    c.n = (long) c.out->md[0].size[0] * c.out->md[0].size[1];   // as daoShmCombiner
+    std::vector<IMAGE *> all = c.chans;
+    all.push_back(c.out);
+    for (IMAGE *im : all) {
+        if (daoShmIsGpu(im))
+            throw std::runtime_error(std::string("combine: ") + im->name
+                                     + " is a GPU SHM: combine runs on the host (host SHMs only)");
+        if (im->md[0].atype != c.out->md[0].atype || (long) im->md[0].nelement < c.n)
+            throw std::runtime_error(std::string("combine: ") + im->name + " has not the type and size of "
+                                     + c.out->name);
+    }
+    c.in = c.chans[0];
+    for (IMAGE *im : c.chans) {
+        for (size_t k = 0; k < p.outputs.size(); k++)
+            if (p.outputs[k]->shm == im)
+                c.producer = (int) k;
+        if (c.producer >= 0) {
+            c.in = im;
+            break;
+        }
+    }
+    daoInfo("combine: %zu channels -> %s (on the host, after the GPU stages)\n", c.chans.size(), c.out->name);
+    return c;
+}
+
 static void build(Pipeline &p, const YAML::Node &cfg)
 {
     std::set<daoGpuPort *> produced;
@@ -265,6 +347,15 @@ static void build(Pipeline &p, const YAML::Node &cfg)
             continue;
         std::string type = item.begin()->first.as<std::string>();
         YAML::Node a = item.begin()->second;
+        if (type == "combine") {                         // a host step after the GPU stages
+            if (p.onlyStage >= 0)
+                throw std::runtime_error("combine runs in the whole pipeline only (else daoShmCombiner)");
+            p.combines.push_back(makeCombine(p, a));
+            continue;
+        }
+        if (!p.combines.empty())
+            throw std::runtime_error(type + ": after a combine (combine steps run after every GPU stage: "
+                                     "put them last)");
         if (p.onlyStage >= 0)                            // one stage: triggered by its own input
             p.triggerName = need(a, "in", type);
         auto shm = [&](const char *key) { return p.shm(need(a, key, type)); };
@@ -724,6 +815,13 @@ static int run(const char *configPath, int cpu, int onlyStage, bool stageTimesta
         if (prof.on)
             prof.collect();
         publish(p, tEnd);
+        for (HostCombine &c : p.combines) {              // the DM command, without another process
+            if (c.producer >= 0 && !p.pub[c.producer])   // its channel's stage is silent
+                continue;
+            c.out->md[0].cnt2 = c.in->md[0].cnt2;
+            if (daoShmCombine(c.chans.data(), c.out, (int) c.chans.size(), (int) c.n) == DAO_ERROR)
+                daoError("combine: %s failed\n", c.out->name);
+        }
         double dt = nowUs() - t0;
         for (daoGpuStage *s : p.stages)                  // after publishing: reference updates...
             daoGpuStagePost(s, st);

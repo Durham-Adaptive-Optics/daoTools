@@ -301,7 +301,9 @@ published, and by default timestamped, at the end of the frame; `-T` (or
 to measure the latency of each stage, for about 10 µs more per frame. Stages,
 configuration and options: `docs/source/gpu_pipeline.rst`. Large parameters
 (a new reconstructor) can be uploaded in the background while the loop runs
-(`paramUpload: async`) instead of the frame waiting for the copy.
+(`paramUpload: async`) instead of the frame waiting for the copy. A last
+`combine` step sums the DM channels on the host after the frame (as
+`daoShmCombiner`), so the pipeline writes the DM command itself.
 
 # CPU pipeline
 
@@ -311,7 +313,9 @@ application, on the same host SHMs, with the same results bit for bit, but
 without a semaphore wake-up between stages. `-W` spins on the trigger, `-C`
 pins the loop thread, `-w <cpus>` splits the centroiders and the MVM over
 worker threads (still bit for bit), and `plugins:` loads stage types written
-outside daoTools (`include/daoCpuStages.h`). On a small Shack-Hartmann chain it
+outside daoTools (`include/daoCpuStages.h`). With `calIntensityNorm` first and
+`combine` last, a whole pyramid chain, from the frame to the DM command, is one
+process. On a small Shack-Hartmann chain it
 is faster than three separate processes and than `daoGpuPipeline`; see
 `docs/source/cpu_pipeline.rst`.
 
