@@ -315,10 +315,26 @@ class NewPipelineGui(QMainWindow):
         self.createButton.setEnabled(name_ok and not exists)
         self.buildButton.setEnabled(exists and os.path.isfile(os.path.join(out, 'wscript')))
         self.launchButton.setEnabled(exists and installed)   # its launchpad, installed by step 2
-        note = ('  (installed: open the launchpad)' if exists and installed else
-                '  (exists: build and install it, or choose another name)' if exists else '')
-        self.target.setText(f'project folder: {os.path.join(self.folder.text().strip(), self.name.text().strip())}' + note
-                            + ('' if name_ok else '  -- the name: a letter, then letters and digits'))
+        shown = os.path.join(self.folder.text().strip(), self.name.text().strip())
+        project = os.path.isfile(os.path.join(out, 'wscript'))
+        if not name_ok:
+            why, color = 'the name: a letter, then letters and digits', '#e05050'
+        elif exists and installed:
+            why, color = (f'{shown} already exists and is installed: open its launchpad (step 3), '
+                          'or choose another name or folder for a new project'), '#e0a030'
+        elif exists and project:
+            why, color = (f'{shown} already exists: build and install it (step 2), or choose another name '
+                          'or folder for a new project (step 1 never writes into an existing project)'), '#e0a030'
+        elif exists:
+            why, color = (f'{shown} already exists and is not empty (not a project): choose another '
+                          'name or folder (step 1 needs a new or empty folder)'), '#e05050'
+        else:
+            why, color = f'the project will be created in {shown}', '#888888'
+        self.target.setText(why)
+        self.target.setWordWrap(True)
+        self.target.setStyleSheet(f'color:{color};')
+        self.createButton.setToolTip('' if self.createButton.isEnabled() else why)
+        self.name.setStyleSheet('' if name_ok and not exists else f'border:1px solid {color};')
         found = oopao_found() if self.twin.isChecked() else None
         self.oopao.setText('' if found is None else ('OOPAO found: the twin can run' if found
                                                       else 'OOPAO missing: the twin will not run'))
