@@ -259,7 +259,10 @@ class PgImageWidget(QWidget):
         self.pup_cb.setEnabled(True)
 
     def update_pupil(self, pup_data):
-        self.set_pupil(pup_data)
+        """As set_pupil, only when the mask changed (the ROIs and contour cost)."""
+        mask = np.squeeze(pup_data).astype(float)
+        if self.pupil_mask is None or not np.array_equal(mask, self.pupil_mask):
+            self.set_pupil(mask)
 
     def set_illum(self, illum_data):
         self.illum_mask = np.squeeze(illum_data).astype(float)
@@ -267,7 +270,10 @@ class PgImageWidget(QWidget):
         self.illum_cb.setEnabled(True)
 
     def update_illum(self, illum_data):
-        self.set_illum(illum_data)
+        """As set_illum, only when the mask changed."""
+        mask = np.squeeze(illum_data).astype(float)
+        if self.illum_mask is None or not np.array_equal(mask, self.illum_mask):
+            self.set_illum(mask)
 
     def _apply_display_scale(self, image):
         if self.display_mode == "Sqrt":

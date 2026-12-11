@@ -16,13 +16,14 @@ simulation:
                     -> daoMvM (I2M) -> daoLeakyIntegrator -> daoMvM (M2A)
                     -> daoShmCombiner
 
-Its start script runs the chain as one process per stage (each MVM on the CPU or
-a GPU), as one daoCpuPipeline process, or on a GPU with daoGpuPipeline (one CUDA
-graph per frame, or one process per stage), with each real-time process pinned to
-a CPU of its own. Calibration tools (background, reference, valid pixels or
-sub-apertures, interaction matrix) and PyQt GUIs come with it. I2M starts at
-zero; everything instrument-specific (cameras, DM drivers, custom controllers)
-is left to add on top.
+Its start script runs the chain as one daoCpuPipeline process (the default), as
+one process per stage (each MVM on the CPU or a GPU), or on a GPU with
+daoGpuPipeline (one CUDA graph per frame, or one process per stage), with each
+real-time process pinned to a CPU of its own. Calibration tools (background,
+reference, valid pixels or sub-apertures, interaction matrix) and PyQt GUIs come
+with it. I2M starts at zero; everything instrument-specific (cameras, DM
+drivers, custom controllers) is left to add on top. The project is
+templates/common, then templates/<wfs type> over it.
 
 With --twin it also stamps out the OOPAO numerical twin (templates/twin) into
 <output>Twin: a bench simulator that reads the DM command and writes the WFS
@@ -38,7 +39,6 @@ import argparse
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 
@@ -123,7 +123,7 @@ def findTemplatesDir():
         os.path.join(sys.prefix, "share", "daoTools", "templates"),
     ]
     for c in candidates:
-        if c and os.path.isdir(os.path.join(c, "pyramid")):
+        if c and os.path.isdir(os.path.join(c, "common")):
             return os.path.realpath(c)
     sys.exit("error: could not locate pipeline templates (set DAO_PIPELINE_TEMPLATES)")
 
@@ -158,10 +158,7 @@ def loadConfig(cfg, name):
         "dm": {"nActuators": nAct, "map": [list(map(int, row)) for row in dmMap]},
         "loop": {"rateHz": loopCfg.get("rateHz", 500),
                  "gain": loopCfg.get("gain", 0.3), "leak": loopCfg.get("leak", 0.999)},
-        "sci": {
-            "pixels": cfg.get("sci", {}).get("pixels", 256),
-            "psfSampling": cfg.get("sci", {}).get("psfSampling", 4),
-        },
+        "sci": {"pixels": cfg.get("sci", {}).get("pixels", 256)},
     }
 
     if wfsType == "pyramid":
@@ -214,15 +211,12 @@ def stampDir(srcDir, outputDir, name):
             shutil.copymode(srcPath, dstPath)
 
 
-def writeConfig(outputDir, basename, cfg):
+def writeConfig(outputDir, basename, cfg, header):
     path = os.path.join(outputDir, "config", f"{basename}.yaml")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
+        f.write(header)
         yaml.safe_dump(cfg, f, sort_keys=False, default_flow_style=None)
-    for stale in ("__NAME__.yaml", "__NAME__Twin.yaml"):
-        p = os.path.join(outputDir, "config", stale)
-        if os.path.exists(p) and p != path:
-            os.remove(p)
 
 
 def gitInitCommit(outputDir, message):
@@ -231,26 +225,34 @@ def gitInitCommit(outputDir, message):
     subprocess.run(["git", "-C", outputDir, "commit", "-q", "-m", message], check=True)
 
 
+CONFIG_HEADER = """\
+# {name} pipeline configuration, written by daoNewPipeline.py; each key is
+# explained in 'daoNewPipeline.py --example {wfsType}'. waf install puts it in
+# $DAODATA/config, where {name}CreateShm.py and {name}Start read it.
+
+"""
+
+
 def generatePipeline(cfg, outputDir, templatesDir, gitInit):
+    """templates/common, then templates/<wfs type> over it."""
     name = cfg["project"]["name"]
-    stampDir(os.path.join(templatesDir, cfg["wfs"]["type"]), outputDir, name)
-    writeConfig(outputDir, name, cfg)          # resolved config wins over placeholder
+    wfsType = cfg["wfs"]["type"]
+    stampDir(os.path.join(templatesDir, "common"), outputDir, name)
+    stampDir(os.path.join(templatesDir, wfsType), outputDir, name)
+    writeConfig(outputDir, name, cfg, CONFIG_HEADER.format(name=name, wfsType=wfsType))
     if gitInit:
-        gitInitCommit(outputDir, f"Initial {cfg['wfs']['type']} pipeline scaffold from daoNewPipeline.py")
+        gitInitCommit(outputDir, f"Initial {wfsType} pipeline scaffold from daoNewPipeline.py")
 
 
 def generateTwin(cfg, outputDir, templatesDir, gitInit):
     name = cfg["project"]["name"]
     stampDir(os.path.join(templatesDir, "twin"), outputDir, name)
-
-    # twin config = template's sim/atm defaults + the pipeline's resolved wfs/dm
-    with open(os.path.join(templatesDir, "twin", "config", "__NAME__Twin.yaml")) as f:
-        twinCfg = yaml.safe_load(substitute(f.read(), name))
-    twinCfg["project"] = dict(cfg["project"])
-    twinCfg["wfs"] = dict(cfg["wfs"])
-    twinCfg["dm"] = dict(cfg["dm"])
-    twinCfg["sci"] = dict(cfg["sci"])
-    writeConfig(outputDir, f"{name}Twin", twinCfg)
+    # the template's config, its WFS type set (the geometry comes from the SHMs)
+    path = os.path.join(outputDir, "config", f"{name}Twin.yaml")
+    with open(path) as f:
+        text = f.read()
+    with open(path, "w") as f:
+        f.write(re.sub(r"(?m)^(  type: )\w+", rf"\g<1>{cfg['wfs']['type']}", text, count=1))
     if gitInit:
         gitInitCommit(outputDir, f"Initial {cfg['wfs']['type']} OOPAO twin scaffold from daoNewPipeline.py")
 

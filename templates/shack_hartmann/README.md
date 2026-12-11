@@ -12,7 +12,7 @@ flowchart LR
     cen -->|WfsSignal| i2m["daoMvM<br/>I2M, on the slopes"]
     i2m -->|Modes| int["daoLeakyIntegrator<br/>on the modes"]
     int -->|LoopCmd| m2a["daoMvM<br/>M2A"]
-    m2a -->|DmCmd00| comb["daoShmCombiner"]
+    m2a -->|DmCmd00| comb["combine<br/>DM channels"]
     pokes["DmCmd01 pokes<br/>DmCmd02 flat<br/>DmCmd03 disturbance"] --> comb
     comb -->|DmCmd| dm["DM / twin"]
 ```
@@ -71,16 +71,17 @@ loads the saved calibration, starts the stages, then the source. The loop starts
 | `--atm` | with the twin: turbulence on |
 | `--rate HZ` | frame rate of `--random` (default `loop.rateHz` of the configuration) |
 
-| Processing (default: one process per stage, on the CPU) | |
+| Processing | |
 |---|---|
-| `--i2m-device D` | the I2M on `cpu` (`daoMvM`, one BLAS thread) or `gpu:N` (`daoMvMGPU` on GPU N, `nvidia-smi` index) |
+| `--cpu-pipeline` | *(default)* the whole chain in one `daoCpuPipeline` process (session `__NAME___PIPELINE`): one thread, no semaphore wake-up between stages |
+| `--cpu-spin` | poll the frame counter instead of waiting on a semaphore (`-W`); faster, its core busy all the time |
+| `--cpu-workers L` | worker threads on the CPUs of list `L` (`12,13`, `12-15`) share the stages (`-w`); worth it for large WFSs |
+| `--separate` | one process per stage, each in its own tmux session: to develop, debug and time stage by stage; the same results |
+| `--i2m-device D` | (implies `--separate`) the I2M on `cpu` (`daoMvM`, one BLAS thread) or `gpu:N` (`daoMvMGPU` on GPU N, `nvidia-smi` index) |
 | `--m2a-device D` | the same for the M2A |
 | `-g` | short for `--i2m-device gpu:0` |
-| `--cpu-pipeline` | the whole chain in one `daoCpuPipeline` process (session `__NAME___PIPELINE`): one thread, no semaphore wake-up between stages, the same results bit for bit |
-| `--cpu-spin` | with `--cpu-pipeline`: poll the frame counter instead of waiting on a semaphore (`-W`); faster, its core busy all the time |
-| `--cpu-workers L` | with `--cpu-pipeline`: worker threads on the CPUs of list `L` (`12,13`, `12-15`) share the centroider and the MVMs (`-w`); worth it for large WFSs |
 | `--gpu-pipeline N` | the whole chain in one `daoGpuPipeline` process on GPU N: one CUDA graph per frame, GPU shared memories between the stages |
-| `--gpu-shm N` | the same GPU stages, one process per stage under the usual session names |
+| `--gpu-shm N` | the same GPU stages, one process per stage |
 | `--no-mps` | GPU modes: do not start NVIDIA MPS (`daoGpuMps`) |
 
 | Other | |
@@ -91,16 +92,17 @@ loads the saved calibration, starts the stages, then the source. The loop starts
 
 ```bash
 __NAME__Start --random --rate 1000                    # benchmark, no optics
-__NAME__Start --cpu-pipeline                          # the chain in one CPU thread
+__NAME__Start --cpu-spin                              # one CPU thread, spinning
 __NAME__Start --gpu-pipeline 0                        # the chain as one CUDA graph on GPU 0
 __NAME__Start --i2m-device gpu:1                      # separate processes, the I2M on GPU 1
 __NAME__Start --sim                                   # a camera controller feeds __NAME__WfsRaw
 ```
 
-tmux sessions: `__NAME___2_CALIB`, `__NAME___3_CENTROID`, `__NAME___4_I2M`,
-`__NAME___5_LOOP`, `__NAME___6_M2A`, `__NAME___7_DMCOMB`, `__NAME___0_CLOCK` and
-`__NAME___1_SOURCE` (`--random`), `__NAME___PIPELINE` (pipeline modes), `__NAME__Twin`.
-Attach one with `tmux a -t <session>`: each stage prints its timing every second.
+`__NAME__PipelineConfig.py` describes the chain: `__NAME__Start` starts the
+processes it lists (`__NAME__PipelineConfig.py separate` prints them). tmux
+sessions: `__NAME___PIPELINE` (pipeline modes) or `__NAME___<n>_<STAGE>` (one per
+stage), `__NAME___0_CLOCK` and `__NAME___1_SOURCE` (`--random`), `__NAME__Twin`.
+Attach one with `tmux a -t <session>`: each prints its timing every second.
 
 `__NAME__Stop [--keep-shm]` stops every `__NAME__` session and removes the shared
 memories (`--keep-shm`: keeps them). NVIDIA MPS stays up (`daoGpuMps stop`).
@@ -113,7 +115,7 @@ memories (`--keep-shm`: keeps them). NVIDIA MPS stays up (`daoGpuMps stop`).
 | `__NAME__TakeBg.py {wfs\|sci} [N]` | background: mean of N frames (default 100) into `__NAME__WfsBg` / `__NAME__SciBg` |
 | `__NAME__ValidPix.py [-n N] [--threshold T] [--show] [--reset]` | valid sub-apertures: flux above T (0.5) x the brightest one's in the mean frame. Saved; applied by the next `__NAME__Start` (the slope and I2M sizes change); `--reset`: the configured pupil again |
 | `__NAME__Ref.py {set\|reset\|save\|load} [-n N]` | reference slopes (`__NAME__WfsRef`): `set` adds the mean of N frames of slopes, so the current wavefront gives zero (saved) |
-| `__NAME__Calibrate.py [--amp 0.1] [--navg 20] [--pause 0.02] [--svd 1e-3] [--zonal]` | interaction matrix: pokes the M2A modes (`--zonal`: the actuators) push-pull on `__NAME__DmCmd01`; writes `__NAME__I2M` = pinv of the slopes' matrix and saves it with the M2A it used |
+| `__NAME__Calibrate.py [--amp 0.1] [--navg 20] [--skip 2] [--svd 1e-3]` | interaction matrix: pokes the M2A modes push-pull on `__NAME__DmCmd01`, drops the first `--skip` frames after each poke (its latency), averages `--navg`; writes `__NAME__I2M` = pinv of the slopes' matrix and saves it with the M2A it used |
 | `__NAME__ComputeCM.py [--svd 1e-3] [-n N]` | invert the saved interaction matrix again (another cut-off, the first N modes); puts its M2A back first |
 | `__NAME__Flat.py {save\|load\|reset}` | the static DM offset, channel `__NAME__DmCmd02` |
 
@@ -136,7 +138,10 @@ An interaction matrix only holds with the basis it was measured on, so
 | `__NAME__ModulateDM.py [freq] [amp] [mode]` | sine of one M2A mode on the disturbance channel `__NAME__DmCmd03`, Ctrl-C stops |
 | `__NAME__SetCam.py {wfs\|sci} {fps\|gain\|pgagain\|hcg} V` | camera control shared memories, for a camera controller |
 
-The DM command `__NAME__DmCmd` is the sum of four channels (`daoShmCombiner`):
+The DM command `__NAME__DmCmd` is the sum of four channels: in the pipeline modes
+the pipeline's `combine` stage writes it at each frame (a poke reaches the DM with
+the next frame, so only while frames come); with `--separate` `daoShmCombiner`
+writes it as soon as a channel changes. The channels:
 `00` the loop, `01` manual pokes, `02` the flat, `03` a disturbance.
 
 
@@ -183,7 +188,7 @@ memories with a host copy, so every CPU tool still reads them.
 | | |
 |---|---|
 | `config/__NAME__.yaml` | sub-aperture grid, pupil, centroider, DM map, loop gain and leak, frame rate (`$DAODATA/config`) |
-| `apps/` | the Python scripts above; `__NAME__CreateShm.py` (shared memories, sub-aperture geometry), `__NAME__PipelineConfig.py` (the CPU / GPU pipeline configuration, `/tmp/__NAME__Pipeline.yaml`) |
+| `apps/` | the Python scripts above; `__NAME__CreateShm.py` (shared memories), `__NAME__PipelineConfig.py` (the real-time chain and its processes; the pipeline configuration `/tmp/__NAME__Pipeline.yaml`), `__NAME__Wfs.py` (what is specific to the WFS: its shared memories, the front of the chain), `__NAME__Paths.py` (file names) |
 | `scripts/` | `__NAME__Start`, `__NAME__Stop` |
 | `gui/` | the GUIs |
 | `apps/wscript_build` | add C programs of the project here |

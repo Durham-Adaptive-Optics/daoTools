@@ -12,25 +12,57 @@ particular project. Each wait for a new frame is on the handle's own semaphore
 the real-time processes without taking their semaphore.
 """
 import sys
-import time
 
 import numpy as np
 
-FRESH_SKIP = 2          # frames to discard so get_data() returns a fresh one
+FRESH_SKIP = 2          # frames after a DM command before one shows it (frame in flight + 1)
 
 
-def get_data(camera):
-    """A frame taken after the call (the ones in flight skipped), as float32."""
-    for _ in range(FRESH_SKIP):
-        camera.get_data(check=True)
-    return camera.get_data(check=True).astype(np.float32)
+def _wait_counter(camera, target, timeout=2.0):
+    """Wait until the SHM counter reaches ``target``; TimeoutError if no frame comes."""
+    while camera.get_counter() < target:
+        if camera.get_data(check=True, timeout=timeout) is None:
+            raise TimeoutError(f'no new frame in {timeout} s: is the source running?')
 
 
-def get_data_normalized(camera):
+def wait_fresh(camera, skip=FRESH_SKIP):
+    """Return once ``skip`` frames were written after the call.
+
+    Counts on the SHM counter, not on semaphore posts: posts queue up while
+    nobody reads (a pause, a computation), so waiting for N posts may return
+    frames older than the call.
+    """
+    _wait_counter(camera, camera.get_counter() + skip)
+
+
+def get_data(camera, skip=FRESH_SKIP):
+    """A frame written after the call (``skip`` frames later), as float32."""
+    wait_fresh(camera, skip)
+    return camera.get_data().astype(np.float32)
+
+
+def get_data_normalized(camera, skip=FRESH_SKIP):
     """As get_data, sum-normalised to 1."""
-    frame = get_data(camera)
+    frame = get_data(camera, skip)
     total = np.sum(frame)
     return frame / total if total else frame
+
+
+def average(camera, n, normalized=False, skip=FRESH_SKIP):
+    """Mean of ``n`` consecutive frames, the first ``skip`` frames after the call
+    dropped (the ones in flight). ``normalized``: each frame sum-normalised."""
+    wait_fresh(camera, skip)
+    acc, last = None, camera.get_counter()
+    for k in range(n):
+        if k:
+            _wait_counter(camera, last + 1)                 # the next frame
+            last = camera.get_counter()
+        frame = camera.get_data().astype(np.float64)
+        if normalized:
+            total = frame.sum()
+            frame = frame / total if total else frame
+        acc = frame if acc is None else acc + frame
+    return (acc / n).astype(np.float32)
 
 
 def select_valid_pixels(dmCmd, camera, threshold=0.75, n_iter=1000, amp=0.3):
@@ -39,13 +71,12 @@ def select_valid_pixels(dmCmd, camera, threshold=0.75, n_iter=1000, amp=0.3):
     Returns a boolean map; each 2x2 quadrant is normalised independently, which
     is what a 2x2-pupil pyramid frame wants.
     """
-    acc = get_data_normalized(camera) * 0.0
+    acc = np.zeros(camera.get_data().shape, dtype=np.float32)
     sx, sy = acc.shape
     nAct = dmCmd.get_data().shape[0]
     for _ in range(n_iter):
         dmCmd.set_data((np.random.rand(nAct, 1) * 2 * amp - amp).astype(np.float32))
-        time.sleep(0.01)
-        acc += get_data_normalized(camera).astype(np.float32)
+        acc += get_data_normalized(camera)
     for j in range(2):
         for k in range(2):
             q = acc[j * sx // 2:(j + 1) * sx // 2, k * sy // 2:(k + 1) * sy // 2]
@@ -88,18 +119,26 @@ def get_pupil_union(valid_pix_map):
     return _pupil_reduce(valid_pix_map, np.logical_or)
 
 
-def calibration_modal(m2c, dmCmd, camera, n_avg=100, amp=0.1, pause=0.02,
-                      normalized=True, boost_low_order=True, progress=None):
+def _push_pull(dmCmd, camera, cmd, n, normalized, skip):
+    """(mean frame with +cmd - mean frame with -cmd) / 2, flattened."""
+    dmCmd.set_data(cmd)
+    push = average(camera, n, normalized, skip)
+    dmCmd.set_data(-cmd)
+    pull = average(camera, n, normalized, skip)
+    return ((push - pull) / 2).ravel()
+
+
+def calibration_modal(m2c, dmCmd, camera, n_avg=100, amp=0.1, normalized=True,
+                      boost_low_order=True, progress=None, skip=FRESH_SKIP):
     """Push-pull interaction matrix over the columns of ``m2c``.
 
-    Returns imat of shape (sx*sy, nModes). ``boost_low_order`` raises the
-    amplitude / averaging for the first modes (tip/tilt/focus).
-    ``progress(i, n)`` is called once per mode if given.
+    Returns imat of shape (camera size, nModes), per unit of mode amplitude.
+    ``boost_low_order`` raises the amplitude / averaging for the first modes
+    (tip/tilt/focus). ``progress(i, n)`` is called once per mode if given.
+    ``skip``: frames dropped after each command (its latency, in frames).
     """
-    sx, sy = camera.get_data().shape
-    grab = get_data_normalized if normalized else get_data
     nModes = m2c.shape[1]
-    imat = np.zeros((sx * sy, nModes), dtype=np.float32)
+    imat = np.zeros((camera.get_data().size, nModes), dtype=np.float32)
     for i in range(nModes):
         if progress:
             progress(i + 1, nModes)
@@ -111,42 +150,28 @@ def calibration_modal(m2c, dmCmd, camera, n_avg=100, amp=0.1, pause=0.02,
                 a, n = 5 * amp, int(20 * n_avg)
             elif i < 25:
                 a, n = 2 * amp, int(np.sqrt(25.0 / (i + 1)) * n_avg)
-        col = m2c[:, i].reshape(m2c.shape[0], 1).astype(np.float32)
-        dmCmd.set_data(col * a)
-        time.sleep(pause)
-        push = sum(grab(camera) for _ in range(n))
-        dmCmd.set_data(-col * a)
-        time.sleep(pause)
-        pull = sum(grab(camera) for _ in range(n))
-        imat[:, i] = ((push - pull) / (2 * n * a)).reshape(sx * sy)
-    dmCmd.set_data(dmCmd.get_data() * 0)
+        col = (m2c[:, i:i + 1] * a).astype(np.float32)
+        imat[:, i] = _push_pull(dmCmd, camera, col, n, normalized, skip) / a
+    dmCmd.set_data(np.zeros_like(dmCmd.get_data()))
     print()
     return imat
 
 
-def calibration_zonal(dmCmd, camera, n_avg=20, amp=0.015, pause=0.02,
-                      normalized=True, progress=None):
-    """Push-pull interaction matrix, one actuator at a time."""
-    cmd = dmCmd.get_data()
-    nAct = cmd.shape[0]
-    sx, sy = camera.get_data().shape
-    grab = get_data_normalized if normalized else get_data
-    imat = np.zeros((sx * sy, nAct), dtype=np.float32)
+def calibration_zonal(dmCmd, camera, n_avg=20, amp=0.015, normalized=True, progress=None,
+                      skip=FRESH_SKIP):
+    """Push-pull interaction matrix, one actuator at a time: (camera size, nAct)."""
+    zero = np.zeros_like(dmCmd.get_data(), dtype=np.float32)
+    nAct = zero.shape[0]
+    imat = np.zeros((camera.get_data().size, nAct), dtype=np.float32)
     for i in range(nAct):
         if progress:
             progress(i + 1, nAct)
         sys.stdout.write(f"\ractuator {i + 1}/{nAct}")
         sys.stdout.flush()
-        cmd = np.zeros_like(cmd)
+        cmd = zero.copy()
         cmd[i, :] = amp
-        dmCmd.set_data(cmd.astype(np.float32))
-        time.sleep(pause)
-        push = sum(grab(camera) for _ in range(n_avg))
-        dmCmd.set_data(-cmd.astype(np.float32))
-        time.sleep(pause)
-        pull = sum(grab(camera) for _ in range(n_avg))
-        imat[:, i] = ((push - pull) / (2 * n_avg * amp)).reshape(sx * sy)
-    dmCmd.set_data(dmCmd.get_data() * 0)
+        imat[:, i] = _push_pull(dmCmd, camera, cmd, n_avg, normalized, skip) / amp
+    dmCmd.set_data(zero)
     print()
     return imat
 

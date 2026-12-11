@@ -59,8 +59,10 @@ __NAME__TwinSetAtm.py off
 ## Model
 
 `__NAME__TwinModel.py` builds the OOPAO objects; `__NAME__TwinItf.py` is the only
-part touching DAO. The `wfs`, `dm` and `sci` blocks of the configuration are the
-pipeline's (written by `daoNewPipeline.py`), `sim` and `atm` are the twin's own:
+part touching DAO. The configuration holds the optics (`sim`, `atm`) and the WFS
+type; the geometry comes from the pipeline's shared memories (`__NAME__DmMap`,
+`__NAME__WfsRaw`, `__NAME__WfsSubaMask`, `__NAME__SciImg`, `__NAME__M2A`), so it
+always matches the pipeline, which must be started first:
 
 | `config/__NAME__Twin.yaml` | |
 |---|---|
@@ -69,14 +71,15 @@ pipeline's (written by `daoNewPipeline.py`), `sim` and `atm` are the twin's own:
 | `sim.mechCoupling` | DM influence functions |
 | `sim.dmCommandUnit` | meters of OPD per DM command unit: `1e-6`, the command is in micrometers |
 | `sim.lightRatio` | WFS valid sub-aperture threshold |
+| `sim.psfSampling` | science PSF sampling [pixels per lambda/D] |
 | `sim.modulation`, `pyrPupilResElements`, `pyrPixSeparation` | pyramid: modulation [lambda/D], pupil sampling, pupil separation [pixels] |
 | `atm.enable`, `r0`, `L0`, `windSpeed`, ... | turbulence (off by default), layers |
 
 The geometry follows the pipeline:
 
-- **DM**: the actuators of `dm.map`, in the order of the DM command (row by row,
+- **DM**: the actuators of `__NAME__DmMap` (`dm.map` of the pipeline), in the order of the DM command (row by row,
   as the GUIs draw the map), on a pitch of D / (map size - 1).
-- **Shack-Hartmann**: `nbSuba` sub-apertures of `subaSize` pixels, the frame of
+- **Shack-Hartmann**: the sub-apertures of `__NAME__WfsSubaMask`, the frame of
   the pipeline; OOPAO's valid sub-apertures are close to the pipeline's circular
   pupil (measure the pipeline's with `__NAME__ValidPix.py`).
 - **Pyramid**: OOPAO's frame, centre-cropped or padded to the pipeline's frame;

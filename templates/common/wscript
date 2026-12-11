@@ -8,7 +8,6 @@ APPNAME = '__NAME__'
 
 top = '.'
 
-from waflib import Configure, Logs, Utils, Context
 
 def options(opt):
     opt.load('compiler_c compiler_cxx gnu_dirs')
@@ -33,7 +32,7 @@ def build(bld):
     # config
     for ext in ('yaml', 'npy', 'fits'):
         for file in glob.glob(f'config/*.{ext}'):
-            bld.install_files(os.getenv('DAODATA') + '/config', file, relative_trick=False)
+            bld.install_files((os.getenv('DAODATA') or os.path.expanduser('~/DAODATA')) + '/config', file, relative_trick=False)
 
     # gui
     for file in glob.glob('gui/*.py'):

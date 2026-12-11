@@ -7,7 +7,6 @@ __NAME__TwinSetAtm.py — toggle turbulence / set r0 in the running __NAME__ twi
     __NAME__TwinSetAtm.py --r0 0.12
 """
 import argparse
-import sys
 
 import dao
 import numpy as np

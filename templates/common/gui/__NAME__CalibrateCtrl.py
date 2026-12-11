@@ -91,14 +91,12 @@ class CalibrateCtrl(QMainWindow):
         root.addWidget(mode)
 
         cal = QGroupBox("Calibration"); cf = QFormLayout(cal)
-        self.zonal_cb = QCheckBox("Zonal (poke actuators, not modes)")
-        cf.addRow(self.zonal_cb)
         self.amp = _dspin(0.0, 10.0, SIM_DEFAULTS['amp'], 4)
         cf.addRow("Amp:", self.amp)
         self.navg = _ispin(1, 100000, SIM_DEFAULTS['navg'])
         cf.addRow("N avg / push-pull:", self.navg)
-        self.pause = _dspin(0.0, 2.0, 0.02, 3)
-        cf.addRow("Settle [s]:", self.pause)
+        self.skip = _ispin(1, 1000, 2)
+        cf.addRow("Latency [frames]:", self.skip)
         self.svd = _dspin(0.0, 1.0, 1e-3, 5)
         cf.addRow("SVD cutoff:", self.svd)
         self.run_btn = QPushButton("Run Calibration")
@@ -147,8 +145,7 @@ class CalibrateCtrl(QMainWindow):
         self.bar.setValue(0)
         self.status.setText("calibrating...")
         w = CalWorker(dict(amp=self.amp.value(), navg=self.navg.value(),
-                           pause=self.pause.value(), svd=self.svd.value(),
-                           zonal=self.zonal_cb.isChecked()))
+                           skip=self.skip.value(), svd=self.svd.value()))
         w.signals.progress.connect(self._progress)
         w.signals.done.connect(self._done)
         w.signals.error.connect(self._error)

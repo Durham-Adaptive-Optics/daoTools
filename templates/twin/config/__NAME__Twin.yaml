@@ -1,37 +1,13 @@
 # __NAME__ numerical twin — OOPAO model parameters.
 #
-# The wfs / dm / sci blocks mirror the pipeline's config/__NAME__.yaml
-# (daoNewPipeline.py keeps them in sync). sim / atm are twin-only.
+# The geometry (WFS frame and sub-apertures, DM map, science camera, number of
+# modes) comes from the pipeline's SHMs, so it always matches the pipeline.
 
 project:
   name: __NAME__
 
 wfs:
   type: pyramid          # pyramid | shack_hartmann  (set by daoNewPipeline.py)
-  sizeX: 128
-  sizeY: 128
-  nModes: 80
-  nbSuba: 16             # shack_hartmann only
-  subaSize: 8            # shack_hartmann only
-
-dm:
-  nActuators: 97
-  map:
-  - [0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0]
-  - [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0]
-  - [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0]
-  - [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
-  - [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
-  - [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
-  - [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
-  - [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
-  - [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0]
-  - [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0]
-  - [0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0]
-
-sci:
-  pixels: 256                  # science-camera SHM size (square)
-  psfSampling: 4               # PSF sampling [pixels per lambda/D]
 
 sim:
   telescopeDiameter: 8.0       # [m]
@@ -44,6 +20,7 @@ sim:
   dmCommandUnit: 1.0e-6        # [m] OPD of one DM command unit (1e-6: commands in um)
   lightRatio: 0.5              # WFS valid sub-aperture / pixel threshold
   pupilPixels: null            # telescope resolution [pix]; null = auto from WFS
+  psfSampling: 4               # science PSF sampling [pixels per lambda/D]
   # pyramid only:
   modulation: 3.0              # [lambda/D]
   pyrPupilResElements: 32

@@ -28,7 +28,6 @@ pg.setConfigOption('background', '#1e1e1e')
 pg.setConfigOption('foreground', '#cccccc')
 
 NAME = '__NAME__'
-DAODATA = os.getenv('DAODATA', os.getcwd())
 DAOROOT = os.getenv('DAOROOT', '')
 
 for _p in (os.path.join(DAOROOT, 'data', 'daoAoCtrl.ui'),

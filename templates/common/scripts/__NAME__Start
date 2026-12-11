@@ -1,0 +1,221 @@
+#!/bin/bash
+#
+# __NAME__Start -- start the __NAME__ real-time pipeline
+#
+#   __NAME__WfsRaw -> [WFS front: __NAME__Wfs.py] -> __NAME__WfsSignal
+#     -> [I2M] -> __NAME__Modes -> [leaky integrator, on the modes] -> __NAME__LoopCmd
+#     -> [M2A] -> __NAME__DmCmd00 -> [combiner, channels 00..03] -> __NAME__DmCmd
+#
+# __NAME__PipelineConfig.py describes the chain and its processes. The loop starts
+# OPEN (__NAME__CloseLoop.py closes it). I2M is zero until __NAME__Calibrate.py
+# measures it, or the saved calibration is loaded.
+#
+# Usage: __NAME__Start [source] [processing] [--gui] [--no-shm] [--no-pin]
+#
+# WFS image source (one of):
+#   (default)        the OOPAO twin (__NAME__TwinStart), when it is installed
+#   --random         daoRandImageU16Write: random frames at --rate Hz (a pipeline
+#                    benchmark, no optics)
+#   --sim            no source: something else writes __NAME__WfsRaw (a camera
+#                    controller, the twin started by hand or on another host)
+#   --atm            with the twin: turbulence on
+#   --rate HZ        frame rate of --random (default: loop.rateHz of the config)
+#
+# Processing (one of):
+#   --cpu-pipeline   (default) the chain in one daoCpuPipeline process: one thread
+#                    runs every stage as soon as the frame arrives, no semaphore
+#                    wake-up between stages
+#     --cpu-spin     poll the frame counter instead of waiting on its semaphore
+#                    (-W): faster, but its core is busy all the time
+#     --cpu-workers L  worker threads on the CPUs of list L (e.g. 12,13 or 12-15)
+#                    share the stages (-w); each spins on a core of its own (worth
+#                    it for large WFSs, not for small ones)
+#   --separate       one process per stage, each in its own tmux session (to
+#                    develop, debug and time stage by stage); same results
+#     --i2m-device D   the I2M on D: cpu (daoMvM) or gpu:N (daoMvMGPU on GPU N,
+#                    nvidia-smi index); implies --separate
+#     --m2a-device D   the same for the M2A
+#     -g             short for --i2m-device gpu:0
+#   --gpu-pipeline N the chain in one daoGpuPipeline process on GPU N: one CUDA
+#                    graph per frame, GPU SHMs between the stages
+#   --gpu-shm N      the same GPU stages, one process per stage
+#   --no-mps         GPU modes: do not start NVIDIA MPS (daoGpuMps)
+#
+# Other:
+#   --gui            open __NAME__Ctrl.py once started
+#   --no-shm         keep the existing SHMs (default: __NAME__CreateShm.py recreates them)
+#   --no-pin         no CPU pinning (default: each real-time process on a CPU of
+#                    its own, daoTools' daoRtPin; DAO_RT_CPUS chooses them)
+#   -h, --help       this help
+#
+# tmux sessions: __NAME___<n>_<STAGE>, __NAME___PIPELINE, __NAME__Twin.
+# __NAME__Stop stops them all.
+
+set -uo pipefail
+
+export DAODATA="${DAODATA:-$HOME/DAODATA}"
+CONFIG="$DAODATA/config/__NAME__.yaml"
+
+SOURCE=twin            # twin | random | none
+ATM=0
+RATE=""
+MODE=""                # cpu | separate | gpu | gpu-shm
+I2M_DEVICE=cpu
+M2A_DEVICE=cpu
+CPU_SPIN=0
+CPU_WORKERS=""
+GPU=""
+MPS=1
+GUI=0
+CREATE_SHM=1
+PIN=1
+
+usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; }
+die() { echo "__NAME__Start: $*" >&2; exit 1; }
+set_mode() { [ -z "$MODE" ] || [ "$MODE" = "$1" ] || die "--$MODE and the option for $1 are exclusive"; MODE=$1; }
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --random|-random) SOURCE=random ;;
+        --sim|-sim)       SOURCE=none ;;
+        --atm)            ATM=1 ;;
+        --rate)           RATE="${2:-}"; shift ;;
+        --cpu-pipeline)   set_mode cpu ;;
+        --cpu-spin)       set_mode cpu; CPU_SPIN=1 ;;
+        --cpu-workers)    set_mode cpu; CPU_WORKERS="${2:-}"; shift ;;
+        --separate)       set_mode separate ;;
+        --i2m-device)     set_mode separate; I2M_DEVICE="${2:-}"; shift ;;
+        --m2a-device)     set_mode separate; M2A_DEVICE="${2:-}"; shift ;;
+        -g)               set_mode separate; I2M_DEVICE=gpu:0 ;;
+        --gpu-pipeline)   set_mode gpu; GPU="${2:-}"; shift ;;
+        --gpu-shm)        set_mode gpu-shm; GPU="${2:-}"; shift ;;
+        --no-mps)         MPS=0 ;;
+        --gui)            GUI=1 ;;
+        --no-shm)         CREATE_SHM=0 ;;
+        --no-pin)         PIN=0 ;;
+        -h|--help)        usage; exit 0 ;;
+        *)                usage >&2; die "unknown option '$1'" ;;
+    esac
+    shift
+done
+MODE="${MODE:-cpu}"
+
+# --- checks --------------------------------------------------------------------
+[ -f "$CONFIG" ] || die "$CONFIG missing (waf install this project, with DAODATA set)"
+[ -z "$RATE" ] && RATE=$(python3 -c "import yaml, sys; print(yaml.safe_load(open(sys.argv[1]))['loop'].get('rateHz', 500))" "$CONFIG")
+[[ "$RATE" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "--rate needs a frequency in Hz, not '$RATE'"
+[[ "$CPU_WORKERS" =~ ^([0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*)?$ ]] \
+    || die "--cpu-workers needs a CPU list (e.g. 12,13 or 12-15), not '$CPU_WORKERS'"
+case "$MODE" in
+    gpu|gpu-shm)
+        [[ "$GPU" =~ ^[0-9]+$ ]] || die "--gpu-pipeline / --gpu-shm need a GPU index, not '$GPU'"
+        command -v daoGpuPipeline >/dev/null 2>&1 || die "daoGpuPipeline not on PATH (daoTools built with CUDA and yaml-cpp)" ;;
+    cpu)
+        command -v daoCpuPipeline >/dev/null 2>&1 || die "daoCpuPipeline not on PATH (daoTools built with BLAS and yaml-cpp)" ;;
+esac
+if [ "$SOURCE" = twin ] && ! command -v __NAME__TwinStart >/dev/null 2>&1; then
+    echo "__NAME__Start: __NAME__TwinStart not found (generate the twin: daoNewPipeline.py --twin):" \
+         "using --random" >&2
+    SOURCE=random
+fi
+
+# --- CPU pinning: one CPU per real-time role (daoRtPin: performance cores first,
+# one per physical core, CPU 0's core left out). Fixed indices, so a stage started
+# again lands on the same CPU. What is not real time (twin, GUIs) keeps off them. --
+ROLES=(extract centroid i2m loop m2a combiner source)
+[ "$PIN" = 0 ] && export DAO_RT_CPUS=none
+# shellcheck disable=SC1090
+source "$(command -v daoRtPin 2>/dev/null || echo /dev/null)"
+role_index() {
+    local i
+    for i in "${!ROLES[@]}"; do [ "${ROLES[$i]}" = "$1" ] && { echo "$i"; return; }; done
+    echo 0
+}
+pin() {                                    # pin ROLE "COMMAND": the process on the role's CPU
+    declare -F dao_rt_pin >/dev/null || { printf '%s' "$2"; return; }
+    dao_rt_pin "$(role_index "$1")" "$2"
+}
+nonrt() {                                  # nonrt "COMMAND": off the real-time cores
+    declare -F dao_other_pin >/dev/null || { printf '%s' "$1"; return; }
+    dao_other_pin "${#ROLES[@]}" "$1"
+}
+pin_loop() {                               # pin_loop ROLE "COMMAND": its loop thread only (-C)
+    local c=""
+    declare -F dao_rt_cpu >/dev/null && c=$(dao_rt_cpu "$(role_index "$1")")
+    nonrt "$2${c:+ -C $c}"
+}
+
+# tmux needs a terminfo entry for $TERM
+if command -v infocmp >/dev/null 2>&1 && ! infocmp "${TERM:-dumb}" >/dev/null 2>&1; then
+    export TERM=xterm-256color
+fi
+
+echo "Starting __NAME__: source $SOURCE, processing $MODE${GPU:+ on GPU $GPU}"
+date -u
+
+# --- stop what runs: the SHMs are recreated, a process left running would keep the
+# old ones ----------------------------------------------------------------------
+__NAME__Stop --keep-shm >/dev/null
+
+# GPU SHMs are passed between processes (the GUIs read their mirrors, --gpu-shm runs
+# one process per stage): NVIDIA MPS, started before any CUDA process, avoids the GPU
+# time-slicing between them (~100 us per hand-over). Left running by __NAME__Stop.
+if [ -n "$GPU" ] && [ "$MPS" = 1 ]; then
+    if command -v daoGpuMps >/dev/null 2>&1; then
+        daoGpuMps start || echo "__NAME__Start: NVIDIA MPS did not start (~100 us per GPU hand-over)" >&2
+    else
+        echo "__NAME__Start: daoGpuMps not on PATH (daoBase): no NVIDIA MPS" >&2
+    fi
+fi
+
+# --- shared memories, then the saved calibration (each says so when there is none)
+if [ "$CREATE_SHM" = 1 ]; then
+    if [ -n "$GPU" ]; then
+        uuid=$(nvidia-smi --query-gpu=index,uuid --format=csv,noheader 2>/dev/null \
+               | awk -F', ' -v i="$GPU" '$1 == i {print $2}')
+        [ -n "$uuid" ] || die "GPU $GPU not found (nvidia-smi -L)"
+        CUDA_VISIBLE_DEVICES="$uuid" __NAME__CreateShm.py --gpu 0 || die "SHM creation failed"
+    else
+        __NAME__CreateShm.py || die "SHM creation failed"
+    fi
+fi
+__NAME__Flat.py load --quiet || true
+__NAME__Ref.py load --quiet || true
+__NAME__ComputeCM.py --quiet || true
+
+# --- the real-time chain -------------------------------------------------------
+opts=(--i2m-device "$I2M_DEVICE" --m2a-device "$M2A_DEVICE")
+[ -n "$GPU" ] && opts+=(--gpu "$GPU")
+[ "$CPU_SPIN" = 1 ] && opts+=(--spin)
+[ -n "$CPU_WORKERS" ] && opts+=(--workers "$CPU_WORKERS")
+processes=$(__NAME__PipelineConfig.py "$MODE" "${opts[@]}") || die "pipeline configuration failed"
+while IFS=$'\t' read -r session role how cmd; do
+    if [ "$how" = gpu ]; then
+        daoTmux "$session" "$(pin_loop "$role" "$cmd")"
+    else
+        daoTmux "$session" "$(pin "$role" "$cmd")"
+    fi
+done <<< "$processes"
+
+# --- WFS image source ----------------------------------------------------------
+case "$SOURCE" in
+    random)
+        daoTmux __NAME___0_CLOCK "$(pin source "daoClock -S /tmp/__NAME__Clock.im.shm /tmp/__NAME__ClockFreq.im.shm $RATE -L")"
+        daoTmux __NAME___1_SOURCE "$(nonrt "daoRandImageU16Write -S /tmp/__NAME__WfsRaw.im.shm /tmp/__NAME__Clock.im.shm -L")"
+        ;;
+    twin)
+        sleep 1
+        __NAME__TwinStart $([ "$ATM" = 1 ] && echo --atm)
+        ;;
+    none)
+        echo "No WFS source started: write /tmp/__NAME__WfsRaw.im.shm (camera controller, __NAME__TwinStart...)"
+        ;;
+esac
+
+if [ "$GUI" = 1 ] && command -v __NAME__Ctrl.py >/dev/null 2>&1; then
+    setsid sh -c "exec $(nonrt __NAME__Ctrl.py)" </dev/null >/dev/null 2>&1 &
+fi
+
+echo
+echo "__NAME__ started, loop OPEN (__NAME__CloseLoop.py closes it). tmux sessions:"
+tmux ls -F '#{session_name}' 2>/dev/null | grep '^__NAME__' | sed 's/^/  /'

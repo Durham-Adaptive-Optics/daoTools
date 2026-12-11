@@ -326,7 +326,7 @@ mapping, before/after numerical checks, and validation limits.
 
 `daoNewPipeline.py` generates a complete pyramid or Shack-Hartmann pipeline
 project from a short YAML file, made of daoTools programs only, with its start
-scripts (one process per stage, GPU MVMs, `daoCpuPipeline` or `daoGpuPipeline`,
+scripts (`daoCpuPipeline` by default, one process per stage, GPU MVMs or `daoGpuPipeline`,
 CPU pinning), calibration scripts, GUIs and, with `--twin`, an OOPAO numerical
 twin to run it without hardware:
 

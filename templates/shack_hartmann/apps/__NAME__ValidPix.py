@@ -18,13 +18,11 @@ import os
 
 import dao
 import numpy as np
-import yaml
 
-DAODATA = os.getenv('DAODATA', os.getcwd())
-RAW = '/tmp/__NAME__WfsRaw.im.shm'
-BG = '/tmp/__NAME__WfsBg.im.shm'
-PATH = os.path.join(DAODATA, 'calibration', '__NAME__ValidSuba.npy')
-CONFIG_PATH = os.path.join(DAODATA, 'config', '__NAME__.yaml')
+import daoToolsLib as lib
+from __NAME__Paths import calib, load_config, shm
+
+PATH = calib('ValidSuba')
 
 
 def main():
@@ -43,14 +41,9 @@ def main():
         print(f'__NAME__: {PATH} removed: the config pupil at the next __NAME__Start')
         return
 
-    with open(CONFIG_PATH) as f:
-        w = yaml.safe_load(f)['wfs']
+    w = load_config()['wfs']
     nb, b = w['nbSuba'], w['subaSize']
-    raw = dao.shm(RAW)
-    acc = np.zeros(raw.get_data().shape, dtype=np.float64)
-    for _ in range(args.nframes):
-        acc += raw.get_data(check=True)
-    acc = acc / args.nframes - dao.shm(BG).get_data()
+    acc = lib.average(dao.shm(shm('WfsRaw')), args.nframes, skip=0) - dao.shm(shm('WfsBg')).get_data()
     flux = acc[:nb * b, :nb * b].reshape(nb, b, nb, b).sum(axis=(1, 3))
     mask = flux > args.threshold * flux.max() if flux.max() > 0 else np.zeros_like(flux, bool)
     n = int(mask.sum())

@@ -540,7 +540,7 @@ Options: ``-o`` the output folder (its name is the project name), ``--name``,
 ``--twin`` (also the twin, in ``<output>Twin``), ``--twin-output``,
 ``--git-init``, ``--example pyramid|shack_hartmann``.
 
-The chains (one process per stage by default):
+The chains, as ``daoTools`` programs when run one process per stage:
 
 - pyramid: ``daoCalIntensityNorm`` -> ``daoMvM`` (I2M) -> ``daoLeakyIntegrator``
   (on the modes) -> ``daoMvM`` (M2A) -> ``daoShmCombiner`` (loop, pokes, flat,
@@ -548,14 +548,17 @@ The chains (one process per stage by default):
 - Shack-Hartmann: ``daoPixelCalibrate`` -> ``daoComputeCentroidRelativeRef`` ->
   ``daoMvM`` (I2M) -> ``daoLeakyIntegrator`` -> ``daoMvM`` (M2A) -> ``daoShmCombiner``.
 
-``<name>Start`` also runs the chain with each MVM on a GPU (``--i2m-device
-gpu:N``), as one ``daoCpuPipeline`` process (``--cpu-pipeline``), or with
-``daoGpuPipeline`` (``--gpu-pipeline N``: one CUDA graph per frame; ``--gpu-shm
-N``: one process per stage), each real-time process pinned to a CPU of its own
-(``daoRtPin``). The project comes with calibration scripts (background,
-reference, valid pixels or sub-apertures, interaction matrix, flat), PyQt GUIs
-built on ``daoAoWidgets`` and ``daoAoCtrl.ui``, and ``daoToolsLib`` for the
-calibration maths.
+``<name>PipelineConfig.py`` describes the chain once; ``<name>Start`` runs it by
+default as one ``daoCpuPipeline`` process (the whole chain, the combiner as its
+``combine`` stage), or one process per stage (``--separate``, each MVM on the CPU
+or a GPU with ``--i2m-device gpu:N``), or with ``daoGpuPipeline``
+(``--gpu-pipeline N``: one CUDA graph per frame; ``--gpu-shm N``: one process per
+stage), each real-time process pinned to a CPU of its own (``daoRtPin``). The
+project comes with calibration scripts (background, reference, valid pixels or
+sub-apertures, interaction matrix, flat), PyQt GUIs built on ``daoAoWidgets`` and
+``daoAoCtrl.ui``, and ``daoToolsLib`` for the calibration maths. The templates
+are ``templates/common`` plus, over it, ``templates/pyramid`` or
+``templates/shack_hartmann`` (what is specific to the WFS).
 
 ``waf install`` puts the templates in ``$DAOROOT/share/daoTools/templates``;
 ``templates/README.md`` and each template's README document every script and

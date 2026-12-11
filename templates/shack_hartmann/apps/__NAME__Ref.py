@@ -16,19 +16,12 @@ reference was taken on.
 --quiet: no message when there is nothing to load (__NAME__Start uses it).
 """
 import argparse
-import os
 
 import dao
 import numpy as np
 
-REF = '/tmp/__NAME__WfsRef.im.shm'
-SIGNAL = '/tmp/__NAME__WfsSignal.im.shm'
-PATH = os.path.join(os.getenv('DAODATA', os.getcwd()), 'calibration', '__NAME__Ref.npy')
-
-
-def save(ref):
-    os.makedirs(os.path.dirname(PATH), exist_ok=True)
-    np.save(PATH, ref.get_data())
+import daoToolsLib as lib
+from __NAME__Paths import load_npy, save_npy, shm
 
 
 def main():
@@ -39,36 +32,26 @@ def main():
     ap.add_argument('--quiet', action='store_true')
     args = ap.parse_args()
 
-    ref = dao.shm(REF)
-    nSlopes = ref.get_data().size                       # x of each sub-aperture, then y
+    ref = dao.shm(shm('WfsRef'))
+    shape = ref.get_data().shape
     if args.action == 'set':
-        signal = dao.shm(SIGNAL)
-        acc = np.zeros(nSlopes, dtype=np.float64)
-        for _ in range(args.nframes):
-            acc += signal.get_data(check=True).ravel()[:nSlopes]   # waits for each frame
-        new = ref.get_data().ravel() + acc / args.nframes
-        ref.set_data(new.astype(np.float32).reshape(ref.get_data().shape))
-        save(ref)
+        nSlopes = ref.get_data().size                   # x of each sub-aperture, then y
+        mean = lib.average(dao.shm(shm('WfsSignal')), args.nframes, skip=0).ravel()[:nSlopes]
+        new = ref.get_data().ravel() + mean
+        ref.set_data(new.astype(np.float32).reshape(shape))
+        path = save_npy('Ref', ref.get_data())
         print(f'__NAME__: reference slopes set from {args.nframes} frames '
-              f'(rms {np.sqrt(np.mean(new ** 2)):.3f} px), saved to {PATH}')
+              f'(rms {np.sqrt(np.mean(new ** 2)):.3f} px), saved to {path}')
     elif args.action == 'reset':
-        ref.set_data(np.zeros_like(ref.get_data()))
+        ref.set_data(np.zeros(shape, dtype=np.float32))
         print('__NAME__: reference slopes reset to zero')
     elif args.action == 'save':
-        save(ref)
-        print(f'__NAME__: reference saved to {PATH}')
+        print(f'__NAME__: reference saved to {save_npy("Ref", ref.get_data())}')
     else:
-        if not os.path.exists(PATH):
-            if not args.quiet:
-                print(f'__NAME__: no reference saved ({PATH})')
-            return
-        data = np.load(PATH).astype(np.float32)
-        if data.shape != ref.get_data().shape:
-            print(f'__NAME__: {PATH} is {data.shape}, the reference {ref.get_data().shape} '
-                  '(other valid sub-apertures?): not loaded')
-            return
-        ref.set_data(data)
-        print(f'__NAME__: reference loaded from {PATH}')
+        data = load_npy('Ref', shape, args.quiet, 'reference')
+        if data is not None:
+            ref.set_data(data)
+            print('__NAME__: reference loaded')
 
 
 if __name__ == '__main__':

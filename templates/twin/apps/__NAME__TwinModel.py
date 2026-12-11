@@ -2,8 +2,15 @@
 """
 __NAME__TwinModel.py — build the OOPAO objects for the __NAME__ numerical twin.
 
-A pure OOPAO model (no bench data files) built entirely from config/__NAME__Twin.yaml.
-It knows nothing about DAO — the SHM I/O lives in __NAME__TwinItf.py.
+A pure OOPAO model (no bench data files). The optics (sim, atm) come from
+config/__NAME__Twin.yaml; the geometry from the pipeline's SHMs, so it always
+matches the pipeline (__NAME__CreateShm.py makes them):
+
+    __NAME__DmMap      the actuator map (1 = an actuator)
+    __NAME__WfsRaw     the WFS frame size
+    __NAME__WfsSubaMask  Shack-Hartmann: the sub-apertures across (subaSize = frame / that)
+    __NAME__SciImg     the science-camera size
+    __NAME__M2A        the number of modes (its columns)
 
     from __NAME__TwinModel import build_model
     model = build_model()          # -> namespace with tel, ngs, dm, wfs, atm, cfg
@@ -14,12 +21,37 @@ import types
 import numpy as np
 import yaml
 
-CONFIG_PATH = os.getenv('DAODATA', os.getcwd()) + '/config/__NAME__Twin.yaml'
+DAODATA = os.getenv('DAODATA') or os.path.expanduser('~/DAODATA')
+CONFIG_PATH = os.path.join(DAODATA, 'config', '__NAME__Twin.yaml')
+
+
+def shm(name):
+    return f'/tmp/__NAME__{name}.im.shm'
+
+
+def pipeline_geometry(wfsType):
+    """wfs / dm / sci blocks of the config, read from the pipeline's SHMs."""
+    import dao
+    get = lambda name: np.asarray(dao.shm(shm(name)).get_data())      # noqa: E731
+    dmMap = get('DmMap').astype(int)
+    sizeY, sizeX = get('WfsRaw').shape
+    wfs = {'type': wfsType, 'sizeX': sizeX, 'sizeY': sizeY, 'nModes': get('M2A').shape[1]}
+    if wfsType == 'shack_hartmann':
+        wfs['nbSuba'] = get('WfsSubaMask').shape[0]
+        wfs['subaSize'] = sizeX // wfs['nbSuba']
+    return {'wfs': wfs,
+            'dm': {'nActuators': int(dmMap.sum()), 'map': dmMap.tolist()},
+            'sci': {'pixels': get('SciImg').shape[0]}}
 
 
 def load_config(path=CONFIG_PATH):
+    for name in ('DmMap', 'WfsRaw', 'SciImg', 'M2A'):
+        if not os.path.exists(shm(name)):
+            raise SystemExit(f'{shm(name)} missing: start the pipeline first (__NAME__Start --sim)')
     with open(path) as f:
-        return yaml.safe_load(f)
+        cfg = yaml.safe_load(f)
+    cfg.update(pipeline_geometry(cfg['wfs']['type']))
+    return cfg
 
 
 def build_model(cfg=None):
@@ -60,21 +92,15 @@ def build_model(cfg=None):
     # The actuators of dm.map (1 = an actuator), in the order of the DM command:
     # row by row, as the GUIs draw the map. The map spans the pupil diameter,
     # pitch D / (map size - 1) (Fried geometry).
-    dmMap = np.asarray(cfg['dm'].get('map') or [], dtype=int)
-    if dmMap.ndim == 2 and dmMap.sum() > 0:
-        n = max(dmMap.shape)
-        pitch = tel.D / (n - 1)
-        rows, cols = np.nonzero(dmMap)
-        coordinates = np.column_stack([(cols - (dmMap.shape[1] - 1) / 2) * pitch,
-                                       ((dmMap.shape[0] - 1) / 2 - rows) * pitch])
-        dm = DeformableMirror(telescope=tel, nSubap=n - 1,
-                              mechCoupling=sim.get('mechCoupling', 0.35),
-                              coordinates=coordinates, pitch=pitch)
-    else:                                   # no map: a square grid across the pupil
-        nActDiam = int(round(np.sqrt(cfg['dm']['nActuators'])))
-        dm = DeformableMirror(telescope=tel,
-                              nSubap=nActDiam - 1,
-                              mechCoupling=sim.get('mechCoupling', 0.35))
+    dmMap = np.asarray(cfg['dm']['map'], dtype=int)
+    n = max(dmMap.shape)
+    pitch = tel.D / (n - 1)
+    rows, cols = np.nonzero(dmMap)
+    coordinates = np.column_stack([(cols - (dmMap.shape[1] - 1) / 2) * pitch,
+                                   ((dmMap.shape[0] - 1) / 2 - rows) * pitch])
+    dm = DeformableMirror(telescope=tel, nSubap=n - 1,
+                          mechCoupling=sim.get('mechCoupling', 0.35),
+                          coordinates=coordinates, pitch=pitch)
 
     # --- WFS -----------------------------------------------------------
     if wfsType == 'shack_hartmann':
@@ -100,7 +126,7 @@ def build_model(cfg=None):
                  magnitude=sim.get('sourceMagnitude', 8))
     src * tel
     sci_cam = Detector(nRes=cfg['sci']['pixels'],
-                       psf_sampling=cfg['sci'].get('psfSampling', 4),
+                       psf_sampling=sim.get('psfSampling', 4),
                        integrationTime=sim['samplingTime'])
     src ** tel * sci_cam
     ngs ** tel * wfs                       # restore WFS propagation

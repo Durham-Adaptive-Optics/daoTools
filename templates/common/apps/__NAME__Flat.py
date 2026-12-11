@@ -9,13 +9,11 @@ __NAME__Flat.py {save|load|reset} [--quiet] -- the static DM offset (__NAME__DmC
 --quiet: no message when there is nothing to load (__NAME__Start uses it).
 """
 import argparse
-import os
 
 import dao
 import numpy as np
 
-FLAT = '/tmp/__NAME__DmCmd02.im.shm'
-PATH = os.path.join(os.getenv('DAODATA', os.getcwd()), 'calibration', '__NAME__Flat.npy')
+from __NAME__Paths import load_npy, save_npy, shm
 
 
 def main():
@@ -25,24 +23,16 @@ def main():
     ap.add_argument('--quiet', action='store_true')
     args = ap.parse_args()
 
-    shm = dao.shm(FLAT)
+    flat = dao.shm(shm('DmCmd02'))
     if args.action == 'save':
-        os.makedirs(os.path.dirname(PATH), exist_ok=True)
-        np.save(PATH, shm.get_data())
-        print(f'__NAME__: flat saved to {PATH}')
+        print(f'__NAME__: flat saved to {save_npy("Flat", flat.get_data())}')
     elif args.action == 'load':
-        if not os.path.exists(PATH):
-            if not args.quiet:
-                print(f'__NAME__: no flat saved ({PATH}), DM channel 02 left as it is')
-            return
-        flat = np.load(PATH).astype(np.float32)
-        if flat.shape != shm.get_data().shape:
-            print(f'__NAME__: {PATH} is {flat.shape}, the DM {shm.get_data().shape}: not loaded')
-            return
-        shm.set_data(flat)
-        print(f'__NAME__: flat loaded from {PATH}')
+        data = load_npy('Flat', flat.get_data().shape, args.quiet, 'flat')
+        if data is not None:
+            flat.set_data(data)
+            print('__NAME__: flat loaded')
     else:
-        shm.set_data(np.zeros_like(shm.get_data()))
+        flat.set_data(np.zeros_like(flat.get_data()))
         print('__NAME__: flat reset to zero')
 
 

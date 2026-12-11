@@ -35,6 +35,8 @@ EXPECTED = {
     "apps/{name}ModulateDM.py",
     "apps/{name}PipelineConfig.py",
     "apps/{name}ValidPix.py",
+    "apps/{name}Paths.py",
+    "apps/{name}Wfs.py",
     "gui/{name}Ctrl.py",
     "gui/{name}CalibrateCtrl.py",
     "gui/{name}DmCtrl.py",
@@ -97,49 +99,51 @@ def test_generate(wfsType, tmp_path):
     _check_generated(outDir, EXPECTED, name)
     _check_generated(tmp_path / (name + "Twin"), EXPECTED_TWIN, name)
 
-    # start script: sources, processing modes, the DM combiner; no fixed semaphore
+    # start script: sources, processing modes; the chain comes from PipelineConfig
     start = (outDir / "scripts" / f"{name}Start").read_text()
-    for tok in ("--random", "--sim", "--i2m-device", "--cpu-pipeline", "--cpu-spin",
-                "--cpu-workers", "--gpu-pipeline", "--gpu-shm", "--no-mps", "--no-pin",
-                "daoMvMGPU", "daoCpuPipeline", "daoGpuPipeline", "daoRtPin",
-                "daoShmCombiner", f"{name}DmCmd00", "daoMvM -N 1"):
+    for tok in ("--random", "--sim", "--separate", "--i2m-device", "--cpu-pipeline",
+                "--cpu-spin", "--cpu-workers", "--gpu-pipeline", "--gpu-shm", "--no-mps",
+                "--no-pin", "daoRtPin", f"{name}PipelineConfig.py", 'MODE="${MODE:-cpu}"'):
         assert tok in start, tok
-    assert " -s 1" not in start and " -s 2" not in start
-    # the integrator on the modes keeps their mean (-P, keepPiston)
-    assert "daoLeakyIntegrator" in start and " -P -L" in start
     pipelineConfig = (outDir / "apps" / f"{name}PipelineConfig.py").read_text()
-    assert "'keepPiston': True" in pipelineConfig
+    for tok in ("daoMvMGPU", "daoMvM -N 1", "daoCpuPipeline", "daoGpuPipeline",
+                "daoShmCombiner", "daoLeakyIntegrator", "'keepPiston': True", "-P"):
+        assert tok in pipelineConfig, tok
     createShm = (outDir / "apps" / f"{name}CreateShm.py").read_text()
-    assert f"{name}DmCmd00" in createShm and "NB_DM_CHANNELS = 4" in createShm
+    assert "DmCmd00" in createShm or "DmCmd{ch:02d}" in createShm
+    assert "NB_DM_CHANNELS = 4" in createShm
     assert "gpu=args.gpu, mirror=True" in createShm         # GPU SHMs for the GPU modes
     for rel in _fileset(outDir) | {"../" + name + "Twin/" + r for r in _fileset(tmp_path / (name + "Twin"))}:
         assert "semNb" not in (outDir / rel).read_text(errors="ignore"), rel
 
-    # resolved config is self-consistent, and the twin inherits wfs/dm/sci
+    # resolved config is self-consistent; the twin keeps only its optics and the
+    # WFS type (its geometry comes from the pipeline's SHMs)
     resolved = yaml.safe_load((outDir / "config" / f"{name}.yaml").read_text())
     twin = yaml.safe_load((tmp_path / (name + "Twin") / "config" / f"{name}Twin.yaml").read_text())
     assert resolved["wfs"]["type"] == wfsType
-    assert twin["wfs"] == resolved["wfs"] and twin["dm"] == resolved["dm"]
+    assert twin["wfs"] == {"type": wfsType} and "dm" not in twin
     assert "atm" in twin and "sim" in twin
     assert twin["atm"]["enable"] is False                     # turbulence off by default
 
     # default DM97 map: 97 valid actuators, matches nActuators
     dmMap = resolved["dm"]["map"]
     assert sum(sum(r) for r in dmMap) == resolved["dm"]["nActuators"] == 97
-    assert f"{name}SciImg" in createShm and f"{name}DmMap" in createShm
+    assert "SciImg" in createShm and "DmMap" in createShm
+    wfsModule = (outDir / "apps" / f"{name}Wfs.py").read_text()
+    assert f"TYPE = '{wfsType}'" in wfsModule
     if wfsType == "shack_hartmann":
         nb, ss = resolved["wfs"]["nbSuba"], resolved["wfs"]["subaSize"]
         assert resolved["wfs"]["sizeX"] == nb * ss
         for key in ("obstruction", "lightRatio", "threshold", "minFlux"):
             assert key in resolved["wfs"]
-        assert "daoComputeCentroidRelativeRef" in start
+        assert "centroidRelativeRef" in wfsModule
     else:
-        assert "daoCalIntensityNorm" in start
+        assert "calIntensityNorm" in wfsModule
         assert "nSignal" not in resolved["wfs"]                 # from the valid pixels
 
 
 def test_pipeline_config(tmp_path):
-    """The pyramid's CPU / GPU pipeline configurations (no SHM needed)."""
+    """The pyramid's processes and pipeline configuration (no SHM needed)."""
     name = "unitPyr"
     cfgPath = tmp_path / "cfg.yaml"
     cfgPath.write_text(subprocess.run([*APP, "--example", "pyramid"],
@@ -149,21 +153,30 @@ def test_pipeline_config(tmp_path):
     env = dict(os.environ, DAODATA=str(outDir))           # config/<name>.yaml is there
     script = str(outDir / "apps" / f"{name}PipelineConfig.py")
 
-    gpu = subprocess.run([sys.executable, script, "--gpu", str(tmp_path / "g.yaml")],
-                         env=env, capture_output=True, text=True, check=True).stdout.split("\n")
-    conf = yaml.safe_load((tmp_path / "g.yaml").read_text())
-    assert conf["device"] == 0 and conf["trigger"]["shm"] == f"/tmp/{name}WfsRaw.im.shm"
-    assert [list(st)[0] for st in conf["stages"]] == ["calIntensityNorm", "mvm",
-                                                     "leakyIntegrator", "mvm"]
-    assert gpu[0].split() == [f"{name}_2_EXTRACT", "extract", "0"]
-    assert conf["stages"][2]["leakyIntegrator"]["keepPiston"] is True
+    def run(*args):
+        out = subprocess.run([sys.executable, script, *args], env=env,
+                             capture_output=True, text=True, check=True).stdout
+        return [line.split("\t") for line in out.splitlines()]
 
-    subprocess.run([sys.executable, script, "--cpu", str(tmp_path / "c.yaml")],
-                   env=env, check=True, capture_output=True)
+    # one process per stage, the combiner last
+    sep = run("separate")
+    assert [l[0] for l in sep] == [f"{name}_2_EXTRACT", f"{name}_3_I2M", f"{name}_4_LOOP",
+                                  f"{name}_5_M2A", f"{name}_6_COMBINER"]
+    assert sep[0][3].startswith("daoCalIntensityNorm -S")
+    assert sep[1][3].startswith("daoMvM -N 1 -S") and sep[2][3].endswith("-P -L")
+    assert sep[4][3] == f"daoShmCombiner -S /tmp/{name}DmCmd.im.shm 4 -L"
+
+    # daoCpuPipeline: the whole chain in one process, combiner included
+    cpu = run("cpu", "--spin", "--workers", "4,6", "-o", str(tmp_path / "c.yaml"))
+    assert cpu == [[f"{name}_PIPELINE", "extract", "rt",
+                    f"daoCpuPipeline -c {tmp_path / 'c.yaml'} -W -w 4,6 -L"]]
     conf = yaml.safe_load((tmp_path / "c.yaml").read_text())
-    # daoCpuPipeline has no calIntensityNorm: the chain starts at the I2M
-    assert "device" not in conf and conf["trigger"]["shm"] == f"/tmp/{name}WfsSignal.im.shm"
-    assert [list(st)[0] for st in conf["stages"]] == ["mvm", "leakyIntegrator", "mvm"]
+    assert "device" not in conf and conf["blasThreads"] == 1
+    assert conf["trigger"]["shm"] == f"/tmp/{name}WfsRaw.im.shm"
+    assert [list(st)[0] for st in conf["stages"]] == ["calIntensityNorm", "mvm",
+                                                     "leakyIntegrator", "mvm", "combine"]
+    assert conf["stages"][2]["leakyIntegrator"]["keepPiston"] is True
+    assert conf["stages"][4]["combine"]["channels"][-1] == f"/tmp/{name}DmCmd03.im.shm"
 
 
 def test_no_project_names():

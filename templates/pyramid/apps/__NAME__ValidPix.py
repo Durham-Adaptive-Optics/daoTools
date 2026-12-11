@@ -22,11 +22,9 @@ import dao
 import numpy as np
 
 import daoToolsLib as lib
+from __NAME__Paths import calib, shm
 
-RAW = '/tmp/__NAME__WfsRaw.im.shm'
-BG = '/tmp/__NAME__WfsBg.im.shm'
-DM_POKE = '/tmp/__NAME__DmCmd01.im.shm'
-PATH = os.path.join(os.getenv('DAODATA', os.getcwd()), 'calibration', '__NAME__ValidPix.npy')
+PATH = calib('ValidPix')
 
 
 def main():
@@ -47,15 +45,12 @@ def main():
         print(f'__NAME__: {PATH} removed: every pixel valid at the next __NAME__Start')
         return
 
-    raw = dao.shm(RAW)
+    raw = dao.shm(shm('WfsRaw'))
     if args.modulate:
-        mask = lib.select_valid_pixels(dao.shm(DM_POKE), raw, threshold=args.threshold,
+        mask = lib.select_valid_pixels(dao.shm(shm('DmCmd01')), raw, threshold=args.threshold,
                                        n_iter=args.nframes, amp=args.amp)
     else:
-        acc = np.zeros(raw.get_data().shape, dtype=np.float64)
-        for _ in range(args.nframes):
-            acc += raw.get_data(check=True)
-        acc = acc / args.nframes - dao.shm(BG).get_data()
+        acc = lib.average(raw, args.nframes, skip=0) - dao.shm(shm('WfsBg')).get_data()
         sy, sx = acc.shape
         mask = np.zeros(acc.shape, dtype=bool)
         for j in range(2):

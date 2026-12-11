@@ -57,13 +57,6 @@ class TwinItf:
         self.shm_sci = dao.shm(SCI_IMG) if os.path.exists(SCI_IMG) else None
         self._sci_shape = self.shm_sci.get_data().shape if self.shm_sci else None
 
-        nValid = model.dm.nValidAct
-        nAct = model.cfg['dm']['nActuators']
-        if nValid != nAct:
-            print(f'WARNING: twin dm.nValidAct={nValid} != config nActuators={nAct}. '
-                  f'DM commands are resized to run the wiring; see "Matching the pipeline '
-                  f'geometry" in README.md to compute a consistent I2M/M2A.')
-
     def read_dm_coefs(self, timeout=1.0):
         """Wait for a DM command newer than the last WFS frame written; False on timeout.
 

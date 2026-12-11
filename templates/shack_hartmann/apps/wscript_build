@@ -1,4 +1,0 @@
-# No C sources in this baseline. Add bld.program(...) targets here when the
-# pipeline grows its own C applications, e.g.
-#   bld.program(source='myStage.c', target='myStage', lib=['daoTools', 'dao'],
-#               install_path='${PREFIX}/bin')

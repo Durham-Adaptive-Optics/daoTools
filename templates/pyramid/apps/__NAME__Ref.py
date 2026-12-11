@@ -16,20 +16,12 @@ then zero for the wavefront the reference was taken on.
 --quiet: no message when there is nothing to load (__NAME__Start uses it).
 """
 import argparse
-import os
 
 import dao
 import numpy as np
 
-REF = '/tmp/__NAME__WfsRef.im.shm'
-RAW = '/tmp/__NAME__WfsRaw.im.shm'
-BG = '/tmp/__NAME__WfsBg.im.shm'
-PATH = os.path.join(os.getenv('DAODATA', os.getcwd()), 'calibration', '__NAME__Ref.npy')
-
-
-def save(ref):
-    os.makedirs(os.path.dirname(PATH), exist_ok=True)
-    np.save(PATH, ref.get_data())
+import daoToolsLib as lib
+from __NAME__Paths import load_npy, save_npy, shm
 
 
 def main():
@@ -40,33 +32,23 @@ def main():
     ap.add_argument('--quiet', action='store_true')
     args = ap.parse_args()
 
-    ref = dao.shm(REF)
+    ref = dao.shm(shm('WfsRef'))
+    shape = ref.get_data().shape
     if args.action == 'set':
-        raw = dao.shm(RAW)
-        acc = np.zeros(ref.get_data().shape, dtype=np.float64)
-        for _ in range(args.nframes):
-            acc += raw.get_data(check=True)              # waits for each new frame
-        acc = acc / args.nframes - dao.shm(BG).get_data()
-        ref.set_data(acc.astype(np.float32))
-        save(ref)
-        print(f'__NAME__: reference set from {args.nframes} frames, saved to {PATH}')
+        mean = lib.average(dao.shm(shm('WfsRaw')), args.nframes, skip=0)
+        ref.set_data((mean - dao.shm(shm('WfsBg')).get_data()).astype(np.float32))
+        path = save_npy('Ref', ref.get_data())
+        print(f'__NAME__: reference set from {args.nframes} frames, saved to {path}')
     elif args.action == 'reset':
-        ref.set_data(np.zeros_like(ref.get_data()))
+        ref.set_data(np.zeros(shape, dtype=np.float32))
         print('__NAME__: reference reset to zero')
     elif args.action == 'save':
-        save(ref)
-        print(f'__NAME__: reference saved to {PATH}')
+        print(f'__NAME__: reference saved to {save_npy("Ref", ref.get_data())}')
     else:
-        if not os.path.exists(PATH):
-            if not args.quiet:
-                print(f'__NAME__: no reference saved ({PATH})')
-            return
-        data = np.load(PATH).astype(np.float32)
-        if data.shape != ref.get_data().shape:
-            print(f'__NAME__: {PATH} is {data.shape}, the reference {ref.get_data().shape}: not loaded')
-            return
-        ref.set_data(data)
-        print(f'__NAME__: reference loaded from {PATH}')
+        data = load_npy('Ref', shape, args.quiet, 'reference')
+        if data is not None:
+            ref.set_data(data)
+            print('__NAME__: reference loaded')
 
 
 if __name__ == '__main__':

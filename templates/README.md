@@ -8,8 +8,9 @@ once a camera and a DM driver write and read its shared memories.
 
 | Template | What it makes |
 |---|---|
-| `pyramid/` | a pyramid WFS pipeline |
-| `shack_hartmann/` | a Shack-Hartmann WFS pipeline |
+| `common/` | the pipeline, whatever the WFS: start / stop, shared memories, the real-time chain, calibration, loop, GUIs |
+| `pyramid/` | over `common/`: what is pyramid (`__NAME__Wfs.py`: its shared memories and the front of the chain; reference, valid pixels, README) |
+| `shack_hartmann/` | over `common/`: what is Shack-Hartmann (the same files) |
 | `twin/` | the OOPAO numerical twin of either one: a bench simulator, with turbulence |
 
 Each generated project has its own README with every script and its options;
@@ -78,15 +79,15 @@ loop:
 ```
 
 A pyramid gives `sizeX` and `sizeY` (the frame) instead of the sub-aperture grid;
-its valid pixels are measured later (`myWfsValidPix.py`). `sci.pixels` and
-`sci.psfSampling` (optional) size the twin's science image.
+its valid pixels are measured later (`myWfsValidPix.py`). `sci.pixels`
+(optional) sizes the science image.
 
 
 ## The pipelines
 
 Every stage is a daoTools program reading and writing shared memories; the
 loop closes through a leaky integrator **on the modes**, then the M2A, and a
-combiner adds the DM channels. The default (one process per stage):
+combiner adds the DM channels. As one process per stage (`--separate`):
 
 **Pyramid**
 
@@ -128,13 +129,13 @@ flowchart LR
 
 ### Processing modes
 
-`<name>Start` runs the same chain, on the same shared memories, in five ways:
+`<name>PipelineConfig.py` is the one description of the chain. `<name>Start`
+runs it, on the same shared memories, in four ways:
 
 | `<name>Start` option | How it runs |
 |---|---|
-| *(none)* | one process per stage, on the CPU |
-| `--i2m-device gpu:N`, `--m2a-device gpu:N` | the same, an MVM on GPU N (`daoMvMGPU`) |
-| `--cpu-pipeline` | the chain in one `daoCpuPipeline` process: one thread, no wake-up between stages |
+| *(none)*, `--cpu-pipeline` | the whole chain, combiner included, in one `daoCpuPipeline` process: one thread, no wake-up between stages |
+| `--separate` | one process per stage, on the CPU (`--i2m-device gpu:N`, `--m2a-device gpu:N`: an MVM on GPU N, `daoMvMGPU`) |
 | `--gpu-pipeline N` | the chain in one `daoGpuPipeline` process on GPU N: one CUDA graph per frame |
 | `--gpu-shm N` | the GPU stages, one process per stage (to time them one by one) |
 
@@ -147,8 +148,9 @@ and the GUIs keep off those CPUs. See the project README for every option.
 The files use the literal tokens `__NAME__` and `__NAME_TITLE__`, replaced by
 the project name in every file and file name (`gitignore` becomes `.gitignore`).
 Keep them generic: no project name, and a WFS-specific parameter is read from the
-YAML configuration at run time (as `__NAME__Start` reads the sub-aperture
-geometry) rather than added as a new token. `waf install` of daoTools installs
+YAML configuration at run time rather than added as a new token. What differs
+between WFS types goes in `<type>/apps/__NAME__Wfs.py`; a file of `<type>/`
+replaces the `common/` one of the same name. `waf install` of daoTools installs
 this folder in `$DAOROOT/share/daoTools/templates`, where `daoNewPipeline.py`
 finds it (or set `DAO_PIPELINE_TEMPLATES`). `tests/test_daoNewPipeline.py`
 generates both pipelines and checks them.
