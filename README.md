@@ -124,7 +124,7 @@ stream — pass the SHM name(s) on the command line, no config file needed:
 
 | Category | Tools |
 |---|---|
-| **Image / SHM viewing** | `daoShmTui` (the SHM viewer in a terminal, Rust / ratatui: images in half blocks, plots, tables, trends, metadata and semaphores, quick record, latency, snapshots, tmux, DAQ; read-only, `--write` for changes; `gui/shm/daoShmTui`), `daoShmWebViewer` (the SHM viewer in a web browser: several SHMs side by side, trends, histograms, table edit, quick record, latency, snapshots, tmux, DAQ; read-only SHM mapping, `--write` for changes), `daoShmViewer` (flagship multi-panel viewer, dark by default (`--light` for light mode), built-in DAQ session panel, and a "SHM Latency" tab that launches `daoTimeDiff` in its own tmux session and live-plots the AVG/RMS it publishes for any two SHMs picked from the file list), `daoImDisp` / `daoImgDisp` (lightweight single-image viewers), `daoRTDMagic` (OpenGL-textured, lowest-latency image RTD), `daoRemoteShmViewer` (mirrors a SHM stream from another host via `daoRemoteShmFileServer.py`) |
+| **Image / SHM viewing** | `daoShmViewerGpui` (daoShmTui's features in a native GPU window, Rust / GPUI with gpui-kit: images with zoom and pan, lines, bars, tables, values, trends, histograms, metadata, semaphores, quick record, latency, snapshots, tmux, DAQ; read-only, `--write` for changes; optional, needs Rust >= 1.100 through rustup; `gui/shm/daoShmViewerGpui`), `daoShmTui` (the SHM viewer in a terminal, Rust / ratatui: images in half blocks, plots, tables, trends, metadata and semaphores, quick record, latency, snapshots, tmux, DAQ; read-only, `--write` for changes; `gui/shm/daoShmTui`), `daoShmWebViewer` (the SHM viewer in a web browser: several SHMs side by side, trends, histograms, table edit, quick record, latency, snapshots, tmux, DAQ; read-only SHM mapping, `--write` for changes), `daoShmViewer` (flagship multi-panel viewer, dark by default (`--light` for light mode), built-in DAQ session panel, and a "SHM Latency" tab that launches `daoTimeDiff` in its own tmux session and live-plots the AVG/RMS it publishes for any two SHMs picked from the file list), `daoImDisp` / `daoImgDisp` (lightweight single-image viewers), `daoRTDMagic` (OpenGL-textured, lowest-latency image RTD), `daoRemoteShmViewer` (mirrors a SHM stream from another host via `daoRemoteShmFileServer.py`) |
 | **DM control & display** | `daoDmCtrl` (modal control of one DM channel through its M2A matrix — any modal basis, not analytic-only), `daoDmChannelsCtrl` (overview of all DM command channels at once, opens `daoDmCtrl` per channel), `daoDmDisp` / `daoDmDispNoMap` (read-only actuator display, mapped / raw bar chart), `daoTurbulenceVonKarmanCtrl` (mini GUI for `daoTurbulenceVonKarmanSimulator.py`: r0, L0, wind, rate, amplitude, clip; START/STOP in a tmux session; live map and RMS/peak of the turbulence channel) |
 | **Loop control** | `daoLoopDisp` / `daoLoopCtrl` (generic open/close-loop and gain/leak control panels — point at any loop's state/gain/leak scalar SHMs, default `lpCmd`/`lpGain`/`lpLeak`), `daoFastAndFuriousCtrl` (runs `daoFastAndFurious.py`: basis, calibration, loop with live gain/leak/hold, test aberration; shows the PSF, the Strehl proxy and the correction phase), `daoEtfDisp` (measured error transfer function vs the integrator model: gain, frame rate and delays tuned by hand, latency and rejection bandwidth; acquires with `daoEtfMeasure.py` on the loop's SHMs) |
 | **Wavefront & slopes display** | `daoWfDisp` / `daoWfDispMap` (reconstructed phase, plain or over an illumination map), `daoSlopesDisp` (X/Y slope quiver plot), `daoShDisp` (colour-coded slope grid), `daoRTDMagicSH` (low-latency Shack-Hartmann RTD), `daoTtDisp` (tip/tilt scatter monitor), `daoBarDisp` (generic real-time bar chart of any 1-D SHM vector) |
@@ -347,11 +347,28 @@ dependencies:
 | --- | --- |
 | `daoDAQ` | CFITSIO, CLI11, fmt, ZeroMQ, protobuf, yaml-cpp |
 | `daoDownsample` | CLI11, protobuf, ZeroMQ |
+| `daoShmTui` | cargo and rustc >= 1.75 (`--without-rust`: never) |
+| `daoShmViewerGpui` | rustup with Rust >= 1.100 (the toolchain of its `rust-toolchain.toml`; the system Rust is not used), and the development files of xkbcommon, xkbcommon-x11, x11-xcb, xcb, wayland-client, fontconfig, freetype2 (`--without-gpui`: never) |
 
 CFITSIO must provide the unsigned 64-bit constants used by daoDAQ; configuration
 checks both its headers and library. CLI11 must provide `CLI/CLI.hpp`.
 The core C library and other tools remain enabled. Existing BLAS, CUDA, and
 FFTW checks continue to control their respective targets.
+
+`daoShmViewerGpui` (GPUI) is the heaviest: its first build fetches and compiles GPUI
+(several minutes, a few GB in `build/cargo-gpui`), and it runs in an X11 or Wayland
+session with a Vulkan driver. Its toolchain is installed apart, in the home, without
+touching the system Rust:
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+~/.cargo/bin/rustup toolchain install 1.100.1 --profile minimal
+sudo apt install libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev \
+    libwayland-dev libfontconfig-dev libfreetype-dev libvulkan1
+```
+
+or `./install.sh --gpui` (each step asks first). See
+[gui/shm/daoShmViewerGpui/README.md](gui/shm/daoShmViewerGpui/README.md).
 
 After installing a missing dependency, rerun `waf configure` and `waf build`
 to enable the corresponding programs. Skipping a program does not uninstall

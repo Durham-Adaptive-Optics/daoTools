@@ -1,0 +1,4 @@
+# gpui-kit needs Rust >= 1.100 (daoShmTui stays on 1.75): rustup picks this one here
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"

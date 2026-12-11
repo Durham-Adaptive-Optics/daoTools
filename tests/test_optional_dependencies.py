@@ -89,6 +89,9 @@ class OptionalDependencyTests(unittest.TestCase):
         namespace = {
             'os': os,
             'Utils': SimpleNamespace(unversioned_sys_platform=lambda: sys.platform),
+            # daoShmViewerGpui's toolchain check (rustup, pkg-config) is not under test here
+            'gpui_missing': lambda conf: 'not checked by this test',
+            'GPUI_RUST_MIN': (1, 100),
         }
         exec(compile(ast.Module(body=[configure], type_ignores=[]), 'wscript', 'exec'), namespace)
         scenarios = [set(), *[{package} for package in PACKAGES], set(PACKAGES), {'cfitsio-incompatible'}]

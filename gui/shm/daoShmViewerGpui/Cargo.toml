@@ -1,0 +1,21 @@
+[package]
+name = "daoShmViewerGpui"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+description = "DAO shared memory viewer (GPUI / gpui-kit)"
+license = "MIT"
+
+[[bin]]
+name = "daoShmViewerGpui"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = "0.13.0"
+image = { version = "0.25", default-features = false, features = ["png"] }
+memmap2 = "0.9"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"

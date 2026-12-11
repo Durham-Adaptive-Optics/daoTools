@@ -19,6 +19,12 @@
 #   4. build + install waf configure/build/install against the same DAOROOT.
 #   5. verify          `import dao`, `import daoTools`, and libdaoTools.so
 #                      are all reachable.
+#   (--gpui) before the build: rustup with the Rust toolchain of
+#                      daoShmViewerGpui (>= 1.100, in ~/.rustup and ~/.cargo,
+#                      PATH and the system Rust left alone) and the X11 /
+#                      Wayland development packages GPUI links, each after a
+#                      yes. Without --gpui the build skips that viewer when
+#                      they are missing, and says so.
 #
 # Notes
 #   - Idempotent: re-run freely.
@@ -47,6 +53,7 @@ ASSUME_YES=0
 DO_SYSTEM_DEPS=1
 DO_PYTHON=1
 DO_BUILD=1
+DO_GPUI=0
 SKIP_DAOBASE=0
 DAOBASE_SRC_IN=""
 DAOBASE_REPO="https://github.com/Durham-Adaptive-Optics/daoBase.git"
@@ -112,6 +119,11 @@ Options:
   --skip-system-deps       Assume OS packages are already present.
   --skip-python            Do not pip install the Python (GUI) dependencies.
   --skip-build             Do not run the waf build/install.
+  --gpui                   Also install what daoShmViewerGpui (the GPUI SHM
+                           viewer) needs: rustup + its Rust toolchain
+                           (>= 1.100, in ~/.rustup, ~/.cargo; the system Rust
+                           and the PATH left alone) and the X11 / Wayland
+                           development packages. Each step asks first.
   --yes                    Accept every default / prompt.
   --dry-run                Print commands without executing.
   -h, --help               This help.
@@ -129,6 +141,7 @@ while [ $# -gt 0 ]; do
     --skip-system-deps)  DO_SYSTEM_DEPS=0; shift ;;
     --skip-python)       DO_PYTHON=0; shift ;;
     --skip-build)        DO_BUILD=0; shift ;;
+    --gpui)              DO_GPUI=1; shift ;;
     --yes|-y)            ASSUME_YES=1; shift ;;
     --dry-run)           DRY_RUN=1; shift ;;
     -h|--help)           usage; exit 0 ;;
@@ -367,6 +380,44 @@ protobuf-devel ncurses-devel openblas-devel fftw3-devel"
   esac
 }
 
+gpui_deps() {
+  [ "$DO_GPUI" -eq 1 ] || return 0
+  step "daoShmViewerGpui: Rust (rustup) and GPUI system packages"
+  local channel rustup="$HOME/.cargo/bin/rustup"
+  channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$TOOLS_SRC/gui/shm/daoShmViewerGpui/rust-toolchain.toml")
+  command -v rustup >/dev/null 2>&1 && rustup=$(command -v rustup)
+  if [ ! -x "$rustup" ]; then
+    if ask "Install rustup in ~/.rustup and ~/.cargo (PATH and system Rust untouched)?"; then
+      run_sh "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none"
+      rustup="$HOME/.cargo/bin/rustup"
+    else
+      warn "skipped: daoShmViewerGpui will not be built"; return
+    fi
+  fi
+  if "$rustup" toolchain list 2>/dev/null | grep -q "^$channel"; then
+    ok "Rust $channel (rustup)"
+  elif ask "Install the Rust toolchain $channel (rustup, ~300 MB)?"; then
+    run "$rustup" toolchain install "$channel" --profile minimal
+  else
+    warn "skipped: daoShmViewerGpui will not be built"; return
+  fi
+  local sudo=""; [ "$(id -u)" -ne 0 ] && sudo="sudo"
+  case "$PKG" in
+    apt)
+      ask "Run: $sudo apt-get install -y <GPUI build packages> ?" || { warn "skipped"; return; }
+      run_sh "$sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libwayland-dev libfontconfig-dev libfreetype-dev libvulkan1"
+      ;;
+    dnf|yum)
+      ask "Run: $sudo $PKG install -y <GPUI build packages> ?" || { warn "skipped"; return; }
+      run_sh "$sudo $PKG install -y libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel wayland-devel fontconfig-devel freetype-devel vulkan-loader"
+      ;;
+    *)
+      warn "install by hand the development files of xkbcommon, xkbcommon-x11, x11-xcb, xcb,"
+      info "  wayland-client, fontconfig, freetype2, and a Vulkan loader"
+      ;;
+  esac
+}
+
 python_deps() {
   step "Python dependencies (pip)"
   if [ "$DO_PYTHON" -eq 0 ]; then info "skipped (--skip-python)"; return; fi
@@ -422,6 +473,7 @@ main() {
 
   ensure_daobase
   system_deps
+  gpui_deps
   python_deps
   build_waf
   verify

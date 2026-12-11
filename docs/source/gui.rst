@@ -121,6 +121,33 @@ read-only, no semaphore is taken, libdao is not loaded. ``?`` lists the keys;
 ``gui/shm/daoShmTui/README.md`` has the rest.
 
 
+daoShmViewerGpui
+----------------
+
+The SHM viewer as a native window drawn by the GPU (Rust, `GPUI <https://www.gpui.rs>`_ with
+the `gpui-kit <https://gpui-kit.com>`_ components, ``gui/shm/daoShmViewerGpui``).
+
+.. code-block:: bash
+
+    daoShmViewerGpui                  # the SHMs of /tmp
+    daoShmViewerGpui -d /tmp shIm     # select the first SHM whose path contains shIm
+
+daoShmTui's features with the mouse: the list of SHMs (shape, update rate; filter, sort) next to
+the selected one, live, as an image, a line, bars, a table or a value, with colour maps, scales,
+ranges and a locked range, rotation, flips, averages, a reference frame, a trend or histogram
+strip, cube slices and complex parts; on the image, wheel to zoom, drag to pan, click to pick a
+pixel, the value under the mouse, a line cut (the values along a segment drawn on the image) and
+x/y cuts (the row and column profiles beside the image, through the pixel under the mouse). Tabs: metadata, semaphores, quick record, SHM-to-SHM latency,
+snapshots, tmux, DAQ, writes (``--write``: set, random, edit, load ``.npy``, create; the large ones
+ask first), help. It includes daoShmTui's SHM reading and tools as they are.
+
+Optional: GPUI needs Rust >= 1.100 through rustup (the system Rust stays as it is) and the X11 /
+Wayland development files; ``waf configure`` builds it when it finds them and says what is
+missing otherwise (``--without-gpui``: never), ``install.sh --gpui`` installs them after asking.
+It runs in an X11 or Wayland session with a Vulkan driver (not over ``ssh -X``).
+``gui/shm/daoShmViewerGpui/README.md`` has the rest.
+
+
 SHM Pipeline and Process Monitor
 --------------------------------
 
