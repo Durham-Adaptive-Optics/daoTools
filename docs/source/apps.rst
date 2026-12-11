@@ -538,7 +538,14 @@ it builds, installs and runs at once, in simulation:
 
 Options: ``-o`` the output folder (its name is the project name), ``--name``,
 ``--twin`` (also the twin, in ``<output>Twin``), ``--twin-output``,
-``--git-init``, ``--example pyramid|shack_hartmann``.
+``--install-oopao pypi|github``, ``--no-install``, ``--git-init``,
+``--example pyramid|shack_hartmann``.
+
+The twin runs on OOPAO, installed apart. With ``--twin`` the generator checks that
+``python3`` can import it; if not, it prints the install commands
+(``python3 -m pip install oopao``, or from ``git+https://github.com/cheritier/OOPAO.git``)
+and, in a terminal, asks whether to run one; ``--install-oopao`` installs without
+asking, ``--no-install`` never offers. Nothing is installed silently.
 
 The chains, as ``daoTools`` programs when run one process per stage:
 

@@ -56,7 +56,7 @@ loads the saved calibration, starts the stages, then the source. The loop starts
 
 | WFS image source | |
 |---|---|
-| *(default)* | the OOPAO twin (`__NAME__TwinStart`), when it is installed |
+| *(default)* | the OOPAO twin (`__NAME__TwinStart`), when it and OOPAO are installed; otherwise `--random`, saying why |
 | `--random` | `daoRandImageU16Write`: random frames at `--rate` Hz, a pipeline benchmark |
 | `--sim` | no source: a camera controller, or the twin started elsewhere, writes `__NAME__WfsRaw` |
 | `--atm` | with the twin: turbulence on |

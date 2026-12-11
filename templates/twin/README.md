@@ -25,8 +25,19 @@ as fast as the loop and OOPAO allow (a few hundred Hz for the default sizes).
 
 ## Install and run
 
+The twin needs [OOPAO](https://github.com/cheritier/OOPAO), installed apart in
+the `python3` the twin runs with:
+
 ```bash
-waf configure --prefix=$DAOROOT && waf && waf install   # needs OOPAO importable by python3
+python3 -m pip install oopao                                        # the PyPI release
+python3 -m pip install git+https://github.com/cheritier/OOPAO.git   # or the latest code
+```
+
+(`daoNewPipeline.py --twin` offers to run one of them.) `__NAME__TwinStart --check`
+exits 0 when the twin can run.
+
+```bash
+waf configure --prefix=$DAOROOT && waf && waf install   # warns when python3 cannot import OOPAO
 __NAME__Start                     # the pipeline starts the twin as its default source
 ```
 

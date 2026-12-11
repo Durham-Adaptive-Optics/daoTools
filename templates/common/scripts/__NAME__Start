@@ -13,7 +13,8 @@
 # Usage: __NAME__Start [source] [processing] [--gui] [--no-shm] [--no-pin]
 #
 # WFS image source (one of):
-#   (default)        the OOPAO twin (__NAME__TwinStart), when it is installed
+#   (default)        the OOPAO twin (__NAME__TwinStart), when it and OOPAO are
+#                    installed (otherwise --random, saying why)
 #   --random         daoRandImageU16Write: random frames at --rate Hz (a pipeline
 #                    benchmark, no optics)
 #   --sim            no source: something else writes __NAME__WfsRaw (a camera
@@ -113,10 +114,15 @@ case "$MODE" in
     cpu)
         command -v daoCpuPipeline >/dev/null 2>&1 || die "daoCpuPipeline not on PATH (daoTools built with BLAS and yaml-cpp)" ;;
 esac
-if [ "$SOURCE" = twin ] && ! command -v __NAME__TwinStart >/dev/null 2>&1; then
-    echo "__NAME__Start: __NAME__TwinStart not found (generate the twin: daoNewPipeline.py --twin):" \
-         "using --random" >&2
-    SOURCE=random
+if [ "$SOURCE" = twin ]; then
+    if ! command -v __NAME__TwinStart >/dev/null 2>&1; then
+        echo "__NAME__Start: __NAME__TwinStart not found (generate the twin: daoNewPipeline.py --twin):" \
+             "using --random" >&2
+        SOURCE=random
+    elif ! __NAME__TwinStart --check; then     # says why (OOPAO) and how to install it
+        echo "__NAME__Start: the twin cannot run: using --random" >&2
+        SOURCE=random
+    fi
 fi
 
 # --- CPU pinning: one CPU per real-time role (daoRtPin: performance cores first,

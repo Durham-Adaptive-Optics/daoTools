@@ -39,6 +39,7 @@ and tmux session (`myWfs_3_CENTROID`...). `waf install` puts the scripts in
 
 ```
 daoNewPipeline.py [-h] [-o OUTPUT] [--name NAME] [--twin] [--twin-output DIR]
+                  [--install-oopao {github,pypi}] [--no-install]
                   [--git-init] [--example {pyramid,shack_hartmann}] [config]
 ```
 
@@ -49,11 +50,23 @@ daoNewPipeline.py [-h] [-o OUTPUT] [--name NAME] [--twin] [--twin-output DIR]
 | `--name NAME` | project name, if it must differ from the folder's name |
 | `--twin` | also generate the OOPAO twin project, in `<OUTPUT>Twin` |
 | `--twin-output DIR` | the twin's folder instead |
+| `--install-oopao pypi\|github` | with `--twin`: install OOPAO if python3 cannot import it, without asking: the PyPI release (`oopao`) or the latest code (GitHub, cheritier/OOPAO) |
+| `--no-install` | with `--twin`: never offer to install OOPAO, only say how |
 | `--git-init` | `git init` each generated folder and make a first commit |
 | `--example TYPE` | print an example configuration and exit |
 | `-h` | the help |
 
 The output folder must not exist, or be empty.
+
+**OOPAO.** The twin runs on [OOPAO](https://github.com/cheritier/OOPAO), installed
+apart. With `--twin`, `daoNewPipeline.py` checks that `python3` (the one the twin
+runs with) can import it. If not, it prints the two install commands
+(`python3 -m pip install oopao`, or `... git+https://github.com/cheritier/OOPAO.git`;
+`--user` outside a virtualenv or conda environment) and, in a terminal, asks
+whether to run one. Nothing is installed without that answer or
+`--install-oopao`. The twin's `waf configure` warns when OOPAO is missing,
+`<name>TwinStart` refuses to start and says how to install it, and `<name>Start`
+then falls back to `--random`.
 
 ### The configuration
 

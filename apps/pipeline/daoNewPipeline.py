@@ -29,6 +29,11 @@ With --twin it also stamps out the OOPAO numerical twin (templates/twin) into
 <output>Twin: a bench simulator that reads the DM command and writes the WFS
 and science images over DAO shared memory, with a turbulence emulator.
 
+The twin needs OOPAO (installed apart): when python3 cannot import it,
+--twin says how to install it and, in a terminal, offers to (PyPI, or GitHub
+for the latest code); --install-oopao pypi|github installs it without asking,
+--no-install never offers. Nothing is installed without one or the other.
+
 Usage:
     daoNewPipeline.py myConfig.yaml [-o OUTPUT_DIR] [--twin] [--git-init]
     daoNewPipeline.py --example pyramid > myConfig.yaml
@@ -257,6 +262,60 @@ def generateTwin(cfg, outputDir, templatesDir, gitInit):
         gitInitCommit(outputDir, f"Initial {cfg['wfs']['type']} OOPAO twin scaffold from daoNewPipeline.py")
 
 
+# --- OOPAO, the twin's simulator: installed apart, by python3 -m pip (the python3
+# the twin runs with), only when asked: a question in a terminal, or --install-oopao
+OOPAO_SOURCES = {
+    "pypi": "oopao",                                          # the release on PyPI
+    "github": "git+https://github.com/cheritier/OOPAO.git",   # the latest code
+}
+
+
+def oopaoFound(python="python3"):
+    """OOPAO importable by that python (found, not imported: no banner, no numba)."""
+    probe = "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('OOPAO') else 1)"
+    try:
+        return subprocess.run([python, "-c", probe], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+def oopaoInstallCommand(source="pypi", python="python3"):
+    """python3 -m pip install <oopao>, with --user outside a virtualenv or conda env."""
+    probe = ("import os, sys; print(int(sys.prefix != sys.base_prefix "
+             "or bool(os.getenv('CONDA_PREFIX'))))")
+    try:
+        inEnv = subprocess.run([python, "-c", probe], capture_output=True,
+                               text=True).stdout.strip() == "1"
+    except OSError:
+        inEnv = True
+    return [python, "-m", "pip", "install"] + ([] if inEnv else ["--user"]) + [OOPAO_SOURCES[source]]
+
+
+def ensureOopao(install, ask):
+    """Say whether OOPAO is there; install it when install is a source, or when asked
+    and the answer is yes. Returns True when OOPAO is found at the end."""
+    if oopaoFound():
+        print("OOPAO found (python3): the twin can run.")
+        return True
+    commands = {src: " ".join(oopaoInstallCommand(src)) for src in OOPAO_SOURCES}
+    print("OOPAO, the twin's simulator, is not importable by python3. Install it with")
+    width = max(map(len, commands.values()))
+    print(f"  {commands['pypi']:{width}}  (PyPI release)")
+    print(f"  {commands['github']:{width}}  (latest code)")
+    source = install
+    if source is None and ask and sys.stdin.isatty() and sys.stdout.isatty():
+        answer = input("Install it now? [y = PyPI / g = GitHub / N] ").strip().lower()
+        source = {"y": "pypi", "yes": "pypi", "g": "github", "github": "github"}.get(answer)
+    if source is None:
+        return False
+    print("+ " + commands[source])
+    if subprocess.run(oopaoInstallCommand(source)).returncode != 0 or not oopaoFound():
+        print("OOPAO installation failed: install it by hand (commands above).")
+        return False
+    print("OOPAO installed.")
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -267,11 +326,18 @@ def main():
     parser.add_argument("--twin", action="store_true",
                         help="also generate the OOPAO numerical-twin project (<output>Twin)")
     parser.add_argument("--twin-output", help="twin output directory (default: <output>Twin)")
+    parser.add_argument("--install-oopao", choices=sorted(OOPAO_SOURCES),
+                        help="with --twin: install OOPAO when missing, without asking, from PyPI "
+                             "or from GitHub (cheritier/OOPAO)")
+    parser.add_argument("--no-install", action="store_true",
+                        help="with --twin: never offer to install OOPAO, only say how")
     parser.add_argument("--git-init", action="store_true",
                         help="run 'git init' and make an initial commit in each output dir")
     parser.add_argument("--example", choices=sorted(EXAMPLES),
                         help="print an example YAML config and exit")
     args = parser.parse_args()
+    if args.install_oopao and args.no_install:
+        parser.error("--install-oopao and --no-install are exclusive")
 
     if args.example:
         sys.stdout.write(EXAMPLES[args.example])
@@ -305,6 +371,7 @@ def main():
         print(f"Generated '{twinDir}' (OOPAO twin).")
         print(f"  cd {twinDir} && waf configure --prefix=$DAOROOT && waf && waf install")
         print(f"  {name}Start          # the pipeline, fed by the twin")
+        ensureOopao(args.install_oopao, ask=not args.no_install)
 
 if __name__ == "__main__":
     main()

@@ -9,9 +9,19 @@
 # Usage: __NAME__TwinStart [__NAME__Twin.py options], e.g.
 #   __NAME__TwinStart --atm        turbulence on (default off)
 #   __NAME__TwinStart --no-m2a     do not write the KL basis into __NAME__M2A
+#   __NAME__TwinStart --check      exit 0 when the twin can run (OOPAO importable)
 #
 # The twin is not real time: it runs off the pipeline's real-time CPUs
 # (daoTools' daoRtPin) when they are known.
+
+# OOPAO, the simulator, installed apart (found, not imported: fast and quiet)
+if ! python3 -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('OOPAO') else 1)" 2>/dev/null; then
+    echo "__NAME__TwinStart: OOPAO is not importable by python3: install it with" >&2
+    echo "  python3 -m pip install oopao                                       (PyPI release)" >&2
+    echo "  python3 -m pip install git+https://github.com/cheritier/OOPAO.git  (latest code)" >&2
+    exit 1
+fi
+[ "${1:-}" = --check ] && exit 0
 
 if [ ! -e /tmp/__NAME__DmCmd.im.shm ] || [ ! -e /tmp/__NAME__WfsRaw.im.shm ]; then
     echo "__NAME__TwinStart: /tmp/__NAME__{DmCmd,WfsRaw}.im.shm missing: start the pipeline first" \

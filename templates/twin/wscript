@@ -16,6 +16,15 @@ def configure(conf):
     conf.load('compiler_c compiler_cxx gnu_dirs')
     conf.write_config_header('config.h')
     print('→ prefix is ' + conf.options.prefix)
+    # OOPAO, the simulator: a warning only (the twin can be installed here and OOPAO later)
+    import subprocess
+    probe = "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('OOPAO') else 1)"
+    if subprocess.run(['python3', '-c', probe], capture_output=True).returncode == 0:
+        print('→ OOPAO found (python3)')
+    else:
+        print('→ WARNING: OOPAO is not importable by python3: the twin will not run. Install it with')
+        print('    python3 -m pip install oopao                                       (PyPI release)')
+        print('    python3 -m pip install git+https://github.com/cheritier/OOPAO.git  (latest code)')
 
 def build(bld):
     bld.env.DEFINES = ['WAF=1']

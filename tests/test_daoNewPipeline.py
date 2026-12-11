@@ -94,7 +94,7 @@ def test_generate(wfsType, tmp_path):
     cfgPath.write_text(yaml.safe_dump(cfg))
 
     outDir = tmp_path / name
-    subprocess.run([*APP, str(cfgPath), "-o", str(outDir), "--twin"], check=True)
+    subprocess.run([*APP, str(cfgPath), "-o", str(outDir), "--twin", "--no-install"], check=True)
 
     _check_generated(outDir, EXPECTED, name)
     _check_generated(tmp_path / (name + "Twin"), EXPECTED_TWIN, name)
@@ -177,6 +177,34 @@ def test_pipeline_config(tmp_path):
                                                      "leakyIntegrator", "mvm", "combine"]
     assert conf["stages"][2]["leakyIntegrator"]["keepPiston"] is True
     assert conf["stages"][4]["combine"]["channels"][-1] == f"/tmp/{name}DmCmd03.im.shm"
+
+
+def test_oopao_missing(tmp_path):
+    """No OOPAO: --twin still generates, says how to install it, installs nothing."""
+    fakeBin = tmp_path / "bin"
+    fakeBin.mkdir()
+    shim = fakeBin / "python3"                    # a python3 without site-packages: no OOPAO
+    shim.write_text(f"#!/bin/sh\nexec {sys.executable} -S \"$@\"\n")
+    shim.chmod(0o755)
+    cfgPath = tmp_path / "cfg.yaml"
+    cfgPath.write_text(subprocess.run([*APP, "--example", "pyramid"],
+                                      capture_output=True, text=True, check=True).stdout)
+    env = dict(os.environ, PATH=f"{fakeBin}:{os.environ['PATH']}")
+    out = subprocess.run([*APP, str(cfgPath), "-o", str(tmp_path / "p"), "--twin", "--no-install"],
+                         env=env, capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL).stdout
+    assert "not importable by python3" in out
+    assert "-m pip install --user oopao" in out or "-m pip install oopao" in out
+    assert "git+https://github.com/cheritier/OOPAO.git" in out
+    assert "Install it now?" not in out and "+ " not in out        # nothing asked, nothing run
+    assert (tmp_path / "pTwin" / "scripts" / "pTwinStart").exists()
+    # the twin's start script refuses, and says how to install
+    r = subprocess.run(["bash", str(tmp_path / "pTwin" / "scripts" / "pTwinStart"), "--check"],
+                       env=env, capture_output=True, text=True)
+    assert r.returncode == 1 and "python3 -m pip install oopao" in r.stderr
+
+    r = subprocess.run([*APP, str(cfgPath), "-o", str(tmp_path / "q"), "--twin",
+                        "--no-install", "--install-oopao", "pypi"], capture_output=True, text=True)
+    assert r.returncode != 0 and "exclusive" in r.stderr
 
 
 def test_no_project_names():
