@@ -10,12 +10,10 @@
 #![allow(non_snake_case)] // daoShmTui, as the other dao tools
 
 mod app;
-mod cmap;
-mod dao;
-mod shm;
 mod tabs;
-mod tools;
 mod ui;
+
+use dao_shm::{cmap, dao, shm, tools};
 
 use std::io::{self, stdout};
 use std::path::PathBuf;

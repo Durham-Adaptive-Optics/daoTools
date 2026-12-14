@@ -11,6 +11,7 @@ name = "daoShmViewerGpui"
 path = "src/main.rs"
 
 [dependencies]
+daoShmCore = { path = "../daoShmCore" }
 gpui-kit = "0.13.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
 memmap2 = "0.9"

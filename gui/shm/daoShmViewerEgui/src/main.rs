@@ -7,21 +7,9 @@
 //! dragging, the value under the mouse) or, for a vector, a plot; below, the tabs of
 //! daoShmViewer: metadata, semaphores, quick record, SHM-to-SHM latency, snapshots, tmux
 //! sessions, DAQ, and the writes (--write). The same viewer as daoShmViewerGpui; the SHM
-//! reading and the tools are daoShmTui's (gui/shm/daoShmTui/src: shm.rs, cmap.rs,
-//! tools.rs, dao.rs), included as they are.
+//! reading and the tools are the viewers' shared crate (gui/shm/daoShmCore).
 
-#[allow(dead_code)]
-#[path = "../../daoShmTui/src/cmap.rs"]
-mod cmap;
-#[allow(dead_code)]
-#[path = "../../daoShmTui/src/dao.rs"]
-mod dao;
-#[allow(dead_code)]
-#[path = "../../daoShmTui/src/shm.rs"]
-mod shm;
-#[allow(dead_code)]
-#[path = "../../daoShmTui/src/tools.rs"]
-mod tools;
+use dao_shm::{cmap, dao, shm, tools};
 
 mod plot;
 mod tools_ui;

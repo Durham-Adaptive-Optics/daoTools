@@ -13,7 +13,7 @@ daoShmTui --fps 30 --cmap inferno
 written to them, a GPU SHM is never attached (its `/tmp` host copy is read when it keeps one,
 `DAO_GPU_MIRROR`). A frame is read when `cnt0` changes, at most `--fps` times a second (20 by
 default). No libdao is needed to view: the metadata layout (`IMAGE_METADATA`, dao.h) is mirrored
-and checked by `cargo test`.
+and checked by `cargo test` in `../daoShmCore`.
 
 **`--write`** allows changes: SHMs (set every element, random values, edit the cursor's value,
 load a `.npy`, create an SHM), published through libdao (`daoShmSetData`: cnt0, timestamp,
@@ -76,11 +76,14 @@ The tabs (`1`–`7`), as daoShmViewer's:
 
 | File | |
 |---|---|
-| `src/shm.rs` | SHM files: read-only map, metadata, newest frame (torn reads retried), directory scan, semaphore users (open-file-description locks + `/proc`), `.npy` |
-| `src/cmap.rs` | colour maps, scales |
 | `src/app.rs` | state, frame processing (average, reference, statistics), keys |
 | `src/ui.rs` | drawing |
 | `src/tabs.rs` | the tabs, prompts, confirmations, the writes |
-| `src/tools.rs` | record, latency, snapshots, tmux, DAQ (YAML, daoDAQCli.py), value conversions, `.npy` / `.npz` |
-| `src/dao.rs` | libdao, loaded at run time for `--write` |
 | `src/main.rs` | arguments, terminal, event loop, tmux attach |
+| `../daoShmCore/src/shm.rs` | SHM files: read-only map, metadata, newest frame (torn reads retried), directory scan, semaphore users (open-file-description locks + `/proc`), `.npy` |
+| `../daoShmCore/src/cmap.rs` | colour maps, scales |
+| `../daoShmCore/src/tools.rs` | record, latency, snapshots, tmux, DAQ (YAML, daoDAQCli.py), value conversions, `.npy` / `.npz` |
+| `../daoShmCore/src/dao.rs` | libdao, loaded at run time for `--write` |
+
+`../daoShmCore` (library `dao_shm`) is the code the three Rust viewers share: daoShmTui,
+daoShmViewerGpui and daoShmViewerEgui. It needs Rust >= 1.75, as daoShmTui.

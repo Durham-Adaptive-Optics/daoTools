@@ -34,8 +34,8 @@ set every element, random values, edit the picked pixel, load a `.npy`, create a
 (through libdao, loaded at run time), start and stop latency measurements, create and load
 snapshots, run DAQ sessions; every change but the edit of the picked pixel asks first.
 
-The SHM reading, colour maps and tools are daoShmTui's, included as they are
-(`../daoShmTui/src/shm.rs`, `cmap.rs`, `tools.rs`, `dao.rs`): the three viewers stay the same.
+The SHM reading, colour maps and tools are the crate the Rust viewers share
+(`../daoShmCore`: `shm.rs`, `cmap.rs`, `tools.rs`, `dao.rs`): the viewers stay the same.
 
 ## Compared with daoShmViewerGpui
 

@@ -75,9 +75,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "daoShmCore"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "memmap2",
+]
+
+[[package]]
 name = "daoShmTui"
 version = "0.1.0"
 dependencies = [
+ "daoShmCore",
  "libc",
  "memmap2",
  "ratatui",

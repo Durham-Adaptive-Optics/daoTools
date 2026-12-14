@@ -11,6 +11,7 @@ name = "daoShmViewerEgui"
 path = "src/main.rs"
 
 [dependencies]
+daoShmCore = { path = "../daoShmCore" }
 # OpenGL (glow), X11 and Wayland; no wgpu, no accessibility, no persistence
 eframe = { version = "0.38", default-features = false, features = ["glow", "x11", "wayland", "default_fonts"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

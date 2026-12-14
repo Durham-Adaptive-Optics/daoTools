@@ -1,6 +1,7 @@
 //! The tabs below the view: metadata, semaphores, quick record, SHM-to-SHM latency,
-//! snapshots, tmux sessions, DAQ, writes (--write) and help. daoShmTui's tools (tools.rs,
-//! dao.rs) do the work, as in its tabs.rs; confirmations in a bar (yes / cancel).
+//! snapshots, tmux sessions, DAQ, writes (--write) and help. The shared tools
+//! (daoShmCore: tools.rs, dao.rs) do the work, as in daoShmTui's tabs.rs; confirmations in a
+//! bar (yes / cancel).
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};

@@ -41,8 +41,8 @@ measurements, create and load snapshots, run DAQ sessions; every change but the 
 the picked pixel asks first. `NAME` selects an SHM (its name, else the first path containing it);
 `--light` for a light theme.
 
-The SHM reading, colour maps and tools are daoShmTui's, included as they are
-(`../daoShmTui/src/shm.rs`, `cmap.rs`, `tools.rs`, `dao.rs`): the two viewers stay the same.
+The SHM reading, colour maps and tools are the crate the Rust viewers share
+(`../daoShmCore`: `shm.rs`, `cmap.rs`, `tools.rs`, `dao.rs`): the viewers stay the same.
 
 ## Build
 

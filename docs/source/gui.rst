@@ -141,7 +141,8 @@ pixel, the value under the mouse, a line cut (the values along a segment drawn o
 x/y cuts (the row and column profiles beside the image, through the pixel under the mouse). Tabs: metadata, semaphores, quick record, SHM-to-SHM latency,
 snapshots, tmux, DAQ, writes (``--write``: set, random, edit, load ``.npy``, create; the large ones
 ask first; the "write" box, first in the toolbar or "allow writes" in the Write tab, allows or
-stops them while it runs), help. It includes daoShmTui's SHM reading and tools as they are.
+stops them while it runs), help. The SHM reading and the tools are the ones daoShmTui uses
+(``gui/shm/daoShmCore``, shared by the three Rust viewers).
 
 Optional: GPUI needs Rust >= 1.100 through rustup (the system Rust stays as it is) and the X11 /
 Wayland development files; ``waf configure`` builds it when it finds them and says what is
@@ -155,7 +156,7 @@ daoShmViewerEgui
 
 The same viewer on `egui <https://www.egui.rs>`_ (Rust, eframe, drawn with OpenGL,
 ``gui/shm/daoShmViewerEgui``): the same options, list, views, image tools and tabs as
-daoShmViewerGpui, and daoShmTui's SHM reading and tools as they are.
+daoShmViewerGpui, and the same SHM reading and tools (``gui/shm/daoShmCore``).
 
 .. code-block:: bash
 

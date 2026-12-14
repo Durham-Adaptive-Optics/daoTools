@@ -11,6 +11,7 @@ name = "daoShmTui"
 path = "src/main.rs"
 
 [dependencies]
+daoShmCore = { path = "../daoShmCore" }
 ratatui = { version = "=0.28.1", default-features = false, features = ["crossterm"] }
 memmap2 = "0.9"
 libc = "0.2"
