@@ -676,6 +676,14 @@ impl App {
             KeyCode::Char('q') => return false,
             KeyCode::Char('c') if ctrl => return false,
             KeyCode::Char('?') => self.popup = Popup::Help,
+            KeyCode::Char('W') => {
+                if self.t.write {
+                    self.t.write = false;
+                    self.say("read-only (W: allow writes again)".into());
+                } else {
+                    self.confirm_action("allow writes (as --write)?".into(), Action::AllowWrite);
+                }
+            }
             KeyCode::Char('i') => {
                 self.popup = Popup::Info;
                 self.last_info = Instant::now() - Duration::from_secs(10);

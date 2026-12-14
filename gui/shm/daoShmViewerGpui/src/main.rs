@@ -40,6 +40,14 @@ pub struct Args {
     pub size: (f32, f32),
 }
 
+pub fn title(write: bool) -> &'static str {
+    if write {
+        "DAO Shared Memory Viewer (write)"
+    } else {
+        "DAO Shared Memory Viewer"
+    }
+}
+
 const HELP: &str = "daoShmViewerGpui [-d DIR]... [--size WxH] [--fps N] [--write] [--snapshot-dir D] [--light] [NAME]
 
 The DAO shared memories of DIR (default /tmp), live.
@@ -47,13 +55,14 @@ The DAO shared memories of DIR (default /tmp), live.
   --size WxH        the window's size (default 1300x900)
   --fps N           frames per second at most (default 10, as daoShmViewer; the button too)
   --write           allow changes: SHMs (set, random, edit, load .npy, create, through libdao),
-                    processes (latency measurements, snapshot loads, DAQ sessions), snapshots
+                    processes (latency measurements, snapshot loads, DAQ sessions), snapshots;
+                    the \"write\" box (toolbar, Write tab) does the same while it runs
   --snapshot-dir D  daoSnapshot.py files (default $DAODATA/daoSnapshots)
   --light           light theme (default dark)
   NAME              select the first SHM whose path contains NAME
 
 Image: wheel to zoom, drag to pan, double-click to fit, click to pick a pixel (edited by
-the Write tab). Without --write: read-only, the files are mapped read-only.";
+the Write tab). Without --write (or the \"write\" box): read-only, the files are mapped read-only.";
 
 fn args() -> Result<Option<Args>, String> {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
@@ -102,7 +111,7 @@ fn main() {
     application().with_assets(assets::Assets).run(move |cx| {
         init(cx);
         Theme::change(if light { ThemeMode::Light } else { ThemeMode::Dark }, None, cx);
-        let title = if a.write { "DAO Shared Memory Viewer (write)" } else { "DAO Shared Memory Viewer" };
+        let title = title(a.write);
         // the DAO logo in the title bar, as the daoTools GUIs (X11)
         let icon = std::env::var("DAOROOT")
             .ok()

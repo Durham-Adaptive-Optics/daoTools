@@ -64,6 +64,7 @@ pub enum Action {
     DaqStart,
     DaqFinish,
     DaqRecover,
+    AllowWrite,
 }
 
 pub struct LatData {
@@ -186,7 +187,7 @@ impl App {
 
     fn need_write(&mut self) -> bool {
         if !self.t.write {
-            self.say("read-only: start daoShmTui with --write for this".into());
+            self.say("read-only: W to allow writes (or start with --write)".into());
             return false;
         }
         true
@@ -194,7 +195,7 @@ impl App {
 
     fn dao(&mut self) -> Result<&Dao, String> {
         if !self.t.write {
-            return Err("read-only: start daoShmTui with --write".into());
+            return Err("read-only: W to allow writes (or start with --write)".into());
         }
         if self.t.dao.is_none() {
             self.t.dao = Some(Dao::load());
@@ -462,6 +463,10 @@ impl App {
             Action::DaqStart => tools::daq_start(&self.t.daq),
             Action::DaqFinish => tools::daq_cli(&["finish"]).map(|_| "DAQ session finished".into()),
             Action::DaqRecover => tools::daq_cli(&["recover"]).map(|_| "DAQ recovered".into()),
+            Action::AllowWrite => {
+                self.t.write = true;
+                Ok("writes allowed (W: read-only again)".into())
+            }
         };
         match r {
             Ok(m) => self.say(m),

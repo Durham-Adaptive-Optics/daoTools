@@ -55,7 +55,7 @@ palette (`--256` forces it).
 - **Info** (`i`): every metadata field, the semaphores and the PID and command of the reader
   holding each.
 - **Save** (`w`): the frame as `.npy`, in the SHM's own type and shape.
-- **Write** (`--write`, view): `e` the cursor's value, `V` every element, `R` random values in
+- **Write** (`--write`, or `W` anywhere, which asks first; `W` again: read-only; view): `e` the cursor's value, `V` every element, `R` random values in
   [min, max], `L` a `.npy` file (converted to the SHM's type), `N` a new SHM (name shape type).
 
 The tabs (`1`–`7`), as daoShmViewer's:

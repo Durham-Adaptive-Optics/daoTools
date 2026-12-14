@@ -34,7 +34,8 @@ daoShmTui's features, with the mouse and buttons instead of keys:
   sources, their fields, root, import / export, start / finish, recover); writes; help.
 
 Read-only by default, as daoShmTui and daoShmWebViewer: the files are mapped read-only, no
-semaphore is taken. `--write`: set every element, random values, edit the picked pixel,
+semaphore is taken. `--write`, or the "write" box (toolbar, or "allow writes" in the Write
+tab) while it runs: set every element, random values, edit the picked pixel,
 load a `.npy`, create an SHM (through libdao, loaded at run time), start and stop latency
 measurements, create and load snapshots, run DAQ sessions; every change but the edit of
 the picked pixel asks first. `NAME` selects an SHM (its name, else the first path containing it);

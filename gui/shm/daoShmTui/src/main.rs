@@ -42,7 +42,7 @@ usage: daoShmTui [options] [SHM]
   --snapshot-dir D  daoSnapshot.py files (default $DAODATA/daoSnapshots)
   -h, --help        this help
 
-Without --write: read-only, the files are mapped read-only, no semaphore is taken.
+Without --write (or W in the viewer): read-only, the files are mapped read-only, no semaphore is taken.
 ? in the viewer: the keys. Tabs 1-7: view, semaphores, record, latency, snapshots, tmux, DAQ.";
 
 struct Args {

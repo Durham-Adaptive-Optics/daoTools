@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::{
     button::{Button, ButtonVariants},
+    checkbox::Checkbox,
     input::{Input, InputState},
     ActiveTheme, Sizable,
 };
@@ -24,6 +25,8 @@ use crate::shm::{npy_bytes, Frame, Part, Registry};
 use crate::tools::{DaqConfig, Recording, Session, SnapFile};
 use crate::tools_ui::{Action, LatData, Tab};
 
+const WRITE_HINT: &str = "allow changes (as --write): set, randomise, edit, load and create SHMs; latency \
+measurements, snapshots, DAQ and tmux actions";
 const TICK: Duration = Duration::from_millis(15); // the loop; frames at most `fps` a second
 const SCAN: Duration = Duration::from_secs(1); // rescan of the directories
 const MAX_TEXTURE: usize = 4096; // the scaled-up image, at most this many pixels a side
@@ -905,6 +908,27 @@ impl Viewer {
             .child(div().id("files").flex_1().overflow_y_scroll().children(rows))
     }
 
+    /// The box that allows the writes while it runs, as --write (toolbar and Write tab).
+    pub fn write_box(&self, id: &'static str, label: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        let warn = cx.theme().warning;
+        Checkbox::new(id)
+            .xsmall()
+            .label(label)
+            .checked(self.write)
+            .when(self.write, |c| c.text_color(warn))
+            .tooltip(WRITE_HINT)
+            .on_click(move |on, window, cx| {
+                let on = *on;
+                let _ = this.update(cx, |v, cx| {
+                    v.write = on;
+                    v.say(if on { "writes allowed" } else { "read-only" });
+                    window.set_window_title(crate::title(on));
+                    cx.notify();
+                });
+            })
+    }
+
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let depth = self.frame.as_ref().map(|f| f.depth).unwrap_or(0);
         let complex = self.frame.as_ref().map(|f| f.dtype.is_complex()).unwrap_or(false);
@@ -917,6 +941,7 @@ impl Viewer {
             .gap_1()
             .p_1()
             .items_center()
+            .child(self.write_box("write", "write", cx))
             .child(b("mode", format!("view: {}", self.mode.name())).on_click(cx.listener(|v, _, _, cx| {
                 v.mode = v.mode.next();
                 v.redraw(false, cx);

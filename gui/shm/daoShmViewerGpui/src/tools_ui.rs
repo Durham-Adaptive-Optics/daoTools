@@ -75,9 +75,10 @@ Tabs: the metadata; the semaphores and who waits on them; quick record of N fram
   with cnt0, cnt2, timestamps); SHM-to-SHM latency (daoTimeDiff in tmux, start A and end B from
   the list); snapshots (daoSnapshot.py); tmux sessions and their output; DAQ sessions
   (daoDAQCli.py); the writes.
---write: set, random, edit a value, load a .npy, create an SHM (through libdao, loaded at run
-  time), start and stop latency measurements, create and load snapshots, run DAQ sessions.
-  Without it: read-only, the files are mapped read-only, no semaphore is taken.";
+write (the \"write\" box, or --write): set, random, edit a value, load a .npy, create an SHM
+  (through libdao, loaded at run time), start and stop latency measurements, create and load
+  snapshots, run DAQ sessions. Without it: read-only, the files are mapped read-only, no
+  semaphore is taken.";
 
 fn stamp() -> String {
     let t = now_epoch() as libc::time_t;
@@ -159,14 +160,14 @@ impl Viewer {
 
     fn need_write(&mut self) -> bool {
         if !self.write {
-            self.say("read-only: start daoShmViewerGpui with --write for this");
+            self.say("read-only: tick \"write\" (toolbar, Write tab) or start with --write for this");
         }
         self.write
     }
 
     fn dao(&mut self) -> Result<&Dao, String> {
         if !self.write {
-            return Err("read-only: start daoShmViewerGpui with --write".into());
+            return Err("read-only: tick \"write\" (toolbar, Write tab) or start with --write".into());
         }
         if self.dao.is_none() {
             self.dao = Some(Dao::load());
@@ -788,7 +789,7 @@ impl Viewer {
                     )
                     .into_any_element()
             }
-            None => div().text_color(muted).text_xs().child("start a measurement: SHM 1, SHM 2, then Start (--write)").into_any_element(),
+            None => div().text_color(muted).text_xs().child("start a measurement: SHM 1, SHM 2, then Start (\"write\" ticked)").into_any_element(),
         };
         div().flex().flex_col().gap_2().child(header).child(body)
     }
@@ -1106,10 +1107,15 @@ impl Viewer {
 
     fn write_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        let allow = div().flex().flex_row().gap_2().items_center().child(self.write_box("wallow", "allow writes", cx)).child(
+            div().text_color(muted).child(if self.write {
+                "(as --write; untick: read-only again)"
+            } else {
+                "to set, randomise, edit or load the SHMs and create new ones (as --write)"
+            }),
+        );
         if !self.write {
-            return div().text_color(muted).child(
-                "read-only: start daoShmViewerGpui with --write to set, randomise, edit or load the SHMs and create new ones",
-            );
+            return div().flex().flex_col().gap_2().child(allow);
         }
         let cursor = match (self.cursor, self.cursor_value()) {
             (Some((r, c)), Some(v)) => format!("picked pixel [{r}, {c}] = {}", fmt_value(v)),
@@ -1128,6 +1134,7 @@ impl Viewer {
             .flex()
             .flex_col()
             .gap_2()
+            .child(allow)
             .child(div().text_color(muted).child(format!(
                 "the selected SHM ({}), through libdao: cnt0, timestamp and semaphores as any writer",
                 self.selected.as_ref().map(|p| base(p)).unwrap_or_else(|| "none".into())
