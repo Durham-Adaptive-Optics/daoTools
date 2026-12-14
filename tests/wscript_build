@@ -29,6 +29,12 @@ bld.program(
 	install_path = None,
 	)
 
+# GCC 12: internal compiler error in the vectorizer (vect_transform_reduction) on
+# testModalGain's main() (seen on aarch64). Disable vectorizing there only; other compilers unchanged.
+NO_VECT_GCC12 = (['-fno-tree-vectorize']
+		if bld.env.CC_NAME == 'gcc' and bld.env.CC_VERSION and bld.env.CC_VERSION[0] == '12'
+		else [])
+
 # OMGI: the pseudo open loop and the modal gain fit (not installed): build/tests/testModalGain
 bld.program(
 	source = 'testModalGain.c',
@@ -37,7 +43,7 @@ bld.program(
 	linkflags = ['-Lsrc', '-L'+os.getenv('DAOROOT')+'/lib/','-L'+os.getenv('DAOROOT')+'/lib64/'],
 	ldflags = ['-ldao', '-lm'],
 	use = ['daoTools'],
-	cflags = ['-O2', '-Wall', '-Wextra', '-pipe'],
+	cflags = ['-O2', '-Wall', '-Wextra', '-pipe'] + NO_VECT_GCC12,
 	install_path = None,
 	)
 
