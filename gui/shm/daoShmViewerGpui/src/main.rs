@@ -9,7 +9,7 @@
 //! sessions, DAQ, and the writes (--write). The SHM reading and the tools are the viewers'
 //! shared crate (gui/shm/daoShmCore).
 
-use dao_shm::{cmap, dao, shm, tools};
+use dao_shm::{cmap, dao, shm, sysinfo, tools};
 
 mod tools_ui;
 mod view;

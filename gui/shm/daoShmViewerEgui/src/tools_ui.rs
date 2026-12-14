@@ -12,6 +12,7 @@ use eframe::egui::{self, Color32, RichText, Sense, Stroke, StrokeKind, Ui};
 use crate::dao::Dao;
 use crate::plot;
 use crate::shm::{now_epoch, DType, Part};
+use crate::sysinfo::{self, Level};
 use crate::tools::{self, DaqConfig, DaqSource, RecState};
 use crate::view::{base, fmt_value, small, stats, Viewer};
 
@@ -24,11 +25,12 @@ pub enum Tab {
     Snaps,
     Tmux,
     Daq,
+    System,
     Write,
     Help,
 }
 
-const TABS: [(Tab, &str); 9] = [
+const TABS: [(Tab, &str); 10] = [
     (Tab::Meta, "Metadata"),
     (Tab::Sems, "Semaphores"),
     (Tab::Record, "Record"),
@@ -36,6 +38,7 @@ const TABS: [(Tab, &str); 9] = [
     (Tab::Snaps, "Snapshots"),
     (Tab::Tmux, "tmux"),
     (Tab::Daq, "DAQ"),
+    (Tab::System, "System"),
     (Tab::Write, "Write"),
     (Tab::Help, "Help"),
 ];
@@ -70,7 +73,8 @@ Toolbar: view (auto: an image, a line for a vector, a value for a scalar; or ima
 Tabs: the metadata; the semaphores and who waits on them; quick record of N frames (.npy, or .npz
   with cnt0, cnt2, timestamps); SHM-to-SHM latency (daoTimeDiff in tmux, start A and end B from
   the list); snapshots (daoSnapshot.py); tmux sessions and their output; DAQ sessions
-  (daoDAQCli.py); the writes.
+  (daoDAQCli.py); the system: cores, real-time and pinned threads (red: preempted, amber:
+  sharing their core), GPUs (libdaoSysInfo); the writes.
 write (the toolbar box, or --write): set, random, edit a value, load a .npy, create an SHM
   (through libdao, loaded at run time), start and stop latency measurements, create and load
   snapshots, run DAQ sessions. Without it: read-only, the files are mapped read-only, no
@@ -251,6 +255,9 @@ impl Viewer {
                     std::thread::sleep(Duration::from_secs(2));
                 });
             }
+            Tab::System => {
+                self.sys.tick();
+            }
             _ => {}
         }
     }
@@ -425,6 +432,7 @@ impl Viewer {
             Tab::Snaps => self.snaps_tab(ui),
             Tab::Tmux => self.tmux_tab(ui),
             Tab::Daq => self.daq_tab(ui),
+            Tab::System => self.system_tab(ui),
             Tab::Write => self.write_tab(ui),
             Tab::Help => {
                 ui.label(RichText::new(HELP).small().monospace());
@@ -896,6 +904,103 @@ impl Viewer {
         });
     }
 
+    /// The System tab: a summary, the cores as load bars, the threads (pinned real-time ones
+    /// preempted in red, sharing their core in amber) and the GPUs (libdaoSysInfo, read once a
+    /// second while shown).
+    fn system_tab(&mut self, ui: &mut Ui) {
+        let muted = ui.visuals().weak_text_color();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(self.sys.reading.summary.clone()).small().strong());
+            if self.sys.unavailable() {
+                return;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(14.0); // clear of the scroll bar
+                if small(ui, "save").on_hover_text("the last reading as JSON in $DAODATA (or here): every thread with its note").clicked() {
+                    let m = match self.sys.save() {
+                        Ok(path) => format!("saved {path}"),
+                        Err(e) => format!("not saved: {e}"),
+                    };
+                    self.say(m);
+                }
+                if ui.checkbox(&mut self.sys.kernel, RichText::new("kernel").small()).on_hover_text("the kernel's threads too").changed() {
+                    self.sys.refresh();
+                }
+                if small(ui, format!("threads: {}", self.sys.which.name())).on_hover_text("pinned: allowed on half the cores or fewer").clicked() {
+                    self.sys.which = self.sys.which.next();
+                    self.sys.refresh();
+                }
+            });
+        });
+        if self.sys.unavailable() {
+            return;
+        }
+        cores_bars(ui, &self.sys.reading.cores);
+        ui.add_space(4.0);
+
+        // the GPUs, one line each
+        for g in &self.sys.reading.gpus {
+            let num = |v: f32| if v < 0.0 { "?".to_string() } else { format!("{v:.0}") };
+            let power = if g.power < 0 { "?".to_string() } else { format!("{:.0} W", g.power as f32 / 1000.0) };
+            let temp = if g.temperature < 0 { "?".to_string() } else { format!("{} °C", g.temperature) };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("GPU {} {}", g.index, g.name())).small().strong());
+                ui.label(RichText::new(format!("{}%", num(g.util))).small().color(load_color(g.util)));
+                ui.label(
+                    RichText::new(format!(
+                        "mem {} / {} MiB · {} · SM {} MHz · {} · {}",
+                        g.mem_used >> 20,
+                        g.mem_total >> 20,
+                        temp,
+                        num(g.sm_clock as f32),
+                        power,
+                        g.throttle_text()
+                    ))
+                    .small()
+                    .color(muted),
+                );
+            });
+        }
+        ui.add_space(4.0);
+
+        // the threads, busiest first
+        let notes = &self.sys.reading.notes;
+        let red = Color32::from_rgb(229, 83, 75);
+        let amber = Color32::from_rgb(212, 167, 44);
+        egui::Grid::new("sys-threads").striped(true).spacing([14.0, 1.0]).show(ui, |ui| {
+            for h in ["PID", "TID", "process", "thread", "core", "may run on", "policy", "prio", "load %", "invol/s", "note"] {
+                ui.label(RichText::new(h).small().strong().color(muted));
+            }
+            ui.end_row();
+            for t in self.sys.reading.threads.iter().take(400) {
+                let (color, note) = match notes.get(&t.tid) {
+                    Some((Level::Error, n)) => (Some(red), n.as_str()),
+                    Some((Level::Warning, n)) => (Some(amber), n.as_str()),
+                    None => (None, ""),
+                };
+                let cell = |ui: &mut Ui, text: String| {
+                    let r = RichText::new(text).small().monospace();
+                    ui.label(match color {
+                        Some(c) => r.color(c),
+                        None => r,
+                    });
+                };
+                cell(ui, t.pid.to_string());
+                cell(ui, t.tid.to_string());
+                cell(ui, t.process());
+                cell(ui, t.name());
+                cell(ui, t.cpu.to_string());
+                cell(ui, if t.isolated != 0 { format!("{} (isolated)", t.affinity()) } else { t.affinity() });
+                cell(ui, t.policy_name().to_string());
+                cell(ui, t.prio().to_string());
+                cell(ui, format!("{:.1}", t.load));
+                cell(ui, format!("{:.1}", t.nivcsw_rate));
+                cell(ui, note.to_string());
+                ui.end_row();
+            }
+        });
+    }
+
     fn write_tab(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             self.write_box(ui, "allow writes");
@@ -960,6 +1065,52 @@ impl Viewer {
             if let Err(e) = self.create_shm() {
                 self.say(e);
             }
+        }
+    }
+}
+
+/// The colour of a load: green, amber above 60 %, red above 90 %.
+fn load_color(load: f32) -> Color32 {
+    if load > 90.0 {
+        Color32::from_rgb(229, 83, 75)
+    } else if load > 60.0 {
+        Color32::from_rgb(212, 167, 44)
+    } else {
+        Color32::from_rgb(63, 174, 99)
+    }
+}
+
+/// The cores as load bars, "12 i [=====     ] 45%", in as many columns of COLUMN points as fit.
+/// An isolated core has an "i" and its number in the accent colour, a nohz_full one an "n".
+fn cores_bars(ui: &mut Ui, cores: &[sysinfo::Core]) {
+    const COLUMN: f32 = 200.0;
+    const LINE: f32 = 15.0;
+    if cores.is_empty() {
+        return;
+    }
+    let cols = ((ui.available_width() / COLUMN).floor() as usize).clamp(1, cores.len());
+    let rows = cores.len().div_ceil(cols);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), rows as f32 * LINE), Sense::hover());
+    let p = ui.painter_at(rect);
+    let fg = ui.visuals().text_color();
+    let muted = ui.visuals().weak_text_color();
+    let accent = ui.visuals().selection.bg_fill;
+    let trough = ui.visuals().extreme_bg_color;
+    let font = egui::FontId::monospace(10.0);
+    let colw = rect.width() / cols as f32;
+    for (i, c) in cores.iter().enumerate() {
+        let x = rect.left() + (i / rows) as f32 * colw;
+        let y = rect.top() + (i % rows) as f32 * LINE;
+        let mark = if c.isolated != 0 { "i" } else if c.nohz != 0 { "n" } else { "" };
+        p.text(egui::pos2(x, y + LINE / 2.0), egui::Align2::LEFT_CENTER, format!("{:>3} {}", c.id, mark), font.clone(), if c.isolated != 0 { accent } else { fg });
+        let bar = egui::Rect::from_min_size(egui::pos2(x + 40.0, y + 3.0), egui::vec2((colw - 90.0).max(10.0), LINE - 6.0));
+        p.rect_filled(bar, 2.0, trough);
+        if c.online != 0 {
+            let w = bar.width() * c.load.clamp(0.0, 100.0) / 100.0;
+            p.rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(w, bar.height())), 2.0, load_color(c.load));
+            p.text(egui::pos2(bar.right() + 40.0, y + LINE / 2.0), egui::Align2::RIGHT_CENTER, format!("{:.0}%", c.load), font.clone(), fg);
+        } else {
+            p.text(egui::pos2(bar.right() + 40.0, y + LINE / 2.0), egui::Align2::RIGHT_CENTER, "off", font.clone(), muted);
         }
     }
 }

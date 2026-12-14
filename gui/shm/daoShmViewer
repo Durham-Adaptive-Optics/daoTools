@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# daoShmViewer -- start one of the DAO SHM viewers; the options after the choice go to it.
+#
+#   daoShmViewer [-py | -egui | -gpui | -tui | -web] [options of that viewer]
+#
+# Default: -py, or $DAO_SHM_VIEWER (py, egui, gpui, tui or web).
+
+usage() {
+    cat <<'EOF'
+daoShmViewer [-py | -egui | -gpui | -tui | -web] [options of that viewer]
+
+Starts one of the DAO shared memory viewers; the other options go to it.
+  -py     daoShmViewer.py     PyQt, the full viewer (default)
+  -egui   daoShmViewerEgui    Rust / egui, OpenGL (a software renderer will do)
+  -gpui   daoShmViewerGpui    Rust / GPUI, Vulkan
+  -tui    daoShmTui           in the terminal (ssh)
+  -web    daoShmWebViewer.py  in a web browser
+  -h      this help; "daoShmViewer -egui -h": the help of daoShmViewerEgui
+
+The default viewer is $DAO_SHM_VIEWER (py, egui, gpui, tui or web), otherwise py.
+EOF
+}
+
+choice=${DAO_SHM_VIEWER:-py}
+case "$1" in
+    -h | --help) usage; exit 0 ;;
+    -py | --py | -egui | --egui | -gpui | --gpui | -tui | --tui | -web | --web)
+        choice=${1##*-}; shift ;;
+esac
+
+case "$choice" in
+    py) prog=daoShmViewer.py ;;
+    egui) prog=daoShmViewerEgui ;;
+    gpui) prog=daoShmViewerGpui ;;
+    tui) prog=daoShmTui ;;
+    web) prog=daoShmWebViewer.py ;;
+    *) echo "daoShmViewer: unknown viewer '$choice' (py, egui, gpui, tui or web)" >&2; exit 2 ;;
+esac
+
+# the one installed next to this script first, then the PATH
+here=$(dirname "$(readlink -f "$0")")
+if [ -f "$here/$prog" ] && [ -x "$here/$prog" ]; then
+    exec "$here/$prog" "$@"
+elif command -v "$prog" >/dev/null 2>&1; then
+    exec "$prog" "$@"
+fi
+case "$choice" in
+    egui | gpui | tui)
+        echo "daoShmViewer: $prog is not installed: it is built by daoTools' waf when its Rust" \
+             "toolchain is found (waf configure says what is missing), then waf install" >&2 ;;
+    *)
+        echo "daoShmViewer: $prog not found (in $here or the PATH)" >&2 ;;
+esac
+exit 127

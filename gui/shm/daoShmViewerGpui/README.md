@@ -31,7 +31,8 @@ daoShmTui's features, with the mouse and buttons instead of keys:
   or `.npz` with cnt0, cnt2, timestamps); SHM-to-SHM latency (`daoTimeDiff` in tmux,
   start A and end B from the list, its values plotted); snapshots (`daoSnapshot.py`); tmux
   sessions and their output (open one in a terminal); DAQ sessions (`daoDAQCli.py`:
-  sources, their fields, root, import / export, start / finish, recover); writes; help.
+  sources, their fields, root, import / export, start / finish, recover); system (cores,
+  real-time and pinned threads, GPUs: libdaoSysInfo); writes; help.
 
 Read-only by default, as daoShmTui and daoShmWebViewer: the files are mapped read-only, no
 semaphore is taken. `--write`, or the "write" box (toolbar, or "allow writes" in the Write
@@ -42,7 +43,7 @@ the picked pixel asks first. `NAME` selects an SHM (its name, else the first pat
 `--light` for a light theme.
 
 The SHM reading, colour maps and tools are the crate the Rust viewers share
-(`../daoShmCore`: `shm.rs`, `cmap.rs`, `tools.rs`, `dao.rs`): the viewers stay the same.
+(`../daoShmCore`: `shm.rs`, `cmap.rs`, `tools.rs`, `dao.rs`, `sysinfo.rs`): the viewers stay the same.
 
 ## Build
 

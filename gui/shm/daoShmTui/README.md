@@ -58,7 +58,7 @@ palette (`--256` forces it).
 - **Write** (`--write`, or `W` anywhere, which asks first; `W` again: read-only; view): `e` the cursor's value, `V` every element, `R` random values in
   [min, max], `L` a `.npy` file (converted to the SHM's type), `N` a new SHM (name shape type).
 
-The tabs (`1`–`7`), as daoShmViewer's:
+The tabs (`1`–`8`), as daoShmViewer's:
 
 | Tab | |
 |---|---|
@@ -69,6 +69,7 @@ The tabs (`1`–`7`), as daoShmViewer's:
 | 5 Snapshots | `daoSnapshot.py create` / `load` (`--snapshot-dir`, default `$DAODATA/daoSnapshots`) |
 | 6 tmux | the sessions and their output (read-only); `Enter` attaches (Ctrl-b d comes back; inside tmux: switch-client) |
 | 7 DAQ | daoShmViewer's DAQ tab: root storage, SHM and file sources with their options, YAML export / import, start / finish / recover through `daoDAQCli.py` |
+| 8 System | the cores (load bars, isolated ones marked), the real-time or pinned threads busiest first (`t`: real-time / all, `k`: the kernel's too; red: preempted, yellow: sharing their core) and the GPUs, once a second (libdaoSysInfo); `s` saves the reading as JSON (`$DAODATA/daoSysInfo_<host>_<time>.json`, every thread with its note) |
 
 `?` in the viewer lists the keys.
 
@@ -84,6 +85,7 @@ The tabs (`1`–`7`), as daoShmViewer's:
 | `../daoShmCore/src/cmap.rs` | colour maps, scales |
 | `../daoShmCore/src/tools.rs` | record, latency, snapshots, tmux, DAQ (YAML, daoDAQCli.py), value conversions, `.npy` / `.npz` |
 | `../daoShmCore/src/dao.rs` | libdao, loaded at run time for `--write` |
+| `../daoShmCore/src/sysinfo.rs` | libdaoSysInfo (cores, threads, GPUs), loaded at run time for the System tab |
 
 `../daoShmCore` (library `dao_shm`) is the code the three Rust viewers share: daoShmTui,
 daoShmViewerGpui and daoShmViewerEgui. It needs Rust >= 1.75, as daoShmTui.

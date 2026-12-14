@@ -41,7 +41,7 @@ usage: daoShmTui [options] [SHM]
   -h, --help        this help
 
 Without --write (or W in the viewer): read-only, the files are mapped read-only, no semaphore is taken.
-? in the viewer: the keys. Tabs 1-7: view, semaphores, record, latency, snapshots, tmux, DAQ.";
+? in the viewer: the keys. Tabs 1-8: view, semaphores, record, latency, snapshots, tmux, DAQ, system.";
 
 struct Args {
     dirs: Vec<PathBuf>,
