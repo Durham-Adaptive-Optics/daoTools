@@ -33,9 +33,11 @@ def cuda_hook(self, node):
 def options(opt):
 	opt.load('compiler_c compiler_cxx gnu_dirs')
 	opt.add_option('--without-rust', dest='without_rust', default=False, action='store_true',
-	               help='do not build the Rust tools (daoShmTui, daoShmViewerGpui) even when cargo is found')
+	               help='do not build the Rust tools (daoShmTui, daoShmViewerGpui, daoShmViewerEgui) even when cargo is found')
 	opt.add_option('--without-gpui', dest='without_gpui', default=False, action='store_true',
 	               help='do not build daoShmViewerGpui (GPUI) even when its toolchain is found')
+	opt.add_option('--without-egui', dest='without_egui', default=False, action='store_true',
+	               help='do not build daoShmViewerEgui (egui) even when its toolchain is found')
 
 def configure(conf):
 	conf.load('compiler_c compiler_cxx gnu_dirs')
@@ -177,6 +179,20 @@ int main() {
 			print("Rust >= %d.%d (rustup) and the GPUI libraries detected: building daoShmViewerGpui "
 			      "(gui/shm/daoShmViewerGpui; the first build takes several minutes)." % GPUI_RUST_MIN)
 
+	# daoShmViewerEgui (gui/shm/daoShmViewerEgui, egui / eframe on OpenGL): the same rustup
+	# toolchain; no development package (X11, Wayland and OpenGL are loaded at run time).
+	conf.env.EGUI_AVAILABLE = False
+	if getattr(conf.options, 'without_rust', False) or getattr(conf.options, 'without_egui', False):
+		print("--without-rust / --without-egui: skipping daoShmViewerEgui.")
+	else:
+		why = rustup_missing(conf, 'daoShmViewerEgui', 'CARGO_EGUI')
+		if why:
+			print("Skipping daoShmViewerEgui (%s)." % why)
+		else:
+			conf.env.EGUI_AVAILABLE = True
+			print("Rust >= %d.%d (rustup) detected: building daoShmViewerEgui (gui/shm/daoShmViewerEgui)."
+			      % GPUI_RUST_MIN)
+
 def build(bld):
 	bld.env.DEFINES=['WAF=1']
 	bld.recurse('src')
@@ -235,9 +251,11 @@ def build(bld):
 			bld.add_post_fun(install_rust_tools)
 
 RUST_MIN = (1, 75)              # gui/shm/<name>/Cargo.toml rust-version
-GPUI_RUST_MIN = (1, 100)        # gpui-kit's (gui/shm/daoShmViewerGpui/rust-toolchain.toml)
+GPUI_RUST_MIN = (1, 100)        # gpui-kit's and egui's (gui/shm/daoShmViewer{Gpui,Egui}/rust-toolchain.toml)
 # gui/shm/<name>, binary <name>: (the cargo it is built with, its own target directory)
-RUST_TOOLS = {'daoShmTui': ('CARGO', 'cargo'), 'daoShmViewerGpui': ('CARGO_GPUI', 'cargo-gpui')}
+RUST_TOOLS = {'daoShmTui': ('CARGO', 'cargo'), 'daoShmViewerGpui': ('CARGO_GPUI', 'cargo-gpui'),
+              'daoShmViewerEgui': ('CARGO_EGUI', 'cargo-egui')}
+RUST_FLAGS = {'CARGO': 'RUST_AVAILABLE', 'CARGO_GPUI': 'GPUI_AVAILABLE', 'CARGO_EGUI': 'EGUI_AVAILABLE'}
 # the system packages (Debian / Ubuntu names) of the pkg-config modules GPUI links
 GPUI_PKGS = {'xkbcommon': 'libxkbcommon-dev', 'xkbcommon-x11': 'libxkbcommon-x11-dev',
              'x11-xcb': 'libx11-xcb-dev', 'xcb': 'libxcb1-dev', 'wayland-client': 'libwayland-dev',
@@ -246,16 +264,30 @@ GPUI_PKGS = {'xkbcommon': 'libxkbcommon-dev', 'xkbcommon-x11': 'libxkbcommon-x11
 def rust_tools(ctx):
 	"""The Rust tools configure found a toolchain for."""
 	return [name for name, (var, _) in RUST_TOOLS.items()
-	        if ctx.env[{'CARGO': 'RUST_AVAILABLE', 'CARGO_GPUI': 'GPUI_AVAILABLE'}[var]]]
+	        if ctx.env[RUST_FLAGS[var]]]
 
 def gpui_missing(conf):
 	"""Why daoShmViewerGpui cannot be built here ('' when it can); sets CARGO_GPUI."""
+	import subprocess
+	why = rustup_missing(conf, 'daoShmViewerGpui', 'CARGO_GPUI')
+	if why:
+		return why
+	missing = [pkg for mod, pkg in GPUI_PKGS.items()
+	           if subprocess.run(['pkg-config', '--exists', mod]).returncode != 0]
+	if missing:
+		conf.env.CARGO_GPUI = []
+		return 'missing development packages: ' + ' '.join(missing)
+	return ''
+
+def rustup_missing(conf, name, var):
+	"""Why gui/shm/<name> cannot be built with the rustup toolchain of its rust-toolchain.toml
+	('' when it can; then sets var, its cargo)."""
 	import shutil, subprocess
 	rustup = shutil.which('rustup') or os.path.expanduser('~/.cargo/bin/rustup')
 	if not os.path.isfile(rustup):
 		return 'needs rustup with Rust >= %d.%d: https://rustup.rs' % GPUI_RUST_MIN
 	cargo, rustc = os.path.join(os.path.dirname(rustup), 'cargo'), os.path.join(os.path.dirname(rustup), 'rustc')
-	project = os.path.join(conf.path.abspath(), 'gui', 'shm', 'daoShmViewerGpui')
+	project = os.path.join(conf.path.abspath(), 'gui', 'shm', name)
 	env = dict(os.environ, RUSTUP_AUTO_INSTALL='0')     # never install a toolchain silently
 	try:
 		out = subprocess.run([rustc, '--version'], cwd=project, env=env, capture_output=True,
@@ -268,11 +300,7 @@ def gpui_missing(conf):
 		return 'its Rust toolchain is not installed: rustup toolchain install %s --profile minimal' % channel
 	if ver < GPUI_RUST_MIN:
 		return 'rustc %d.%d < %d.%d' % (ver + GPUI_RUST_MIN)
-	missing = [pkg for mod, pkg in GPUI_PKGS.items()
-	           if subprocess.run(['pkg-config', '--exists', mod]).returncode != 0]
-	if missing:
-		return 'missing development packages: ' + ' '.join(missing)
-	conf.env.CARGO_GPUI = [cargo]
+	conf.env[var] = [cargo]
 	return ''
 
 def rust_target_dir(ctx, name='daoShmTui'):
@@ -287,7 +315,7 @@ def cargo_build(task):
 	                      os.path.join(project, 'Cargo.toml'), '--target-dir', rust_target_dir(gen.bld, name)]
 	# run in the project: rustup takes the toolchain of its rust-toolchain.toml from there
 	env = dict(os.environ, RUSTUP_AUTO_INSTALL='0')
-	if var == 'CARGO_GPUI':
+	if var != 'CARGO':
 		Logs.info('%s: cargo build (the first one takes several minutes)' % name)
 	try:
 		gen.bld.cmd_and_log(cmd, quiet=Context.BOTH, output=Context.BOTH, cwd=project, env=env)

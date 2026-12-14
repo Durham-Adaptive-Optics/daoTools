@@ -1,0 +1,5 @@
+# egui / eframe 0.38 need a recent Rust (daoShmTui stays on 1.75): rustup picks this one here,
+# the same toolchain as daoShmViewerGpui
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"

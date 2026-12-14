@@ -117,7 +117,8 @@ a ``.npy``, create an SHM (through libdao, loaded at run time), start measuremen
 snapshots, run DAQ sessions. ``waf build install`` builds and installs it when
 ``cargo`` and ``rustc`` >= 1.75 are found (``waf configure --without-rust``: never); a failed cargo
 build only warns. Without ``--write``, read-only as daoShmWebViewer: the files are mapped
-read-only, no semaphore is taken, libdao is not loaded. ``?`` lists the keys;
+read-only, no semaphore is taken, libdao is not loaded. ``W`` allows the writes while it runs
+(it asks first; ``W`` again: read-only). ``?`` lists the keys;
 ``gui/shm/daoShmTui/README.md`` has the rest.
 
 
@@ -139,13 +140,35 @@ strip, cube slices and complex parts; on the image, wheel to zoom, drag to pan, 
 pixel, the value under the mouse, a line cut (the values along a segment drawn on the image) and
 x/y cuts (the row and column profiles beside the image, through the pixel under the mouse). Tabs: metadata, semaphores, quick record, SHM-to-SHM latency,
 snapshots, tmux, DAQ, writes (``--write``: set, random, edit, load ``.npy``, create; the large ones
-ask first), help. It includes daoShmTui's SHM reading and tools as they are.
+ask first; the "write" box, first in the toolbar or "allow writes" in the Write tab, allows or
+stops them while it runs), help. It includes daoShmTui's SHM reading and tools as they are.
 
 Optional: GPUI needs Rust >= 1.100 through rustup (the system Rust stays as it is) and the X11 /
 Wayland development files; ``waf configure`` builds it when it finds them and says what is
 missing otherwise (``--without-gpui``: never), ``install.sh --gpui`` installs them after asking.
 It runs in an X11 or Wayland session with a Vulkan driver (not over ``ssh -X``).
 ``gui/shm/daoShmViewerGpui/README.md`` has the rest.
+
+
+daoShmViewerEgui
+----------------
+
+The same viewer on `egui <https://www.egui.rs>`_ (Rust, eframe, drawn with OpenGL,
+``gui/shm/daoShmViewerEgui``): the same options, list, views, image tools and tabs as
+daoShmViewerGpui, and daoShmTui's SHM reading and tools as they are.
+
+.. code-block:: bash
+
+    daoShmViewerEgui                  # the SHMs of /tmp
+    daoShmViewerEgui --write shIm     # writes allowed, shIm selected
+
+The "write" box (first in the toolbar, also "allow writes" in the Write tab) allows or stops
+the writes while it runs, as ``--write``.
+
+Lighter than GPUI: no development package to build it (X11, Wayland and OpenGL are loaded
+when it starts), OpenGL 2.0 instead of Vulkan (a software renderer will do). It needs the same
+rustup toolchain (Rust >= 1.100); ``waf configure`` builds it when it finds it
+(``--without-egui``: never). ``gui/shm/daoShmViewerEgui/README.md`` has the rest.
 
 
 SHM Pipeline and Process Monitor

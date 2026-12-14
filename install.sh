@@ -120,7 +120,8 @@ Options:
   --skip-python            Do not pip install the Python (GUI) dependencies.
   --skip-build             Do not run the waf build/install.
   --gpui                   Also install what daoShmViewerGpui (the GPUI SHM
-                           viewer) needs: rustup + its Rust toolchain
+                           viewer) needs: rustup + its Rust toolchain (also
+                           the one of daoShmViewerEgui)
                            (>= 1.100, in ~/.rustup, ~/.cargo; the system Rust
                            and the PATH left alone) and the X11 / Wayland
                            development packages. Each step asks first.
