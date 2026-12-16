@@ -128,11 +128,15 @@ Built when CUDA is found (see `docs/source/gpu_pipeline.rst`).
   writes each frame and times its output), and check the outputs.
   `--shm-dir` sets the SHM folder (tmpfs for zero copy); the pyramid benchmark
   also runs with and without MPS.
-- `test_cpu_pipeline.py` runs two chains (calibration, centroids, slice, MVM,
-  gain, integrator; extractions, centroiders reading the frame) as their daoTools
+- `test_cpu_pipeline.py` runs three chains (calibration, centroids, slice, MVM,
+  gain, integrator, slice, combine with a DM channel the test writes;
+  extractions, normalized extractions, centroiders reading the frame;
+  `calIntensityNorm` and `calIntensity` on a uint16 frame) as their daoTools
   apps and as `daoCpuPipeline`, on two copies of the SHMs, and checks every
   output and its `cnt2` for the same bits, frame by frame, also while the flat
-  changes and the integrator is disabled, in open loop and closed again;
+  and the other DM channel change and the integrator is disabled, in open loop
+  and closed again (the combined command's `cnt2` is not compared:
+  `daoShmCombiner -m 0` never sets it);
   `--workers 4,6,8,10` splits the pipelines' stages over workers on those CPUs.
   `bench_sh_pipeline.py` also times `daoCpuPipeline` (`--modes`,
   `--blas-threads`, `--spin`, `--workers`, `--cpu`).
@@ -141,6 +145,10 @@ Built when CUDA is found (see `docs/source/gpu_pipeline.rst`).
   output and `cnt2`, the stage after it, a silent frame (nothing published
   downstream), and the error for a library without `daoCpuPluginRegister`
   (a GPU plugin).
+- `test_gpu_pipeline_combine.py` runs `daoGpuPipeline` with a slice writing
+  the DM channel 00 (a host SHM) and `combine` (`nb: 3`) after it: each frame
+  the command must be the sum of the three channels, bit for bit, with the
+  frame's `cnt2`, also after the other channels change.
 - `bench_param_upload.py` rewrites a 200 MB matrix while `daoGpuPipeline` runs,
   with `paramUpload: sync` and `async`: the latencies around each reload, and
   which matrix every output came from (exit code: outputs from no matrix, or

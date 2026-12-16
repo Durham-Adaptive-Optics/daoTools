@@ -13,6 +13,30 @@ Excluded here: `daoRandWriter.c` (source file present but has no build rule —
 not actually built/shipped) and the project-scaffolding tools
 (`daoNewPipeline.py`, `templates/`) which get their own documentation.
 
+## Layout
+
+The sources are sorted by function; every program installs flat in
+`$DAOROOT/bin` under its own name. The GUIs are in `gui/`, by the same
+functions (`shm/`, `display/`, `wfs/`, `dm/`, `loop/`, `optimization/`,
+`timing/`, `sim/`).
+
+| Folder | What |
+|---|---|
+| `wfs/` | WFS front end, pixels to signal: pixel calibration, centroiders, pyramid intensities, background |
+| `control/` | reconstruction and control law: MVMs, integrators, filters, pseudo open loop |
+| `optimization/` | loop tuning, outside the real-time path: Fast & Furious, modal gains, error transfer function |
+| `dm/` | DM command: combiner, sender |
+| `pipeline/` | a whole chain in one process (`daoCpuPipeline`, `daoGpuPipeline`) and the project generator (`daoNewPipeline.py`) |
+| `shm/` | SHM arithmetic and monitoring |
+| `data/` | files and captures: FITS / npy, data cubes, snapshots, remote SHM files |
+| `timing/` | clock and latency |
+| `sim/` | test sources and simulators |
+| `comm/` | commands, strings, logs |
+| `daoDAQ/` | the DAQ: the server (C++), its tools (`apps/`), GUI (`gui/`) and Python library (`python/`) |
+
+`wscript_build` builds every C / C++ program, one `app('<folder>/<name>.c')`
+line each.
+
 ## Wavefront sensing & centroiding
 
 | Tool | Inputs | Outputs | Notes |
@@ -53,7 +77,7 @@ correlation centroiders).
 | Tool | Inputs | Outputs | Notes |
 |---|---|---|---|
 | `daoGpuPipeline` | the configuration's trigger and input SHMs, parameter SHMs | every stage's output SHM, published each frame | A chain of GPU stages (GPU versions of the tools in this file: pixel calibration / extraction, centroiders, MVM, gain) in one process, one CUDA graph per frame. `-c <config.yaml> [-s <stage>] [-C <cpu>] [-T] [-W] -L`; `-s N` runs only stage N, triggered by its input. Outputs are timestamped when published (end of the frame); `-T` timestamps each when its data was ready on the GPU, for per-stage latency (about 10 µs more per frame); `-W` waits for the trigger by spinning on its `cnt0`, not on a semaphore (about 5 µs sooner, a CPU core busy all the time). See `docs/source/gpu_pipeline.rst`. |
-| `daoCpuPipeline` | the configuration's trigger and input SHMs, parameter SHMs | every stage's output SHM, published as soon as its stage is done | The same chain on the CPU, in one process and one thread, from the `daoGpuPipeline` configuration (host SHMs): each stage calls the libdaoTools function of its tool, with the same results bit for bit, without a semaphore wake-up between stages. `-c <config.yaml> [-C <cpu>] [-W] [-w <cpus>] [-N <n>] [-p] -L`; `-w`: workers spinning on these CPUs, over which the centroiders and `mvm` are split (same bits); `-N`: BLAS threads for `mvm` (default 1); `-p`: the time of each stage. `plugins:` CPU stage plugins (`daoCpuStages.h`). See `docs/source/cpu_pipeline.rst`. |
+| `daoCpuPipeline` | the configuration's trigger and input SHMs, parameter SHMs | every stage's output SHM, published as soon as its stage is done | The same chain on the CPU, in one process and one thread, from the `daoGpuPipeline` configuration (host SHMs): each stage calls the libdaoTools function of its tool, with the same results bit for bit, without a semaphore wake-up between stages (up to the DM command: `combine` is `daoShmCombiner`; also a host step at the end of `daoGpuPipeline`). `-c <config.yaml> [-C <cpu>] [-W] [-w <cpus>] [-N <n>] [-p] -L`; `-w`: workers spinning on these CPUs, over which the centroiders and `mvm` are split (same bits); `-N`: BLAS threads for `mvm` (default 1); `-p`: the time of each stage. `plugins:` CPU stage plugins (`daoCpuStages.h`). See `docs/source/cpu_pipeline.rst`. |
 
 ## Pixel calibration
 
@@ -143,6 +167,8 @@ correlation centroiders).
 | `daoNoisyPsfGenerator.py` | — | `/tmp/psf.im.shm` | Fixed 512×512 Gaussian PSF, randomly jittered each frame. No CLI args. |
 
 ## Real-time display (RTD)
+
+(Sources in `gui/display/`.)
 
 Standalone matplotlib scripts (as opposed to the PyQt5 apps in `gui/`); all
 read-only, no output SHM.

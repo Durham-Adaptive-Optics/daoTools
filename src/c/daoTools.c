@@ -4150,3 +4150,135 @@ void daoRtSetup(int rt_priority)
     daoProcessRtSetup(rt_priority);
     daoToolsEnableFTZ();
 }
+
+/*--------------------------------------------------------------------------*/
+/* daoCalIntensityNorm / daoCalIntensity, one frame (see daoTools.h). The code of the
+ * apps, moved here so that daoCpuPipeline gives the same results, bit for bit. */
+
+/* Gather the raw pixels listed in lut[] into a contiguous float buffer; the data-type
+ * switch is hoisted out of the per-pixel loop so each branch is a tight gather. */
+#define DAO_GATHER_RAW(MEMBER)                                  \
+    do {                                                        \
+        for (int k = 0; k < n; k++)                             \
+        {                                                       \
+            dst[k] = (float)raw->array.MEMBER[lut[k]];          \
+        }                                                       \
+    } while (0)
+
+static void daoCalGatherRaw(float *dst, const IMAGE *raw, const int *lut, int n)
+{
+    switch (raw->md[0].atype)
+    {
+        case _DATATYPE_UINT16: DAO_GATHER_RAW(UI16); break;
+        case _DATATYPE_FLOAT:  DAO_GATHER_RAW(F);    break;
+        case _DATATYPE_INT16:  DAO_GATHER_RAW(SI16); break;
+        case _DATATYPE_UINT8:  DAO_GATHER_RAW(UI8);  break;
+        case _DATATYPE_INT8:   DAO_GATHER_RAW(SI8);  break;
+        case _DATATYPE_UINT32: DAO_GATHER_RAW(UI32); break;
+        case _DATATYPE_INT32:  DAO_GATHER_RAW(SI32); break;
+        case _DATATYPE_UINT64: DAO_GATHER_RAW(UI64); break;
+        case _DATATYPE_INT64:  DAO_GATHER_RAW(SI64); break;
+        case _DATATYPE_DOUBLE: DAO_GATHER_RAW(D);    break;
+        default:
+            for (int k = 0; k < n; k++)
+            {
+                dst[k] = 0.0f;
+            }
+            break;
+    }
+}
+
+#undef DAO_GATHER_RAW
+
+void daoCalIntensityNormPack(IMAGE *ffShm, IMAGE *bgShm, IMAGE *refShm, IMAGE *illumPixShm,
+                             const int *lut, int n, float *w, float *bgp, float *refTerm, float *sumRef)
+{
+    float sum = 0.0f;
+    for (int k = 0; k < n; k++)
+    {
+        int   idx = lut[k];
+        int   il  = (illumPixShm[0].array.UI32[idx] == 1);
+        float ff  = ffShm[0].array.F[idx];
+        float ffe = (ff > 0.0f) ? ff : 0.0f;
+        bgp[k] = bgShm[0].array.F[idx];
+        w[k]   = il ? ffe : 0.0f;
+        if (il)
+        {
+            sum += refShm[0].array.F[idx];
+        }
+    }
+    float invSumRef = (sum > 0.0f) ? 1.0f / sum : 0.0f;
+    for (int k = 0; k < n; k++)
+    {
+        int   idx = lut[k];
+        float il  = (float)(illumPixShm[0].array.UI32[idx] == 1);
+        refTerm[k] = refShm[0].array.F[idx] * invSumRef * il;
+    }
+    *sumRef = sum;
+}
+
+float daoCalIntensityNormFrame(IMAGE *rawShm, const int *lut, int n, const float *w, const float *bgp,
+                               const float *refTerm, float *rawf, float *cal, float *out)
+{
+    daoCalGatherRaw(rawf, rawShm, lut, n);
+    // pass 1: calibrate; w is 0 outside the sub-aperture, so is cal: no branch in the sum
+    float sum = 0.0f;
+    for (int k = 0; k < n; k++)
+    {
+        float v = (rawf[k] - bgp[k]) * w[k];
+        cal[k]  = v;
+        sum    += v;
+    }
+    // pass 2: normalize, subtract the (self-normalized) reference
+    float invSum = (sum > 0.0f) ? 1.0f / sum : 0.0f;
+    for (int k = 0; k < n; k++)
+    {
+        out[k] = cal[k] * invSum - refTerm[k];
+    }
+    return sum;
+}
+
+float daoCalIntensityFrame(IMAGE *rawShm, IMAGE *ffShm, IMAGE *bgShm, IMAGE *refShm, IMAGE *illumPixShm,
+                           const int *lut, int n, float *cal, float *refBuf, float *out)
+{
+    int rawType = rawShm[0].md[0].atype;
+    // one raw pixel as float, for any data type
+    #define RAW_TO_FLOAT(shm, idx)                                          \
+        ( (rawType == _DATATYPE_UINT8)   ? (float)(shm).array.UI8[idx]  :  \
+          (rawType == _DATATYPE_INT8)    ? (float)(shm).array.SI8[idx]  :  \
+          (rawType == _DATATYPE_UINT16)  ? (float)(shm).array.UI16[idx] :  \
+          (rawType == _DATATYPE_INT16)   ? (float)(shm).array.SI16[idx] :  \
+          (rawType == _DATATYPE_UINT32)  ? (float)(shm).array.UI32[idx] :  \
+          (rawType == _DATATYPE_INT32)   ? (float)(shm).array.SI32[idx] :  \
+          (rawType == _DATATYPE_UINT64)  ? (float)(shm).array.UI64[idx] :  \
+          (rawType == _DATATYPE_INT64)   ? (float)(shm).array.SI64[idx] :  \
+          (rawType == _DATATYPE_FLOAT)   ? (shm).array.F[idx]           :  \
+          (rawType == _DATATYPE_DOUBLE)  ? (float)(shm).array.D[idx]    :  \
+          0.0f )
+    // pass 1: calibrate the valid pixels, sum over the sub-aperture pixels
+    float sum = 0.0f;
+    for (int k = 0; k < n; k++)
+    {
+        int idx  = lut[k];
+        float ff = ffShm[0].array.F[idx];
+        float bg = bgShm[0].array.F[idx];
+        float r = refShm[0].array.F[idx];
+        float raw = RAW_TO_FLOAT(rawShm[0], idx);
+        float v  = (ff > 0.0f) ? (raw - bg) * ff : 0.0f;
+        cal[k] = v;
+        refBuf[k] = r;
+        if (illumPixShm[0].array.UI32[idx] == 1)
+        {
+            sum += v;
+        }
+    }
+    #undef RAW_TO_FLOAT
+    // pass 2: normalize
+    float invSum = (sum > 0.0f) ? 1.0f / sum : 0.0f;
+    for (int k = 0; k < n; k++)
+    {
+        int idx = lut[k];
+        out[k] = (cal[k] - refBuf[k]) * invSum * (float)illumPixShm[0].array.UI32[idx];
+    }
+    return sum;
+}

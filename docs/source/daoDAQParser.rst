@@ -12,7 +12,7 @@ The parser requires Python 3.7+ and the following dependencies:
 
     pip install astropy numpy
 
-The parser is included with daoTools at ``/opt/dao/daoTools/apps/daoDAQParser.py``.
+The parser is included with daoTools at ``apps/daoDAQ/python/daoDAQParser.py``.
 
 
 Understanding daoDAQ Output Structure

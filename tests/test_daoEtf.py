@@ -215,7 +215,7 @@ def disp():
     from PyQt5.QtCore import QCoreApplication, QSettings
     from PyQt5.QtWidgets import QApplication
     QCoreApplication.setOrganizationName("dao-test")
-    spec = importlib.util.spec_from_file_location("daoEtfDisp", ROOT / "gui" / "daoEtfDisp.py")
+    spec = importlib.util.spec_from_file_location("daoEtfDisp", ROOT / "gui" / "optimization" / "daoEtfDisp.py")
     module = importlib.util.module_from_spec(spec)
     with patch.dict(sys.modules, {"dao": SimpleNamespace()}):
         spec.loader.exec_module(module)

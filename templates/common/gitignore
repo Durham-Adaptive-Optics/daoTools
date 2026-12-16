@@ -1,0 +1,12 @@
+# Waf build system: https://waf.io/
+.waf-*-*/
+.waf3-*-*/
+waf-*-*/
+waf3-*-*/
+.lock-waf_*_build
+
+build/
+config.h
+__pycache__/
+*.pyc
+.vscode

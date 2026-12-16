@@ -515,3 +515,74 @@ Lightweight Python RTD scripts that render SHM data to the terminal or a minimal
 
    * - ``daoPlotRTD.py``
      - General-purpose line-plot RTD for scalar SHM streams.
+
+
+Project Scaffolding
+-------------------
+
+daoNewPipeline.py
+~~~~~~~~~~~~~~~~~
+
+Generates a complete AO real-time pipeline project (pyramid or Shack-Hartmann
+WFS) from a short YAML description of the WFS and the DM, and optionally its
+OOPAO numerical twin. The project is made of generic daoTools programs only, so
+it builds, installs and runs at once, in simulation:
+
+.. code-block:: bash
+
+    daoNewPipeline.py --example shack_hartmann > myAos.yaml   # or --example pyramid
+    daoNewPipeline.py myAos.yaml -o ~/dev/myAos                # the pipeline and its twin (twin/)
+    cd ~/dev/myAos && waf configure --prefix=$DAOROOT && waf install
+    myAosStart                 # the pipeline, fed by the twin (--random: random frames, --sim: a camera)
+    myAos                      # the launchpad: everything from buttons
+
+The twin plays the bench in simulation: it reads the pipeline's DM command and
+writes the WFS frame and a science image, one step per command (one frame of delay,
+as a bench); its turbulence is controlled while it runs:
+
+.. code-block:: text
+
+      myAosTwinCtrl.py / myAosTwinSetAtm.py
+                 |  TwinAtmEnable, TwinAtmR0, TwinAtmWind, TwinAtmSeed
+                 v
+    +---------------- twin (OOPAO, tmux myAosTwin) ----------------+
+    |  atmosphere -> telescope -> DM -+-> WFS ----------------------+-- WfsRaw --> pipeline (myAosStart):
+    |                       ^         +-> science camera -----------+-- SciImg --> GUIs     WFS front -> I2M
+    +-----------------------|---------------------------------------+               -> integrator -> M2A
+                            |                                                       -> DM channels combiner
+                            +----------------------------- DmCmd <--------------------------------+
+
+Options: ``-o`` the output folder (its name is the project name), ``--name``,
+``--no-twin`` (without the twin, by default in ``<output>/twin``), ``--install-oopao
+pypi|github``, ``--no-install``, ``--git-init``,
+``--example pyramid|shack_hartmann``.
+
+The twin runs on OOPAO, installed apart. The generator checks that
+``python3`` can import it; if not, it prints the install commands
+(``python3 -m pip install oopao``, or from ``git+https://github.com/cheritier/OOPAO.git``)
+and, in a terminal, asks whether to run one; ``--install-oopao`` installs without
+asking, ``--no-install`` never offers. Nothing is installed silently.
+
+The chains, as ``daoTools`` programs when run one process per stage:
+
+- pyramid: ``daoCalIntensityNorm`` -> ``daoMvM`` (I2M) -> ``daoLeakyIntegrator``
+  (on the modes) -> ``daoMvM`` (M2A) -> ``daoShmCombiner`` (loop, pokes, flat,
+  disturbance);
+- Shack-Hartmann: ``daoPixelCalibrate`` -> ``daoComputeCentroidRelativeRef`` ->
+  ``daoMvM`` (I2M) -> ``daoLeakyIntegrator`` -> ``daoMvM`` (M2A) -> ``daoShmCombiner``.
+
+``<name>PipelineConfig.py`` describes the chain once; ``<name>Start`` runs it by
+default as one ``daoCpuPipeline`` process (the whole chain, the combiner as its
+``combine`` stage), or one process per stage (``--separate``, each MVM on the CPU
+or a GPU with ``--i2m-device gpu:N``), or with ``daoGpuPipeline``
+(``--gpu-pipeline N``: one CUDA graph per frame; ``--gpu-shm N``: one process per
+stage), each real-time process pinned to a CPU of its own (``daoRtPin``). The
+project comes with calibration scripts (background, reference, valid pixels or
+sub-apertures, interaction matrix, flat), PyQt GUIs built on ``daoAoWidgets`` and
+``daoAoCtrl.ui``, and ``daoToolsLib`` for the calibration maths. The templates
+are ``templates/common`` plus, over it, ``templates/pyramid`` or
+``templates/shack_hartmann`` (what is specific to the WFS).
+
+``waf install`` puts the templates in ``$DAOROOT/share/daoTools/templates``;
+``templates/README.md`` and each template's README document every script and
+option of a generated project.

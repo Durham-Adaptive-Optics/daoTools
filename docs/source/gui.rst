@@ -96,7 +96,7 @@ from the internet.
 daoShmTui
 ---------
 
-The SHM viewer in a terminal (Rust, ratatui, ``gui/daoShmTui``): over ssh, in tmux, without a
+The SHM viewer in a terminal (Rust, ratatui, ``gui/shm/daoShmTui``): over ssh, in tmux, without a
 display.
 
 .. code-block:: bash
@@ -117,8 +117,59 @@ a ``.npy``, create an SHM (through libdao, loaded at run time), start measuremen
 snapshots, run DAQ sessions. ``waf build install`` builds and installs it when
 ``cargo`` and ``rustc`` >= 1.75 are found (``waf configure --without-rust``: never); a failed cargo
 build only warns. Without ``--write``, read-only as daoShmWebViewer: the files are mapped
-read-only, no semaphore is taken, libdao is not loaded. ``?`` lists the keys;
-``gui/daoShmTui/README.md`` has the rest.
+read-only, no semaphore is taken, libdao is not loaded. ``W`` allows the writes while it runs
+(it asks first; ``W`` again: read-only). ``?`` lists the keys;
+``gui/shm/daoShmTui/README.md`` has the rest.
+
+
+daoShmViewerGpui
+----------------
+
+The SHM viewer as a native window drawn by the GPU (Rust, `GPUI <https://www.gpui.rs>`_ with
+the `gpui-kit <https://gpui-kit.com>`_ components, ``gui/shm/daoShmViewerGpui``).
+
+.. code-block:: bash
+
+    daoShmViewerGpui                  # the SHMs of /tmp
+    daoShmViewerGpui -d /tmp shIm     # select the first SHM whose path contains shIm
+
+daoShmTui's features with the mouse: the list of SHMs (shape, update rate; filter, sort) next to
+the selected one, live, as an image, a line, bars, a table or a value, with colour maps, scales,
+ranges and a locked range, rotation, flips, averages, a reference frame, a trend or histogram
+strip, cube slices and complex parts; on the image, wheel to zoom, drag to pan, click to pick a
+pixel, the value under the mouse, a line cut (the values along a segment drawn on the image) and
+x/y cuts (the row and column profiles beside the image, through the pixel under the mouse). Tabs: metadata, semaphores, quick record, SHM-to-SHM latency,
+snapshots, tmux, DAQ, writes (``--write``: set, random, edit, load ``.npy``, create; the large ones
+ask first; the "write" box, first in the toolbar or "allow writes" in the Write tab, allows or
+stops them while it runs), help. The SHM reading and the tools are the ones daoShmTui uses
+(``gui/shm/daoShmCore``, shared by the three Rust viewers).
+
+Optional: GPUI needs Rust >= 1.100 through rustup (the system Rust stays as it is) and the X11 /
+Wayland development files; ``waf configure`` builds it when it finds them and says what is
+missing otherwise (``--without-gpui``: never), ``install.sh --gpui`` installs them after asking.
+It runs in an X11 or Wayland session with a Vulkan driver (not over ``ssh -X``).
+``gui/shm/daoShmViewerGpui/README.md`` has the rest.
+
+
+daoShmViewerEgui
+----------------
+
+The same viewer on `egui <https://www.egui.rs>`_ (Rust, eframe, drawn with OpenGL,
+``gui/shm/daoShmViewerEgui``): the same options, list, views, image tools and tabs as
+daoShmViewerGpui, and the same SHM reading and tools (``gui/shm/daoShmCore``).
+
+.. code-block:: bash
+
+    daoShmViewerEgui                  # the SHMs of /tmp
+    daoShmViewerEgui --write shIm     # writes allowed, shIm selected
+
+The "write" box (first in the toolbar, also "allow writes" in the Write tab) allows or stops
+the writes while it runs, as ``--write``.
+
+Lighter than GPUI: no development package to build it (X11, Wayland and OpenGL are loaded
+when it starts), OpenGL 2.0 instead of Vulkan (a software renderer will do). It needs the same
+rustup toolchain (Rust >= 1.100); ``waf configure`` builds it when it finds it
+(``--without-egui``: never). ``gui/shm/daoShmViewerEgui/README.md`` has the rest.
 
 
 SHM Pipeline and Process Monitor
@@ -132,10 +183,10 @@ Run from the workspace root:
 
 .. code-block:: bash
 
-    python daoTools/gui/daoShmPipeline.py
-    python daoTools/gui/daoShmProcess.py
-    python daoTools/gui/daoShmProcess.py --qt
-    python daoTools/gui/daoShmProcess.py --once
+    python daoTools/gui/shm/daoShmPipeline.py
+    python daoTools/gui/shm/daoShmProcess.py
+    python daoTools/gui/shm/daoShmProcess.py --qt
+    python daoTools/gui/shm/daoShmProcess.py --once
 
 Both tools accept ``--directory`` to override the SHM directory. The default is ``/tmp`` on Linux and the current directory on Windows. The process tools use ``psutil`` for cross-platform process metadata; install it through ``daoTools/pyrequirements.txt``.
 

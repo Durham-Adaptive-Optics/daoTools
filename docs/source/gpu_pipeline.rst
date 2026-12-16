@@ -11,7 +11,7 @@ processes) keep working unchanged.
 Built only when CUDA is found (``daoGpuPipeline`` also needs yaml-cpp); see
 :ref:`gpu-pipeline-build`.
 
-Source: ``apps/daoGpuPipeline.cpp``, ``include/daoGpuStages.h``,
+Source: ``apps/pipeline/daoGpuPipeline.cpp``, ``include/daoGpuStages.h``,
 ``src/gpu/daoGpuStages.cu`` (``libdaoToolsGpu``).
 
 The same configuration also runs on the CPU, with ``daoCpuPipeline``
@@ -82,7 +82,7 @@ A YAML file lists the device, the trigger and the stages, in order:
       - mvm:       {in: /tmp/modesGained.im.shm, matrix: /tmp/m2a.im.shm, out: /tmp/dmResWf.im.shm}
 
 The whole list of stages and their keys is in the header of
-``apps/daoGpuPipeline.cpp``.
+``apps/pipeline/daoGpuPipeline.cpp``.
 
 
 Stages
@@ -152,6 +152,27 @@ parameters.
      - ``daoLeakyIntegrator``
      - ``in``, ``out`` (the state), ``loop``, ``gain``, ``leak``, optional ``enable``,
        ``offset``, ``modal`` (``-m``), ``keepPiston`` (``-P``), ``clip`` (``-c``, default 10)
+   * - ``combine`` (host, last)
+     - ``daoShmCombiner``
+     - ``out``, ``channels`` (a list), or ``nb`` (``<out>00`` .. ``<out>NN``, as
+       ``-S <out> <nb>``)
+
+``combine`` is not a GPU stage: the loop thread runs it on the host (host SHMs
+only) after the frame's outputs are published, so the M2A ``mvm`` writing a host
+SHM (the DM channel 00) and ``combine`` give the DM command without waking up a
+``daoShmCombiner`` process:
+
+.. code-block:: yaml
+
+      - mvm:     {in: /tmp/modesGained.im.shm, matrix: /tmp/m2a.im.shm, out: /tmp/dmCmd00.im.shm}
+      - combine: {out: /tmp/dmCmd.im.shm, channels: [/tmp/dmCmd00.im.shm, /tmp/dmCmd01.im.shm]}
+
+The sum is ``daoShmCombine``'s (the same values as ``daoShmCombiner``); the other
+channels, written by other processes, are read as they are after the frame (a
+change shows at the next frame, as with ``daoShmCombiner -m 0``). It is silent
+with the stage writing its first pipeline-written channel, whose ``cnt2`` it
+copies (else the first channel's). Combine steps come after every GPU stage, and
+not with ``-s``. The same stage runs in :doc:`cpu_pipeline`.
 
 With ``alpha > 0``, the correlation centroiders update their reference image
 after each frame is published (off the critical path), as the ``-a`` option of
@@ -293,4 +314,4 @@ optionally, ``post`` (work after the frame is published). Its data SHMs are
 *ports* (``daoGpuPortInit``): a device pointer on a GPU SHM, a mapped host SHM
 or a device buffer. See ``include/daoGpuStages.h`` and the existing stages in
 ``src/gpu/daoGpuStages.cu``; new stage types are added to the list in
-``apps/daoGpuPipeline.cpp``.
+``apps/pipeline/daoGpuPipeline.cpp``.
