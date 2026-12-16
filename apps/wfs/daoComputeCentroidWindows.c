@@ -34,7 +34,8 @@ static void endme(int sig)
 }
 
 static const char *methods[] = {"correlation", "cog", "correlationNormalized"};
-static const char *peaks[] = {"max", "parabola", "barycenter", "barycenterThreshold", "barycenterThresholdWeighted"};
+static const char *peaks[] = {"max", "parabola", "barycenter", "barycenterThreshold", "barycenterThresholdWeighted",
+                              "barycenterThresholdHistogram"};
 
 static int lookup(const char *name, const char **names, int n)
 {
@@ -61,7 +62,9 @@ static void ShowHelp(void)
     printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
     printf("   -m <method>      correlation (default) | correlationNormalized | cog\n");
     printf("   -p <estimator>   max | parabola (correlation default) | barycenter | barycenterThreshold\n");
-    printf("                    (cog default) | barycenterThresholdWeighted\n");
+    printf("                    (cog default) | barycenterThresholdWeighted | barycenterThresholdHistogram\n");
+    printf("                    (every value above max - (floor(max - min) - floor(v - min)), v the\n");
+    printf("                    (N+1)-th largest, weighted by value minus it: an IDL unit histogram)\n");
     printf("   -f <shm>         minimum flux SHM (1 value): a window with less light (the sum of its\n");
     printf("                    raw pixels) gets slopes (0, 0); without -f: no minimum\n");
     printf("   -s <semNb>       a fixed semaphore to wait on (default: one of its own)\n");
@@ -188,8 +191,9 @@ static void DecodeArgs(int argc, char **argv)
                 }
                 break;
             case 'p':
-                if ((peak = lookup(daoToolsArgValue(&argc, &argv, str), peaks, 5)) < 0) {
-                    daoError("-p: max, parabola, barycenter, barycenterThreshold or barycenterThresholdWeighted\n");
+                if ((peak = lookup(daoToolsArgValue(&argc, &argv, str), peaks, 6)) < 0) {
+                    daoError("-p: max, parabola, barycenter, barycenterThreshold, barycenterThresholdWeighted or "
+                            "barycenterThresholdHistogram\n");
                     exit(2);
                 }
                 break;

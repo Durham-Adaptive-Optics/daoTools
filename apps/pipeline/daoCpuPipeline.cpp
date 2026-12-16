@@ -805,12 +805,14 @@ static Stage makeStage(Pipeline &p, const std::string &type, const YAML::Node &a
         static const std::map<std::string, int> peaks = {
             {"max", DAO_PEAK_MAX}, {"parabola", DAO_PEAK_PARABOLA}, {"barycenter", DAO_PEAK_BARYCENTER},
             {"barycenterThreshold", DAO_PEAK_BARYCENTER_THRESHOLD},
-            {"barycenterThresholdWeighted", DAO_PEAK_BARYCENTER_THRESHOLD_WEIGHTED}};
+            {"barycenterThresholdWeighted", DAO_PEAK_BARYCENTER_THRESHOLD_WEIGHTED},
+            {"barycenterThresholdHistogram", DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM}};
         std::string m = a["method"] ? a["method"].as<std::string>() : "correlation";
         std::string k = a["peak"] ? a["peak"].as<std::string>() : (m == "cog" ? "barycenterThreshold" : "parabola");
         if (!methods.count(m) || !peaks.count(k))
             throw std::runtime_error(type + ": method correlation | correlationNormalized | cog, peak max | "
-                                     "parabola | barycenter | barycenterThreshold | barycenterThresholdWeighted");
+                                     "parabola | barycenter | barycenterThreshold | barycenterThresholdWeighted | "
+                                     "barycenterThresholdHistogram");
         int method = methods.at(m), peak = peaks.at(k);
         IMAGE *table = shm("table"), *refImage = optShm("refImage"), *thr = shm("threshold"),
               *mf = optShm("minFlux");

@@ -98,11 +98,44 @@ static float kthLargest(float *v, int n, int k)
  *   DAO_PEAK_BARYCENTER_THRESHOLD          the nKeep largest, weight = its value
  *   DAO_PEAK_BARYCENTER_THRESHOLD_WEIGHTED the nKeep largest, weight = value minus the
  *                                          (nKeep+1)-th largest (the first one left out)
+ *   DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM every sample above t, weight = value - t, where
+ *                                          t = max - (floor(max - min) - floor(v - min)), v the
+ *                                          (nKeep+1)-th largest: the threshold an IDL histogram()
+ *                                          of unit bins from the minimum gives, counted from the
+ *                                          top until nKeep+1 values are reached. t is v
+ *                                          moved onto the grid max - integer (|t - v| < 1), and
+ *                                          the number of samples kept follows (no tie cut)
  * nKeep <= 0 or >= n keeps every sample (weighted: by its value). Ties at the cut are kept
  * in order until nKeep is reached. Returns 0 when the weights sum to 0 (no information). */
 static int barycenter(const float *v, const float *x, const float *y, int n, int nKeep, int peak,
                       float *scratch, float *bx, float *by)
 {
+    if (peak == DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM && nKeep > 0 && nKeep < n) {
+        /* t in double from the float values, then float; the weights v - t in float
+         * (max(v, t) - t), summed in double */
+        float vMin = v[0], vMax = v[0];
+        for (int k = 1; k < n; ++k) {
+            if (v[k] < vMin) vMin = v[k];
+            if (v[k] > vMax) vMax = v[k];
+        }
+        memcpy(scratch, v, (size_t)n * sizeof *v);
+        const double vN = kthLargest(scratch, n, nKeep);           /* the (nKeep+1)-th */
+        const float t = (float)((double)vMax - (floor((double)vMax - vMin) - floor(vN - vMin)));
+        double sw = 0.0, sx = 0.0, sy = 0.0;
+        for (int k = 0; k < n; ++k) {
+            if (!(v[k] > t))
+                continue;
+            const double w = (double)(v[k] - t);
+            sw += w;
+            sx += w * x[k];
+            sy += w * y[k];
+        }
+        if (sw == 0.0)
+            return 0;
+        *bx = (float)(sx / sw);
+        *by = (float)(sy / sw);
+        return 1;
+    }
     float cut = -INFINITY, base = 0.0f;
     int ties = n;                                     /* values equal to cut still to keep */
     if (peak != DAO_PEAK_BARYCENTER && nKeep > 0 && nKeep < n) {
@@ -162,7 +195,7 @@ int_fast8_t daoCentroidWindowsCheck(const float *table, int nWin, int imageSizeX
                  method);
         return DAO_ERROR;
     }
-    if (peak < DAO_PEAK_MAX || peak > DAO_PEAK_BARYCENTER_THRESHOLD_WEIGHTED
+    if (peak < DAO_PEAK_MAX || peak > DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM
         || (method == DAO_WINDOWS_COG && (peak == DAO_PEAK_MAX || peak == DAO_PEAK_PARABOLA))) {
         daoError("daoCentroidWindows: estimator %d does not apply to this method (a centre of gravity "
                  "takes a barycentre)\n", peak);

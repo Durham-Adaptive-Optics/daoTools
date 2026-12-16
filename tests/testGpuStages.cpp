@@ -626,9 +626,10 @@ int main(int argc, char **argv)
         touch(img); touch(table); touch(refs); touch(thr);
         std::vector<float> cpu(3 * nWin);
         const char *mname[] = {"correlation", "cog", "correlationNormalized"};
-        const char *pname[] = {"max", "parabola", "barycenter", "barycenterThreshold", "barycenterThresholdWeighted"};
+        const char *pname[] = {"max", "parabola", "barycenter", "barycenterThreshold", "barycenterThresholdWeighted",
+                               "barycenterThresholdHistogram"};
         for (int method : {DAO_WINDOWS_CORRELATION, DAO_WINDOWS_CORRELATION_NORMALIZED, DAO_WINDOWS_COG})
-            for (int pk = DAO_PEAK_MAX; pk <= DAO_PEAK_BARYCENTER_THRESHOLD_WEIGHTED; pk++) {
+            for (int pk = DAO_PEAK_MAX; pk <= DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM; pk++) {
                 if (method == DAO_WINDOWS_COG && pk < DAO_PEAK_BARYCENTER)
                     continue;
                 daoCentroidWindows(img->array.F, n, n, table->array.F, nWin, refs->array.F, refW, refH, method, pk,

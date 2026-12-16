@@ -1919,7 +1919,8 @@ extern "C" daoGpuStage *daoGpuCentroidCorrelationFFTCreate(daoGpuPort *in, IMAGE
 #define WIN_MAX_SEARCH 8                             /* DAO_CENTROID_CORR_MAX_SEARCH_RANGE */
 #define WIN_MAX_PIXELS 4096                          /* DAO_WINDOW_MAX_PIXELS */
 enum { WIN_CORRELATION = 0, WIN_COG = 1, WIN_CORRELATION_NORMALIZED = 2 };
-enum { WIN_PEAK_MAX, WIN_PEAK_PARABOLA, WIN_PEAK_BARY, WIN_PEAK_BARY_THRESHOLD, WIN_PEAK_BARY_THRESHOLD_WEIGHTED };
+enum { WIN_PEAK_MAX, WIN_PEAK_PARABOLA, WIN_PEAK_BARY, WIN_PEAK_BARY_THRESHOLD, WIN_PEAK_BARY_THRESHOLD_WEIGHTED,
+       WIN_PEAK_BARY_THRESHOLD_HISTOGRAM };
 
 /* the window's geometry, as daoToolsWindows.c windowGeometry(); 0: it does not fit */
 static __host__ __device__ int winGeometry(const float *row, int imW, int imH, int refW, int refH, int method,
@@ -1979,6 +1980,16 @@ static __device__ int winBarycenter(float *v, int *ix, int n, int P, int nKeep, 
         keep = nKeep;
         if (peak == WIN_PEAK_BARY_THRESHOLD_WEIGHTED)
             base = v[nKeep];                               /* the first one left out */
+        else if (peak == WIN_PEAK_BARY_THRESHOLD_HISTOGRAM) {
+            /* t = max - (floor(max - min) - floor(v - min)), v the (nKeep+1)-th largest, in
+             * double then float as daoToolsWindows.c; every value above t, weight value - t
+             * (sorted: the first `keep`) */
+            const double vMax = v[0], vMin = v[n - 1];
+            base = (float) (vMax - (floor(vMax - vMin) - floor((double) v[nKeep] - vMin)));
+            keep = 0;
+            while (keep < n && v[keep] > base)
+                keep++;
+        }
     } else {
         for (int i = threadIdx.x; i < n; i += blockDim.x)
             ix[i] = i;
@@ -2243,7 +2254,7 @@ extern "C" daoGpuStage *daoGpuCentroidWindowsCreate(daoGpuPort *in, IMAGE *table
         daoError("centroidWindows: method %d unknown\n", method);
         return NULL;
     }
-    if (peak < WIN_PEAK_MAX || peak > WIN_PEAK_BARY_THRESHOLD_WEIGHTED
+    if (peak < WIN_PEAK_MAX || peak > WIN_PEAK_BARY_THRESHOLD_HISTOGRAM
         || (method == WIN_COG && peak < WIN_PEAK_BARY)) {
         daoError("centroidWindows: estimator %d does not apply (a centre of gravity takes a barycentre)\n", peak);
         return NULL;

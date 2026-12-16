@@ -147,7 +147,9 @@ parameters.
      - ``in``, ``table``, ``threshold``, ``out``, ``refImage`` (not for ``cog``), optional
        ``minFlux``, ``method`` (``correlation`` | ``correlationNormalized`` | ``cog``),
        ``peak`` (``max`` | ``parabola`` | ``barycenter`` | ``barycenterThreshold`` |
-       ``barycenterThresholdWeighted``)
+       ``barycenterThresholdWeighted`` | ``barycenterThresholdHistogram``: every value above
+       ``t = max - (floor(max - min) - floor(v - min))``, ``v`` the (N+1)-th largest,
+       weighted by value minus ``t``, the threshold of an IDL histogram of unit bins)
    * - ``leakyIntegrator``
      - ``daoLeakyIntegrator``
      - ``in``, ``out`` (the state), ``loop``, ``gain``, ``leak``, optional ``enable``,

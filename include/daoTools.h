@@ -384,6 +384,11 @@ int_fast8_t daoCentroidSpotsCorrelation(float *image,
 #define DAO_PEAK_BARYCENTER_THRESHOLD          3 /* the N largest values, weighted by themselves */
 #define DAO_PEAK_BARYCENTER_THRESHOLD_WEIGHTED 4 /* the N largest, weighted by value minus the
                                                     (N+1)-th largest */
+#define DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM 5 /* every value above t, weighted by value - t, with
+                                                    t = max - (floor(max - min) - floor(v - min)),
+                                                    v the (N+1)-th largest: the threshold of an
+                                                    IDL histogram() of unit bins from the
+                                                    minimum, counted from the top to N+1 */
 
 /* Check a window table against the image and the reference stack (refW x refH per
  * window): DAO_ERROR with the reason when a window does not fit (its slopes would be

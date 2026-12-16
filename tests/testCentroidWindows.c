@@ -113,13 +113,17 @@ int main(void)
         check("table check: 5 rectangular windows fit",
               daoCentroidWindowsCheck(table, 5, n, n, refW, refH, DAO_WINDOWS_CORRELATION, DAO_PEAK_PARABOLA)
               == DAO_SUCCESS, "%g%g", 0, 0);
-        const char *names[] = {"max", "parabola", "barycenter", "barycenter_threshold", "barycenter_threshold_weighted"};
-        const double tol[] = {0.0, 0.05, 1.5, 0.3, 0.3};             /* the simple barycentre is biased
+        const char *names[] = {"max", "parabola", "barycenter", "barycenter_threshold", "barycenter_threshold_weighted",
+                               "barycenter_threshold_histogram"};
+        const double tol[] = {0.0, 0.05, 1.5, 0.3, 0.3, 0.3};        /* the simple barycentre is biased
                                                                         towards the map's centre */
         (void)tol;
-        for (int p = DAO_PEAK_MAX; p <= DAO_PEAK_BARYCENTER_THRESHOLD_WEIGHTED; p++) {
-            daoCentroidWindows(img, n, n, table, 5, tpl, refW, refH, DAO_WINDOWS_CORRELATION_NORMALIZED, p, 0.0f,
-                               0.0f, out);
+        for (int p = DAO_PEAK_MAX; p <= DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM; p++) {
+            /* the histogram threshold takes unit bins: on the plain product (values >> 1), not on
+             * the normalised correlation (in [-1, 1]) */
+            const int hist = p == DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM;
+            daoCentroidWindows(img, n, n, table, 5, tpl, refW, refH,
+                               hist ? DAO_WINDOWS_CORRELATION : DAO_WINDOWS_CORRELATION_NORMALIZED, p, 0.0f, 0.0f, out);
             double worst = 0, diff = 0;
             for (int k = 0; k < 5; k++) {
                 worst = fmax(worst, fmax(fabs(out[k] - sx), fabs(out[5 + k] - sy)));
@@ -142,7 +146,7 @@ int main(void)
                                 double v = img[(y0 + dy + i) * n + x0 + dx + j];
                                 si += v; sii += v * v; sit += v * t[i * refW + j];
                             }
-                        double c = (sit - si * ts / (w * h)) / sqrt((sii - si * si / (w * h)) * tv);
+                        double c = hist ? sit : (sit - si * ts / (w * h)) / sqrt((sii - si * si / (w * h)) * tv);
                         map[dy + ry][dx + rx] = c;
                         if (c > map[by + ry][bx + rx]) { bx = dx; by = dy; }
                     }
@@ -171,6 +175,12 @@ int main(void)
                                 s0 = vx[a]; vx[a] = vx[b]; vx[b] = s0; s0 = vy[a]; vy[a] = vy[b]; vy[b] = s0;
                             }
                     double base = p == DAO_PEAK_BARYCENTER_THRESHOLD_WEIGHTED && keep < m ? v[keep] : 0;
+                    if (hist && keep < m) {           /* t = max - (floor(max - min) - floor(v_N+1 - min)) */
+                        base = v[0] - (floor(v[0] - v[m - 1]) - floor(v[keep] - v[m - 1]));
+                        keep = 0;
+                        while (keep < m && v[keep] > base)
+                            keep++;
+                    }
                     double sw = 0, swx = 0, swy = 0;
                     for (int a = 0; a < keep; a++) { sw += v[a] - base; swx += (v[a] - base) * vx[a]; swy += (v[a] - base) * vy[a]; }
                     ex = swx / sw; ey = swy / sw;
@@ -178,11 +188,13 @@ int main(void)
                 diff = fmax(diff, fmax(fabs(out[k] - ex), fabs(out[5 + k] - ey)));
             }
             char what[96];
-            snprintf(what, sizeof what, "normalised, %s: = the estimator recomputed", names[p]);
+            snprintf(what, sizeof what, "%s, %s: = the estimator recomputed", hist ? "product" : "normalised", names[p]);
             check(what, diff <= 1e-4, "max |diff| %.2g px%.0g", diff, 0);
-            snprintf(what, sizeof what, "normalised, %s: shift (3, -2) found", names[p]);
+            snprintf(what, sizeof what, "%s, %s: shift (3, -2) found", hist ? "product" : "normalised", names[p]);
             if (p == DAO_PEAK_BARYCENTER)                  /* every value of the map: pulled to its centre */
                 printf("%-62s INFO  max |error| %.3f px (a centre of mass of the whole map)\n", what, worst);
+            else if (hist)                                 /* the product peaks on bright parts */
+                printf("%-62s INFO  max |error| %.3f px (plain product)\n", what, worst);
             else
                 check(what, worst <= (p == DAO_PEAK_MAX ? 0.0 : 0.5), "max |error| %.3f px%.0g", worst, 0);
         }
@@ -240,9 +252,10 @@ int main(void)
                                  + 2.0f * frand();             /* a little background noise */
         float table[DAO_WINDOW_COLS], out[3];
         row(table, 20, 20, 20, 16, 0, 0, 0, 0, 25);
-        const char *names[] = {"", "", "barycenter", "barycenter_threshold (N 25)", "barycenter_threshold_weighted (N 25)"};
-        const double tol[] = {0, 0, 0.6, 0.05, 0.05};             /* the simple one: biased by the background */
-        for (int p = DAO_PEAK_BARYCENTER; p <= DAO_PEAK_BARYCENTER_THRESHOLD_WEIGHTED; p++) {
+        const char *names[] = {"", "", "barycenter", "barycenter_threshold (N 25)", "barycenter_threshold_weighted (N 25)",
+                               "barycenter_threshold_histogram (N 25)"};
+        const double tol[] = {0, 0, 0.6, 0.05, 0.05, 0.05};      /* the simple one: biased by the background */
+        for (int p = DAO_PEAK_BARYCENTER; p <= DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM; p++) {
             daoCentroidWindows(img, n, n, table, 1, NULL, 0, 0, DAO_WINDOWS_COG, p, -1e30f, 0.0f, out);
             double err = fmax(fabs(out[0] - (px - 20)), fabs(out[1] - (py - 20)));
             char what[96];
@@ -250,6 +263,55 @@ int main(void)
             check(what, err <= tol[p], "error %.3f px (tolerance %.2f)", err, tol[p]);
         }
         free(img);
+    }
+
+    /* ---- 4. barycenterThresholdHistogram = the IDL histogram threshold, built literally:
+     * a = histogram(v) (unit bins from the minimum), b = total(reverse(a), /cumulative),
+     * t = max - min(where(b GE N+1)); every value above t, weighted by value - t. On centre of
+     * gravity windows (the samples are the pixels): real-valued and integer maps with ties. */
+    {
+        const int w = 7, h = 7, n = w * h, N = 8;
+        float img[7 * 7], table[DAO_WINDOW_COLS], out[3];
+        row(table, 3, 3, w, h, 0, 0, 0, 0, N);
+        double worst = 0;
+        int trials = 0;
+        for (int trial = 0; trial < 2000; trial++) {
+            const double scale = pow(10.0, -1.0 + 6.0 * frand());
+            for (int i = 0; i < n; i++) {
+                img[i] = (float)(scale * frand());
+                if (trial % 3 == 0)
+                    img[i] = roundf(img[i] / (float)(scale > 50 ? scale / 50 : 1));   /* small integers: ties */
+            }
+            float vmin = img[0], vmax = img[0];
+            for (int i = 1; i < n; i++) { vmin = fminf(vmin, img[i]); vmax = fmaxf(vmax, img[i]); }
+            const long nb = (long)floor((double)vmax - vmin) + 1;
+            if (nb > 2000000)
+                continue;
+            long *hist = calloc((size_t)nb, sizeof *hist);
+            for (int i = 0; i < n; i++)
+                hist[(long)floor((double)img[i] - vmin)]++;
+            long cum = 0, k = -1;
+            for (long r = 0; r < nb && k < 0; r++) {             /* reverse(a), cumulated */
+                cum += hist[nb - 1 - r];
+                if (cum >= N + 1)
+                    k = r;
+            }
+            free(hist);
+            const float t = (float)((double)vmax - k);
+            double sw = 0, sx = 0, sy = 0;
+            for (int i = 0; i < n; i++)
+                if (img[i] > t) {
+                    double wt = (double)(img[i] - t);
+                    sw += wt; sx += wt * (i % w); sy += wt * (i / w);
+                }
+            daoCentroidWindows(img, w, h, table, 1, NULL, 0, 0, DAO_WINDOWS_COG,
+                               DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM, -1e30f, 0.0f, out);
+            double ex = sw > 0 ? sx / sw - 3 : 0, ey = sw > 0 ? sy / sw - 3 : 0;
+            worst = fmax(worst, fmax(fabs(out[0] - ex), fabs(out[1] - ey)));
+            trials++;
+        }
+        check("histogram threshold = the IDL unit histogram (real + integer maps)", worst <= 1e-5,
+              "max |diff| %.2g px over %.0f maps", worst, (double)trials);
     }
 
     printf("%s: %d failure(s)\n", failures ? "FAILED" : "ALL PASSED", failures);
