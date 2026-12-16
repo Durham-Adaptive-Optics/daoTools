@@ -472,6 +472,24 @@ int_fast8_t daoToolsShmSubstractExtractNormImage(IMAGE* inAShm,
                                             IMAGE* maskShm,
                                             IMAGE* outShm);
 
+/* daoCalIntensityNorm / daoCalIntensity, one frame: calibrate (bg/ff), extract the n
+ * valid pixels (lut: their indices in the image, ascending) and normalize, into out[n].
+ * The apps and daoCpuPipeline call these: the same results, bit for bit.
+ *
+ * daoCalIntensityNorm: pack once (again when ff, bg, ref or illumPix change):
+ *   w = ff > 0 ? ff : 0 (0 outside illumPix), bgp = bg, refTerm = ref * illum / sum(ref * illum)
+ * (sumRef: that sum), then each frame
+ *   out = (raw - bgp) * w / sum((raw - bgp) * w) - refTerm
+ * using rawf and cal (n floats each) as scratch; returns the sum. */
+void daoCalIntensityNormPack(IMAGE *ffShm, IMAGE *bgShm, IMAGE *refShm, IMAGE *illumPixShm,
+                             const int *lut, int n, float *w, float *bgp, float *refTerm, float *sumRef);
+float daoCalIntensityNormFrame(IMAGE *rawShm, const int *lut, int n, const float *w, const float *bgp,
+                               const float *refTerm, float *rawf, float *cal, float *out);
+/* daoCalIntensity: out = (cal - ref) / sum(cal * illum) * illum, cal = ff > 0 ? (raw - bg) * ff : 0,
+ * the maps read in place; cal and refBuf: n floats of scratch. Returns the sum. */
+float daoCalIntensityFrame(IMAGE *rawShm, IMAGE *ffShm, IMAGE *bgShm, IMAGE *refShm, IMAGE *illumPixShm,
+                           const int *lut, int n, float *cal, float *refBuf, float *out);
+
 /* Enable flush-to-zero / denormals-are-zero on the calling thread. Call once at
  * RT app start-up to avoid subnormal-FP microcode stalls in the hot loop. */
 void daoToolsEnableFTZ(void);

@@ -91,6 +91,27 @@ Constants:
 - ``FILTER_ORDER`` = 3 — IIR filter order
 
 
+Intensity Calibration
+~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: c
+
+    void daoCalIntensityNormPack(IMAGE *ff, IMAGE *bg, IMAGE *ref, IMAGE *illumPix,
+                                 const int *lut, int n, float *w, float *bgp, float *refTerm,
+                                 float *sumRef);
+    float daoCalIntensityNormFrame(IMAGE *raw, const int *lut, int n, const float *w,
+                                   const float *bgp, const float *refTerm, float *rawf,
+                                   float *cal, float *out);
+    float daoCalIntensityFrame(IMAGE *raw, IMAGE *ff, IMAGE *bg, IMAGE *ref, IMAGE *illumPix,
+                               const int *lut, int n, float *cal, float *refBuf, float *out);
+
+One frame of ``daoCalIntensityNorm`` / ``daoCalIntensity`` on the ``n`` valid
+pixels listed in ``lut``: calibrate, extract and normalize into ``out``. The
+applications and ``daoCpuPipeline`` call them, so they give the same bits.
+``daoCalIntensityNormPack`` prepares the flat, background and normalized
+reference terms (again when ``ff``, ``bg``, ``ref`` or ``illumPix`` change).
+
+
 CPU Stage Plugins
 -----------------
 

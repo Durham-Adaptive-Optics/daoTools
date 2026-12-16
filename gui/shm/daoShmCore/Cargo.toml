@@ -1,0 +1,15 @@
+[package]
+name = "daoShmCore"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "DAO shared memories for the Rust viewers: reading, colour maps, libdao writes, tools"
+license = "MIT"
+
+[lib]
+name = "dao_shm"
+path = "src/lib.rs"
+
+[dependencies]
+memmap2 = "0.9"
+libc = "0.2"
