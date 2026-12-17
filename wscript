@@ -214,6 +214,8 @@ def build(bld):
 	for file in glob.glob('apps/**/*.py', recursive=True) + glob.glob('gui/**/*.py', recursive=True):
 		if '/python/' not in file and '/daoShmTui/' not in file:
 			bld.install_files(bld.env.PREFIX+'/bin', file, chmod=0o0755, relative_trick=False)
+	# daoShmViewer: starts one of the SHM viewers (-py, -egui, -gpui, -tui, -web)
+	bld.install_files(bld.env.PREFIX+'/bin', 'gui/shm/daoShmViewer', chmod=0o0755, relative_trick=False)
 	for file in glob.glob('gui/**/*.ui', recursive=True) + glob.glob('apps/daoDAQ/gui/*.ui'):
 		bld.install_files(bld.env.PREFIX+'/data', file, relative_trick=False)
 	# daoShmWebViewer.py's page

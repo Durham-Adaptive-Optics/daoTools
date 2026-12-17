@@ -6,6 +6,24 @@ daoTools includes a suite of **PyQt5** GUI applications for real-time monitoring
 Source: ``gui/``
 
 
+Choosing an SHM viewer
+----------------------
+
+``daoShmViewer`` starts one of the SHM viewers; the options after the choice go to it.
+
+.. code-block:: bash
+
+    daoShmViewer                  # daoShmViewer.py (PyQt), the default
+    daoShmViewer -egui --write    # daoShmViewerEgui, writes allowed
+    daoShmViewer -gpui            # daoShmViewerGpui
+    daoShmViewer -tui             # daoShmTui
+    daoShmViewer -web --port 8090 # daoShmWebViewer.py
+    daoShmViewer -egui -h         # the help of daoShmViewerEgui
+
+``DAO_SHM_VIEWER`` (``py``, ``egui``, ``gpui``, ``tui`` or ``web``) changes the default. The
+Rust viewers are there when waf built them (``waf configure`` says what is missing).
+
+
 daoShmViewer
 ------------
 
@@ -22,12 +40,39 @@ Features:
 - Start / Stop / Finish DAQ sessions without leaving the viewer
 - Frame statistics overlay (mean, min, max, frame count)
 - Configurable colour maps and display scaling
+- System tab: cores, real-time and pinned threads, GPUs (see below)
 - Dark by default (``--light`` for light mode)
 
 SHM Latency tab
 ~~~~~~~~~~~~~~~~
 
 Pick any two SHMs from the existing file list, then Start: this launches the real ``daoTimeDiff`` binary in its own named ``tmux`` session (it waits on a semaphore of its own, so it never takes frames from the pipeline's readers). The tab does not re-measure anything itself — it purely reads ``daoTimeDiff``'s own ``Array``/``Avg``/``Rms`` SHMs and renders a small scatter plot (with AVG/RMS reference lines) plus a histogram. Stop kills the tmux session.
+
+System tab
+~~~~~~~~~~
+
+What the machine is doing, read once a second while the tab is shown (``libdaoSysInfo``,
+``daoSysInfo.h``; the same tab in daoShmTui, daoShmViewerGpui and daoShmViewerEgui):
+
+- the cores as load bars; isolated cores (``isolcpus``) are marked ``i``, ``nohz_full`` ones ``n``;
+- the threads, busiest first: real-time (SCHED_FIFO / RR) or pinned (allowed on half the cores
+  or fewer) by default, real-time only or all on demand, the kernel's threads on demand; their
+  core, the cores they may run on, policy and priority, load, involuntary context switches a
+  second and migrations;
+- the NVIDIA GPUs (NVML, loaded at run time): utilisation, memory, temperature, SM clock,
+  power, why the clocks are lowered.
+
+Only the pinned real-time threads (not the kernel's) are judged: in red when they are
+preempted (involuntary context switches: something else ran on their core), in amber when
+another thread used more than 5 % of their core. Linux only (``/proc``, ``/sys``); elsewhere
+the tab says it is unavailable. ``daoSysInfo.py`` gives the same readings in Python, and
+``python daoSysInfo.py`` prints them as a table.
+
+**save** (``s`` in daoShmTui) writes the last reading as JSON in ``$DAODATA`` (or the current
+directory), ``daoSysInfo_<host>_<YYYYmmdd_HHMMSS>.json``: the host, the time, the summary, the
+cores, the GPUs and every thread (the kernel's too) with its note, one per line, easy to compare
+with ``diff``. ``python daoSysInfo.py --save [FILE]`` does the same from a shell (a reading
+over one second).
 
 
 daoShmWebViewer
@@ -139,7 +184,7 @@ ranges and a locked range, rotation, flips, averages, a reference frame, a trend
 strip, cube slices and complex parts; on the image, wheel to zoom, drag to pan, click to pick a
 pixel, the value under the mouse, a line cut (the values along a segment drawn on the image) and
 x/y cuts (the row and column profiles beside the image, through the pixel under the mouse). Tabs: metadata, semaphores, quick record, SHM-to-SHM latency,
-snapshots, tmux, DAQ, writes (``--write``: set, random, edit, load ``.npy``, create; the large ones
+snapshots, tmux, DAQ, system (cores, threads, GPUs: see the System tab above), writes (``--write``: set, random, edit, load ``.npy``, create; the large ones
 ask first; the "write" box, first in the toolbar or "allow writes" in the Write tab, allows or
 stops them while it runs), help. The SHM reading and the tools are the ones daoShmTui uses
 (``gui/shm/daoShmCore``, shared by the three Rust viewers).

@@ -711,7 +711,7 @@ impl App {
                 self.say(format!("{} frames per second at most", self.fps));
             }
             KeyCode::Char('w') => self.save(),
-            KeyCode::Char(d @ '1'..='7') => {
+            KeyCode::Char(d @ '1'..='8') => {
                 self.tab = crate::tabs::TABS[(d as u8 - b'1') as usize].0;
                 self.last_info = Instant::now() - Duration::from_secs(10);
             }

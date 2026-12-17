@@ -43,6 +43,18 @@ bld.shlib(
 	name   = 'daoTools',
 	vnum   = '0.0.1')
 
+# daoSysInfo (daoSysInfo.h): the cores, the threads and the GPUs, read on demand by the
+# viewers (ctypes, Rust). Linux (/proc); no libdao, NVML loaded at run time.
+if platform.system() == "Linux":
+	bld.shlib(
+		source = ['c/daoSysInfo.c'],
+		includes = '../include',
+		cflags = ['-O2', '-Wall', '-Wextra', '-pipe', '-fdiagnostics-color=auto', '-fstack-protector'],
+		ldflags = ['-ldl'],
+		target = 'daoSysInfo',
+		name   = 'daoSysInfo',
+		vnum   = '0.0.1')
+
 # GPU stages (daoGpuStages.h), used by daoGpuPipeline: only with CUDA.
 # Built for the GPUs of this host (-arch=native, like -march=native above); when
 # none is visible (no driver loaded), for every current architecture instead,
