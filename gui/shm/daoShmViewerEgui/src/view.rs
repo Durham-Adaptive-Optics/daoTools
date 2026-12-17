@@ -266,6 +266,8 @@ pub struct Viewer {
     pub daq_io: String,
     pub daq_state: Arc<Mutex<(Option<String>, String)>>,
     pub daq_polling: bool,
+    /// the System tab: libdaoSysInfo, loaded when the tab is first shown
+    pub sys: crate::sysinfo::Monitor,
     pub w_value: String,
     pub w_random: String,
     pub w_npy: String,
@@ -382,6 +384,7 @@ impl Viewer {
             daq_io: format!("{cwd}/daq.yaml"),
             daq_state: Arc::new(Mutex::new((None, String::new()))),
             daq_polling: false,
+            sys: crate::sysinfo::Monitor::default(),
             w_value: "0".into(),
             w_random: "0 1".into(),
             w_npy: String::new(),
@@ -1290,7 +1293,11 @@ impl Viewer {
 impl eframe::App for Viewer {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.tick();
-        let tab_height = if self.tab == crate::tools_ui::Tab::Latency { 340.0 } else { 270.0 };
+        let tab_height = match self.tab {
+            crate::tools_ui::Tab::Latency => 340.0,
+            crate::tools_ui::Tab::System => 420.0,
+            _ => 270.0,
+        };
         egui::Panel::bottom("tabs").exact_size(tab_height).show(ui, |ui| self.tabs_panel(ui));
         egui::Panel::left("list").default_size(LIST_WIDTH).resizable(true).show(ui, |ui| self.file_list(ui));
         egui::CentralPanel::default().show(ui, |ui| self.display(ui));

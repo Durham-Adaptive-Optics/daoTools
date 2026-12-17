@@ -16,6 +16,11 @@ import magicplot
 import numpy as np
 import pyqtgraph as pg
 from daoDAQClient import DAQState, DAQClient
+try:
+    from daoSysInfoWidgets import SysInfoPanel   # the System tab (libdaoSysInfo)
+except ImportError as e:                         # an older install: no System tab
+    SysInfoPanel = None
+    SYSINFO_MISSING = str(e)
 from astropy.io import fits
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
@@ -58,6 +63,9 @@ def short_command(cmd):
 ################################################
 #               Theme
 ################################################
+
+# --light, set by main() (which takes it out of sys.argv before Qt sees the arguments)
+LIGHT = False
 
 def make_stylesheet(light):
     """Same dark-by-default convention as the rest of gui/ (daoDmCtrl.py,
@@ -635,6 +643,20 @@ class daoShmViewer(QMainWindow):
         # Tab 7: Semaphores
         self.setup_semaphore_tab()
 
+        # Tab 8: System (cores, threads, GPUs)
+        self.setup_system_tab()
+
+    def setup_system_tab(self):
+        """The System tab: the cores' loads, the real-time and pinned threads (preempted or
+        sharing a core shown in red / amber) and the GPUs, read once a second while shown
+        (daoSysInfoWidgets.SysInfoPanel, libdaoSysInfo)."""
+        if SysInfoPanel is None:
+            self.sysTab = QLabel("System tab unavailable: " + SYSINFO_MISSING)
+            self.sysTab.setAlignment(Qt.AlignCenter)
+        else:
+            self.sysTab = SysInfoPanel(light=LIGHT)
+        self.tabWidget.addTab(self.sysTab, "System")
+
     def setup_daq_tab(self):
         """Setup the recording tab."""
         
@@ -1072,7 +1094,7 @@ class daoShmViewer(QMainWindow):
         layout.addWidget(scroll)
         self.semTab.setLayout(layout)
         self.tabWidget.addTab(self.semTab, "Semaphores")
-        self.semLight = '--light' in sys.argv
+        self.semLight = LIGHT
 
         # refreshed while the tab is shown
         self.semTimer = QTimer(self)
@@ -2080,6 +2102,12 @@ class daoShmViewer(QMainWindow):
             self.semTimer.start()
         else:
             self.semTimer.stop()
+        # the System tab reads /proc and NVML only while it is shown
+        if SysInfoPanel is not None:
+            if self.tabWidget.widget(index) is self.sysTab:
+                self.sysTab.start()
+            else:
+                self.sysTab.stop()
 
     def show_error(self, message):
         """Show an error message dialog."""
@@ -2104,9 +2132,11 @@ class daoShmViewer(QMainWindow):
 
 def main():
     """Main application entry point."""
+    global LIGHT
     light = '--light' in sys.argv
     if light:
         sys.argv.remove('--light')
+    LIGHT = light
 
     app = QApplication(sys.argv)
     app.setApplicationDisplayName("DAO Shared Memory Viewer")
