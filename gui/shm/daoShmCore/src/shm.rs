@@ -2,9 +2,11 @@
 //! frame, through a read-only memory map of the /tmp file. Nothing is written, no semaphore is
 //! taken, and a GPU SHM is never attached (its /tmp host copy is read when it keeps one).
 
+#[cfg(target_os = "linux")]
 use std::collections::HashMap;
 use std::fs::File;
 use std::os::unix::fs::MetadataExt;
+#[cfg(target_os = "linux")]
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -40,6 +42,7 @@ const OFF_GPU_SIZE: usize = 16616;
 pub const DAO_SHM_MAGIC: u32 = 0x4D48_5344;
 const DAO_GPU_MAGIC: u32 = 0x5550_4744;
 const DAO_GPU_MIRROR: u32 = 0x1;
+#[cfg(target_os = "linux")]
 const SEM_LOCK_BASE: i64 = 1 << 62;
 
 /// dao atype
@@ -174,6 +177,7 @@ pub struct Frame {
 pub struct ShmFile {
     pub path: PathBuf,
     mm: Mmap,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))] // sem_users: Linux only
     file: File,
     ino: u64,
     dev: u64,
@@ -414,7 +418,15 @@ impl ShmFile {
     }
 
     /// The semaphores a reader holds: sem -> PIDs (empty: taken, process not visible).
+    /// None when this system has no open-file-description locks (all but Linux).
+    #[cfg(not(target_os = "linux"))]
+    pub fn sem_users(&self) -> Option<Vec<(usize, Vec<(i32, String)>)>> {
+        None
+    }
+
+    /// The semaphores a reader holds: sem -> PIDs (empty: taken, process not visible).
     /// None when this system has no open-file-description locks.
+    #[cfg(target_os = "linux")]
     pub fn sem_users(&self) -> Option<Vec<(usize, Vec<(i32, String)>)>> {
         let fd = self.file.as_raw_fd();
         let mut used: Vec<(usize, Vec<(i32, String)>)> = Vec::new();
