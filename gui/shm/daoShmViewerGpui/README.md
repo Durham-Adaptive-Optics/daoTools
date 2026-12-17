@@ -70,7 +70,16 @@ compiles GPUI: several minutes and a few GB in `build/cargo-gpui`.
       libwayland-dev libfontconfig-dev libfreetype-dev libvulkan1
   ```
 
-- **To run**: an X11 or Wayland session with a working Vulkan driver (a GPU, or
+- **macOS**: the same rustup toolchain, no package (Cocoa, Metal, Core Text). The Metal
+  shaders are compiled at build time by Xcode's `metal` compiler, which the Command Line
+  Tools do not have: install Xcode (App Store), then
+
+  ```bash
+  sudo xcode-select -s /Applications/Xcode.app
+  xcodebuild -downloadComponent MetalToolchain        # Xcode >= 26
+  ```
+
+- **To run**: on Linux, an X11 or Wayland session with a working Vulkan driver (a GPU, or
   `mesa-vulkan-drivers` for software rendering). Over `ssh -X` GPUI generally cannot draw;
   run it on the machine's own session.
 

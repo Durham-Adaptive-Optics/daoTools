@@ -353,7 +353,7 @@ dependencies:
 | `daoDownsample` | CLI11, protobuf, ZeroMQ |
 | `daoShmTui` | cargo and rustc >= 1.75 (`--without-rust`: never) |
 | `daoShmViewerEgui` | rustup with Rust >= 1.100 (the toolchain of its `rust-toolchain.toml`, the same as daoShmViewerGpui's); no development package (`--without-egui`: never) |
-| `daoShmViewerGpui` | rustup with Rust >= 1.100 (the toolchain of its `rust-toolchain.toml`; the system Rust is not used), and the development files of xkbcommon, xkbcommon-x11, x11-xcb, xcb, wayland-client, fontconfig, freetype2 (`--without-gpui`: never) |
+| `daoShmViewerGpui` | rustup with Rust >= 1.100 (the toolchain of its `rust-toolchain.toml`; the system Rust is not used), and the development files of xkbcommon, xkbcommon-x11, x11-xcb, xcb, wayland-client, fontconfig, freetype2; on macOS Xcode's Metal compiler instead (`--without-gpui`: never) |
 
 CFITSIO must provide the unsigned 64-bit constants used by daoDAQ; configuration
 checks both its headers and library. CLI11 must provide `CLI/CLI.hpp`.
@@ -374,6 +374,20 @@ sudo apt install libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-de
 
 or `./install.sh --gpui` (each step asks first). See
 [gui/shm/daoShmViewerGpui/README.md](gui/shm/daoShmViewerGpui/README.md).
+
+On macOS the same two rustup commands, and no package: the viewers use Cocoa, Metal and
+Core Text. GPUI compiles its Metal shaders at build time with Xcode's `metal` compiler,
+which the Command Line Tools do not have:
+
+```bash
+xcode-select --install                              # daoShmTui, daoShmViewerEgui
+# daoShmViewerGpui: Xcode (App Store), then
+sudo xcode-select -s /Applications/Xcode.app
+xcodebuild -downloadComponent MetalToolchain        # Xcode >= 26
+```
+
+The System tab is Linux only (libdaoSysInfo): on macOS it says the library is not
+available.
 
 `daoShmViewerEgui` (egui) is the same viewer, lighter: the same rustup toolchain (the
 first two commands above), no system package, a minute or two to build, and OpenGL 2.0

@@ -192,7 +192,10 @@ stops them while it runs), help. The SHM reading and the tools are the ones daoS
 Optional: GPUI needs Rust >= 1.100 through rustup (the system Rust stays as it is) and the X11 /
 Wayland development files; ``waf configure`` builds it when it finds them and says what is
 missing otherwise (``--without-gpui``: never), ``install.sh --gpui`` installs them after asking.
-It runs in an X11 or Wayland session with a Vulkan driver (not over ``ssh -X``).
+It runs in an X11 or Wayland session with a Vulkan driver (not over ``ssh -X``). On macOS it needs
+no package but Xcode (not only the Command Line Tools), for the ``metal`` compiler of its shaders:
+``sudo xcode-select -s /Applications/Xcode.app``, and with Xcode >= 26
+``xcodebuild -downloadComponent MetalToolchain``.
 ``gui/shm/daoShmViewerGpui/README.md`` has the rest.
 
 
@@ -214,7 +217,8 @@ the writes while it runs, as ``--write``.
 Lighter than GPUI: no development package to build it (X11, Wayland and OpenGL are loaded
 when it starts), OpenGL 2.0 instead of Vulkan (a software renderer will do). It needs the same
 rustup toolchain (Rust >= 1.100); ``waf configure`` builds it when it finds it
-(``--without-egui``: never). ``gui/shm/daoShmViewerEgui/README.md`` has the rest.
+(``--without-egui``: never). On macOS the Xcode Command Line Tools are enough.
+``gui/shm/daoShmViewerEgui/README.md`` has the rest.
 
 
 SHM Pipeline and Process Monitor

@@ -58,7 +58,9 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-mod
 ~/.cargo/bin/rustup toolchain install 1.100.1 --profile minimal
 ```
 
-(daoTools' `install.sh --gpui` does both.) By hand, in this folder:
+(daoTools' `install.sh --gpui` does both.) On macOS the same, with the Xcode Command Line
+Tools (`xcode-select --install`) and no other package; it draws with OpenGL, which macOS
+still provides. By hand, in this folder:
 `cargo build --release --locked` (rustup picks the toolchain of `rust-toolchain.toml`), the
 binary in `target/release/daoShmViewerEgui`.
 
