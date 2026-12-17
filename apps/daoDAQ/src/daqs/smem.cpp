@@ -7,6 +7,7 @@
  */
 
 #include <daqs.hpp>
+#include <daoThread.h>
 
 using namespace Dao::DAQ;
 
@@ -78,20 +79,11 @@ void SmemDAQ::configureThread(Optional<CoreID> const& core) {
     if (!core)
         return;
 
-#ifdef __linux__
-    // pin thread to desired cpu core.
-    cpu_set_t affinitySet;
-    CPU_ZERO(&affinitySet);
-    CPU_SET(core.value(), &affinitySet);
-    if (pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &affinitySet)) {
-        log_.Error(LOGFMT("failed to pin smem resource thread ({})", strerror(errno)));
+    // pin thread to desired cpu core (daoThreadPin says why when it cannot: no such CPU,
+    // or a platform without pinning)
+    if (daoThreadPin(NULL, (int) core.value()) != DAO_SUCCESS) {
+        log_.Error(LOGFMT("failed to pin smem resource thread to core {}", core.value()));
     }
-#else
-    // cpu_set_t/pthread_setaffinity_np are Linux (glibc) extensions with no
-    // macOS equivalent; thread pinning is a real-time performance tweak, so
-    // just log and continue unpinned rather than failing the build/run.
-    log_.Warning(LOGFMT("thread pinning is not supported on this platform, ignoring requested core {}", core.value()));
-#endif
 }
 
 /* Signals both the DAQ and sink threads of this resource to begin a new DAQ
@@ -281,20 +273,27 @@ void SmemDAQ::sinkSamples() {
     {
         std::unique_lock lock(cvLock_);
         output = sessionOutputDir_;
+        log_.Debug(LOGFMT("updated output directory to {} for {}", output.string(), resourceID));
     }
-
-    auto writer = std::make_unique<FitsWriter>(params_, output, *smem_.md, log_, resourceID);
-    size_t nSamplesWritten {};
-
-    log_.Debug(LOGFMT("sinking samples for {} ({})", resourceID, output.string()));
-
-    /* note(tom): we avoid logging in the hot-path here as we do not
-     * want to pay the penalty of enqueing and formatting logs etc.
-    */
+    
+    std::unique_ptr<ISampleWriter> writer;
+    switch(params_.format.value()){
+        case SinkFormat::FITS:
+            writer = std::make_unique<FitsWriter>(params_, output, *smem_.md, log_, resourceID);
+            log_.Debug(LOGFMT("Created fits sink for {}", resourceID));
+            break;
+        
+        case SinkFormat::MUDPI_1:
+            writer = std::make_unique<Mudpi1Writer>(params_, resourceID, log_, *smem_.md);
+            log_.Debug(LOGFMT("Created mudpi-1 sink for {}", resourceID));
+            break;
+    }
+    
+    log_.Debug(LOGFMT("sinking samples for {}", resourceID));
     while (runSession_.load()) {
         /* Finish acquiring and report that we're done to the server.
         */
-        if (params_.nSamples && params_.nSamples.value() == nSamplesWritten) {
+        if (params_.nSamples && params_.nSamples.value() == writer->WriteCount()) {
             finishAcquisition();
             doneCallback_(resourceID);
             continue;
@@ -308,20 +307,17 @@ void SmemDAQ::sinkSamples() {
             queue_.pop();
         }
 
-        /* Sink sample from FIFO to datafile on disk in the desired
-         * export format.
+        /* Sink sample from FIFO.
         */
         if (qSample) {
             auto const& sample = qSample.value();
             writer->write(sample);
-            ++nSamplesWritten;
-            log_.Trace(LOGFMT("n({}) samples exported for {}", nSamplesWritten, resourceID)); // @todo remove-me.
         }
     }
 
     log_.Debug(LOGFMT("stopped sinking samples for {}", resourceID));
 
-    if (0 == nSamplesWritten) {
+    if (0 == writer->WriteCount()) {
         log_.Warning(LOGFMT("no samples written to disk for {}", resourceID));
     }
 }

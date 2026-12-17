@@ -1,0 +1,26 @@
+#! /usr/bin/env python
+# encoding: utf-8
+# The OOPAO twin, a part of the __NAME__ project: the project's wscript recurses here
+# (waf configure / waf install at the project's top install the twin too).
+import os
+
+
+def configure(conf):
+    # OOPAO, the simulator: a warning only (the pipeline installs and runs without it)
+    import subprocess
+    probe = "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('OOPAO') else 1)"
+    if subprocess.run(['python3', '-c', probe], capture_output=True).returncode == 0:
+        print('→ OOPAO found (python3): the twin can run')
+    else:
+        print('→ WARNING: OOPAO is not importable by python3: the twin will not run. Install it with')
+        print('    python3 -m pip install oopao                                       (PyPI release)')
+        print('    python3 -m pip install git+https://github.com/cheritier/OOPAO.git  (latest code)')
+
+
+def build(bld):
+    bindir = bld.env.PREFIX + '/bin'
+    for node in bld.path.ant_glob('apps/*.py gui/*.py') + bld.path.ant_glob('scripts/__NAME__*'):
+        bld.install_files(bindir, node, chmod=0o755)
+    datadir = (os.getenv('DAODATA') or os.path.expanduser('~/DAODATA')) + '/config'
+    for node in bld.path.ant_glob('config/*.yaml config/*.npy config/*.fits'):
+        bld.install_files(datadir, node)

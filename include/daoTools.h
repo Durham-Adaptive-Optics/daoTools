@@ -13,6 +13,7 @@
 #ifndef _DAOTOOLS_H
 #define _DAOTOOLS_H
 #include "dao.h"
+#include "daoThread.h"   /* threads, CPU pinning, real-time priority, mutexes, waits (daoBase) */
 
 #define RES_MAX_VAL 8192
 #define FILTER_ORDER 3
@@ -141,15 +142,9 @@ void daoToolsLoopStatusEnd(daoToolsLoopStatus *st, const char *fmt, ...);
 void daoToolsLoopStatusWait(daoToolsLoopStatus *st);
 
 /**
- * @brief Request SCHED_FIFO real-time priority for the calling thread,
- * falling back gracefully (and logging via daoWarning) if this user's
- * rtprio ulimit is below the requested priority -- rather than the
- * unchecked sched_setscheduler() every RT tool used to call directly, which
- * fails silently (EPERM) in that case and leaves the loop running at normal
- * priority with no indication at all. Transparent when priority is granted
- * (identical behaviour to the old direct call); only changes anything in
- * the failure case, where it now gets the highest priority this user's
- * rtprio limit actually allows instead of none.
+ * @brief Deprecated: daoThreadSetRtPriority(NULL, priority) (daoThread.h, daoBase), which this
+ * calls. Real-time priority for the calling thread; the highest allowed, with a warning, when
+ * this user's rtprio limit is below priority. Kept for the programs still calling it.
  */
 void daoToolsSetRtPriority(int priority);
 
@@ -247,6 +242,54 @@ int_fast8_t daoToolsLeakyModalIntegratorDouble(double *command,
                                               double *gain,
                                               double *commandOffset,
                                               double *filteredCommand);
+
+/*
+ * OMGI (optimized modal gain integrator): the integrator is daoToolsLeakyModalIntegrator,
+ * its gains are fitted on the pseudo open loop, what the sensor would see with the DM flat:
+ *
+ *     pol(t) = residual(t) - command(t - delay)
+ *
+ * command(t) is the integrator's output computed from residual(t), applied by the DM
+ * `delay` frames later (delay >= 1).
+ */
+typedef struct
+{
+    int nbVal;
+    int delay;
+    long frames;        /**< commands pushed so far        */
+    float *command;     /**< the last delay+1 commands, a ring of (delay+1) x nbVal */
+} daoToolsPolHistory;
+
+/** @brief Allocate the command history: DAO_SUCCESS, or DAO_ERROR (delay < 1, no memory). */
+int_fast8_t daoToolsPolInit(daoToolsPolHistory *h, int nbVal, int delay);
+void daoToolsPolFree(daoToolsPolHistory *h);
+/**
+ * @brief Push command(t) and compute pol(t) from residual(t). Returns 1 when pol was
+ * written, 0 for the first `delay` frames (no command old enough yet).
+ */
+int daoToolsPseudoOpenLoop(daoToolsPolHistory *h, const float *residual,
+                           const float *command, float *pol);
+/**
+ * @brief Replay, on the pseudo open loop pol (nbFrames x nbModes, frame after frame), a
+ * leaky integrator with the loop delay, mode by mode:
+ *
+ *     command(t + delay) = leak * command(t + delay - 1) + gain * (pol(t) - command(t))
+ *
+ * cost[m]: the mean of (pol(t) - command(t))^2 over t >= skip, the residual it would have
+ * left; +INFINITY when the replay diverges. gain: per mode; leak: per mode, NULL for 1.
+ * skip is at most nbFrames / 3.
+ */
+int_fast8_t daoToolsModalGainCost(const float *pol, int nbModes, int nbFrames, int delay,
+                                  const float *leak, const float *gain, int skip,
+                                  double *cost);
+/**
+ * @brief The best gain of each mode among gains[nbGains]: the one whose replay
+ * (daoToolsModalGainCost) leaves the smallest residual. bestCost (NULL: not wanted) is
+ * that residual; when every gain diverged it is +INFINITY and bestGain[m] is left as it was.
+ */
+int_fast8_t daoToolsModalGainFit(const float *pol, int nbModes, int nbFrames, int delay,
+                                 const float *leak, const float *gains, int nbGains,
+                                 int skip, float *bestGain, double *bestCost);
 /* The centroiders below share two rules, for a subaperture without light:
  *  - no light (nothing above the threshold): its centroid is (0, 0);
  *  - minFlux > 0: a subaperture whose flux (sum of its raw pixels) is below it
@@ -269,6 +312,17 @@ int_fast8_t daoCentroidSpotsRelative(float *image,
                                      float threshold,
                                      float minFlux,
                                      float *cent);
+
+/* Same arguments and outputs as daoCentroidSpotsRelative, bit for bit, faster */
+int_fast8_t daoCentroidSpotsRelativeFast(float *image,
+                                         int imageSizeX,
+                                         int imageSizeY,
+                                         float *ref,
+                                         int boxSize,
+                                         int nSuba,
+                                         float threshold,
+                                         float minFlux,
+                                         float *cent);
 
 int_fast8_t daoCentroidSpotsRelativeRef(float *image,
                                      int imageSizeX,
@@ -330,6 +384,17 @@ int_fast8_t daoCentroidSpotsCorrelation(float *image,
 #define DAO_PEAK_BARYCENTER_THRESHOLD          3 /* the N largest values, weighted by themselves */
 #define DAO_PEAK_BARYCENTER_THRESHOLD_WEIGHTED 4 /* the N largest, weighted by value minus the
                                                     (N+1)-th largest */
+#define DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM 5 /* every value above t, weighted by value - t, with
+                                                    t = max - (floor(max - min) - floor(v - min)),
+                                                    v the (N+1)-th largest: the threshold of an
+                                                    IDL histogram() of unit bins from the
+                                                    minimum, counted from the top to N+1;
+                                                    ill-conditioned on integer-valued maps:
+                                                    see daoToolsWindows.c barycenter() */
+#define DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION 6 /* every value, weighted by max(value - t, 0),
+                                                    t = f * max, f the window's peak threshold
+                                                    (a fraction of the maximum, e.g. 0.9; N
+                                                    unused) */
 
 /* Check a window table against the image and the reference stack (refW x refH per
  * window): DAO_ERROR with the reason when a window does not fit (its slopes would be
@@ -339,13 +404,16 @@ int_fast8_t daoCentroidWindowsCheck(const float *table, int nWin, int imageSizeX
 
 /* Slopes of nWin windows. refImages: one refW x refH image per window, stacked (window
  * k's rows k*refH ..), its template in the top-left width x height corner (correlation
- * only). Image pixels below threshold count as 0. out (3 * nWin): slope x, slope y (pixels,
+ * only). Image pixels below threshold count as 0. peakThreshold: one value per window, f of
+ * DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION (NULL with another estimator; with it: DAO_ERROR).
+ * out (3 * nWin): slope x, slope y (pixels,
  * minus the reference slope), flux (sum of the window's raw pixels). A window with less
  * flux than minFlux (> 0), no light, or that does not fit: slopes 0. The correlation and
  * its maximum / parabola are those of daoCentroidSpotsCorrelation. */
 int_fast8_t daoCentroidWindows(const float *image, int imageSizeX, int imageSizeY,
                                const float *table, int nWin, const float *refImages, int refW, int refH,
-                               int method, int peak, float threshold, float minFlux, float *out);
+                               int method, int peak, float threshold, const float *peakThreshold,
+                               float minFlux, float *out);
 
 /**
  * Blend a centroid-aligned observed window into a persisted reference
@@ -418,6 +486,24 @@ int_fast8_t daoToolsShmSubstractExtractNormImage(IMAGE* inAShm,
                                             IMAGE* maskShm,
                                             IMAGE* outShm);
 
+/* daoCalIntensityNorm / daoCalIntensity, one frame: calibrate (bg/ff), extract the n
+ * valid pixels (lut: their indices in the image, ascending) and normalize, into out[n].
+ * The apps and daoCpuPipeline call these: the same results, bit for bit.
+ *
+ * daoCalIntensityNorm: pack once (again when ff, bg, ref or illumPix change):
+ *   w = ff > 0 ? ff : 0 (0 outside illumPix), bgp = bg, refTerm = ref * illum / sum(ref * illum)
+ * (sumRef: that sum), then each frame
+ *   out = (raw - bgp) * w / sum((raw - bgp) * w) - refTerm
+ * using rawf and cal (n floats each) as scratch; returns the sum. */
+void daoCalIntensityNormPack(IMAGE *ffShm, IMAGE *bgShm, IMAGE *refShm, IMAGE *illumPixShm,
+                             const int *lut, int n, float *w, float *bgp, float *refTerm, float *sumRef);
+float daoCalIntensityNormFrame(IMAGE *rawShm, const int *lut, int n, const float *w, const float *bgp,
+                               const float *refTerm, float *rawf, float *cal, float *out);
+/* daoCalIntensity: out = (cal - ref) / sum(cal * illum) * illum, cal = ff > 0 ? (raw - bg) * ff : 0,
+ * the maps read in place; cal and refBuf: n floats of scratch. Returns the sum. */
+float daoCalIntensityFrame(IMAGE *rawShm, IMAGE *ffShm, IMAGE *bgShm, IMAGE *refShm, IMAGE *illumPixShm,
+                           const int *lut, int n, float *cal, float *refBuf, float *out);
+
 /* Enable flush-to-zero / denormals-are-zero on the calling thread. Call once at
  * RT app start-up to avoid subnormal-FP microcode stalls in the hot loop. */
 void daoToolsEnableFTZ(void);
@@ -475,6 +561,10 @@ int_fast8_t daoShmCopyToPosition(IMAGE *imageIn, IMAGE *imageOut, int nbVal, int
 
 #ifdef __APPLE__
 
+/* Deprecated stand-ins for Linux calls macOS lacks, kept for the programs (other repositories)
+ * still calling clock_nanosleep / sched_setscheduler directly. New code: daoThread.h
+ * (daoSleepUntilNs, daoThreadSetRtPriority), which needs none of them. */
+
 #include <semaphore.h>
 #include <time.h>
 #include <unistd.h>
@@ -494,6 +584,8 @@ int sched_setscheduler(pid_t pid, int policy, const struct sched_param* param);
 
 #endif // __APPLE__
 
+/** A real-time program's start: daoProcessRtSetup(rt_priority) (daoThread.h: memory locked,
+ *  the calling thread at rt_priority) and denormals flushed to zero (daoToolsEnableFTZ). */
 void daoRtSetup(int rt_priority);
 
 #ifdef __cplusplus

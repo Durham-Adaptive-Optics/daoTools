@@ -13,6 +13,30 @@ Excluded here: `daoRandWriter.c` (source file present but has no build rule —
 not actually built/shipped) and the project-scaffolding tools
 (`daoNewPipeline.py`, `templates/`) which get their own documentation.
 
+## Layout
+
+The sources are sorted by function; every program installs flat in
+`$DAOROOT/bin` under its own name. The GUIs are in `gui/`, by the same
+functions (`shm/`, `display/`, `wfs/`, `dm/`, `loop/`, `optimization/`,
+`timing/`, `sim/`).
+
+| Folder | What |
+|---|---|
+| `wfs/` | WFS front end, pixels to signal: pixel calibration, centroiders, pyramid intensities, background |
+| `control/` | reconstruction and control law: MVMs, integrators, filters, pseudo open loop |
+| `optimization/` | loop tuning, outside the real-time path: Fast & Furious, modal gains, error transfer function |
+| `dm/` | DM command: combiner, sender |
+| `pipeline/` | a whole chain in one process (`daoCpuPipeline`, `daoGpuPipeline`) and the project generator (`daoNewPipeline.py`) |
+| `shm/` | SHM arithmetic and monitoring |
+| `data/` | files and captures: FITS / npy, data cubes, snapshots, remote SHM files |
+| `timing/` | clock and latency |
+| `sim/` | test sources and simulators |
+| `comm/` | commands, strings, logs |
+| `daoDAQ/` | the DAQ: the server (C++), its tools (`apps/`), GUI (`gui/`) and Python library (`python/`) |
+
+`wscript_build` builds every C / C++ program, one `app('<folder>/<name>.c')`
+line each.
+
 ## Wavefront sensing & centroiding
 
 | Tool | Inputs | Outputs | Notes |
@@ -21,7 +45,7 @@ not actually built/shipped) and the project-scaffolding tools
 | `daoComputeCentroidRelative` | image, reference | centroids | Differential COG (no threshold). `-S <in> <ref> <centroid> <subaSize> <nbSuba>` |
 | `daoComputeCentroidRelativeRef` | image, sub-aperture centres, reference | centroids | Like Relative, with an explicit sub-aperture-centres SHM. `-S <in> <subApCentres> <reference> <centroid> <subaSize> <nbSuba>` |
 | `daoComputeCentroidCorrelation` | image, sub-aperture centres, reference-spot image, threshold | centroids, (reference-spot image, if `-a` is used) | Cross-correlates each spot against a reference template (windowed shift search) instead of COG. Ref image: one `subaSize`×`subaSize` template per subaperture, stacked row-wise. `-a <alpha>` turns on a background EMA update of the reference from each frame's own re-aligned spot (off by default). `-S <in> <centroid> <subApCentres> <refImage> <threshold> <subaSize> <nbSuba> <searchRange>` |
-| `daoComputeCentroidWindows` | image, window table, reference images (or `-` for cog), threshold | slopes x, slopes y, flux (3 × windows) | Slopes in analysis windows: Shack-Hartmann on an extended object, one or several windows (directions) per sub-aperture. Table: one row of 9 per window (centre, width, height, search range x/y, reference slope, N; `daoTools.h` `DAO_WINDOW_*`), reloaded when it changes. `-m correlation` (plain product, spots) \| `correlationNormalized` (extended objects) \| `cog`; `-p max` \| `parabola` \| `barycenter` \| `barycenterThreshold` (the N largest) \| `barycenterThresholdWeighted`. `-f` minimum flux. `-S <in> <out> <table> <refImages\|-> <threshold>` |
+| `daoComputeCentroidWindows` | image, window table, reference images (or `-` for cog), threshold | slopes x, slopes y, flux (3 × windows) | Slopes in analysis windows: Shack-Hartmann on an extended object, one or several windows (directions) per sub-aperture. Table: one row of 9 per window (centre, width, height, search range x/y, reference slope, N; `daoTools.h` `DAO_WINDOW_*`), reloaded when it changes. `-m correlation` (plain product, spots) \| `correlationNormalized` (extended objects) \| `cog`; `-p max` \| `parabola` \| `barycenter` \| `barycenterThreshold` (the N largest) \| `barycenterThresholdWeighted` \| `barycenterThresholdHistogram` (every value above `t = max − (floor(max − min) − floor(v − min))`, `v` the (N+1)-th largest, weighted by value − `t`: the threshold an IDL `histogram()` of unit bins from the minimum gives; ill-conditioned when the map's values minus its minimum are integers, e.g. integer frames without noise: each `floor` falls on a bin edge and a float rounding moves the slope by up to ~10⁻² px, prefer `barycenterThresholdWeighted` otherwise) \| `barycenterThresholdFraction` (every value, weighted by `max(value − f·max, 0)`, `f` the window's value in the `-t` SHM, one float per window, e.g. 0.9). `-f` minimum flux. `-t` peak thresholds (needed by `barycenterThresholdFraction` only). `-S <in> <out> <table> <refImages\|-> <threshold>` |
 | `daoComputeCentroidCorrelationFFT` | same as Correlation, minus `searchRange` | same as Correlation | Same idea, full periodic correlation via FFT (needs FFTW, see top-level README) — searches the whole box for one FFT round trip. float32/float64 auto-detected from the input image; all 5 SHMs must share that atype. `-S <in> <centroid> <subApCentres> <refImage> <threshold> <subaSize> <nbSuba>` |
 | `daoComputeCentroidPws` | image, reference, threshold | centroids | Pyramid-WFS centroiding. `-S <in> <ref> <centroid> <threshold> <nbPix>` |
 | `daoComputeIntensityPws` | image, valid-subaperture-pixel map | intensity, valid-pixel-count | Pyramid-WFS intensity measurement. `-S <in> <intensity> <validPix> <validSubaPix>` |
@@ -52,7 +76,8 @@ correlation centroiders).
 
 | Tool | Inputs | Outputs | Notes |
 |---|---|---|---|
-| `daoGpuPipeline` | the configuration's trigger and input SHMs, parameter SHMs | every stage's output SHM, published each frame | A chain of GPU stages (GPU versions of the tools in this file: pixel calibration / extraction, centroiders, MVM, gain) in one process, one CUDA graph per frame. `-c <config.yaml> [-s <stage>] [-C <cpu>] -L`; `-s N` runs only stage N, triggered by its input. See `docs/source/gpu_pipeline.rst`. |
+| `daoGpuPipeline` | the configuration's trigger and input SHMs, parameter SHMs | every stage's output SHM, published each frame | A chain of GPU stages (GPU versions of the tools in this file: pixel calibration / extraction, centroiders, MVM, gain) in one process, one CUDA graph per frame. `-c <config.yaml> [-s <stage>] [-C <cpu>] [-T] [-W] -L`; `-s N` runs only stage N, triggered by its input. Outputs are timestamped when published (end of the frame); `-T` timestamps each when its data was ready on the GPU, for per-stage latency (about 10 µs more per frame); `-W` waits for the trigger by spinning on its `cnt0`, not on a semaphore (about 5 µs sooner, a CPU core busy all the time). See `docs/source/gpu_pipeline.rst`. |
+| `daoCpuPipeline` | the configuration's trigger and input SHMs, parameter SHMs | every stage's output SHM, published as soon as its stage is done | The same chain on the CPU, in one process and one thread, from the `daoGpuPipeline` configuration (host SHMs): each stage calls the libdaoTools function of its tool, with the same results bit for bit, without a semaphore wake-up between stages (up to the DM command: `combine` is `daoShmCombiner`; also a host step at the end of `daoGpuPipeline`). `-c <config.yaml> [-C <cpu>] [-W] [-w <cpus>] [-N <n>] [-p] -L`; `-w`: workers spinning on these CPUs, over which the centroiders and `mvm` are split (same bits); `-N`: BLAS threads for `mvm` (default 1); `-p`: the time of each stage. `plugins:` CPU stage plugins (`daoCpuStages.h`). See `docs/source/cpu_pipeline.rst`. |
 
 ## Pixel calibration
 
@@ -103,8 +128,11 @@ correlation centroiders).
 
 | Tool | Inputs | Outputs | Notes |
 |---|---|---|---|
-| `daoLeakyIntegrator` | input, offset, loop-state, leak, gain (all control SHMs) | output | `out(t) = leak*out(t-1) + gain*(in - offset)` when the loop-state SHM is non-zero. `-m`: modal (leak/gain are per-mode arrays). The mean of the output is removed (piston) unless `-P` (e.g. a 2-axis tip/tilt command). `-S <in> <offset> <out> <loopCmd> <leak> <gain>` |
-| `daoLeakyIntegratorMap` | same + an actuator map | output | Same, with a map SHM restricting which actuators are integrated. `-S <in> <offset> <out> <loopCmd> <leak> <gain> <map>` |
+| `daoLeakyIntegrator` | input, offset, loop-state, gain, leak (all control SHMs) | output | `out(t) = leak*out(t-1) + gain*(in - offset)` when the loop-state SHM is non-zero. `-m`: modal (leak/gain are per-mode arrays). The mean of the output is removed (piston) unless `-P` (e.g. a 2-axis tip/tilt command). `-S <in> <offset> <out> <loopCmd> <gain> <leak>` |
+| `daoLeakyIntegratorMap` | same + an actuator map | output | Same, with a map SHM restricting which actuators are integrated. `-S <in> <offset> <out> <loopCmd> <gain> <leak> <map>` |
+| `daoPseudoOpenLoop` | residual, command | pseudo open loop | `pol(t) = residual(t) - command(t - delay)`: what the sensor would see with the DM flat. `residual`: the modes before any gain; `command`: `daoLeakyIntegrator`'s output (waits on it). `-S <residual> <command> <pol> -k <delay>` |
+| `daoModalGainOptimizer` | pseudo open loop | per-mode gain | OMGI: on each batch of `-n` consecutive pol frames, replays an integrator with the loop delay for every mode and gain tried, writes the best gain of each mode (for `daoLeakyIntegrator -m` or `daoApplyGain -m`). Not real time. `-K <leak>`, `-G <loop gain>` (gains written divided by it), `-e <enable>` (0: hold). `-S <pol> <gain> -k <delay>` |
+| `daoFastAndFurious.py` | PSF camera (non-coronagraphic) | modal channel, actuator channel or WFS reference | Fast & Furious focal-plane wavefront sensing, modal on the M2A modes. Subcommands: `basis` (pupil phase of the M2A modes from the DM map), `calibrate` (PSF centre, camera orientation, basis sign/scale from pokes), `run` (the loop: `out = out0 + T theta`, T from the output's size: identity, `-z` M2A or `-I` interaction matrix), `sim` (simulated camera). Not real time. |
 | `daoClock` | — | clock counter | Increments a SHM counter at a target frequency; other processes trigger off its semaphore. `-S <clock> <freq> <frequency>` |
 | `daoHighPassFilter` | input, cutoff freq, sample rate, enable | output | Per-pixel temporal high-pass. `-S <in> <out> <fc> <fps> <ena>` |
 | `daoModesCutoff` / `daoModesCutoffFull` | modes | modes (cutoff applied) | Zeroes modes above a cutoff index. `-S <modes> <modesCutoff>` |
@@ -134,10 +162,13 @@ correlation centroiders).
 | Tool | Inputs | Outputs | Notes |
 |---|---|---|---|
 | `daoTurbulenceSimulator.py` | — | phase-screen SHM | Kolmogorov turbulence, streamed continuously. `-f <fileShm> -d <diameter> -r <r0> -s <speed> -o <orientation> -t <dt> -p <period>` |
+| `daoTurbulenceVonKarmanSimulator.py` | DM actuator map | DM command channel SHM | Frozen-flow von Kármán screen (outer scale, ≈ 6 D long, a quarter-pitch sampling, wall-clock evolution) sampled at the actuators, in normalised commands (`--stroke` m per command, or `--rms`), clipped to `±--cap`; zero on exit. `--shm <channel> --map <map> --diameter <m> [--r0 --L0 --wind --direction --rate --gain --cap --seed]` |
 | `daoPwfsSimulator.py` | DM command | simulated pyramid-WFS image | Hardcoded DM map; simulates the PWFS signal produced by a given DM shape. |
 | `daoNoisyPsfGenerator.py` | — | `/tmp/psf.im.shm` | Fixed 512×512 Gaussian PSF, randomly jittered each frame. No CLI args. |
 
 ## Real-time display (RTD)
+
+(Sources in `gui/display/`.)
 
 Standalone matplotlib scripts (as opposed to the PyQt5 apps in `gui/`); all
 read-only, no output SHM.

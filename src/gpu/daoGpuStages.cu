@@ -14,6 +14,11 @@
 #include <linux/magic.h>
 #include "daoGpuStages.h"
 
+/* dao.h's daoLogLevel is a private copy in each source file (left at 0 here), which
+ * daoSetLogLevel (daoGpuPipeline -d) does not reach: this library's messages follow
+ * libdao's level instead. */
+#define daoLogLevel daoGetLogLevel()
+
 /* ============================================================== helpers */
 static size_t elemSize(uint8_t atype)
 {
@@ -104,40 +109,141 @@ extern "C" void daoGpuPortDownload(daoGpuPort *p, cudaStream_t s)
         cudaMemcpyAsync(p->shm->array.V, p->d, p->bytes, cudaMemcpyDeviceToHost, s);
 }
 
-/* A parameter SHM kept on the GPU: uploaded again when its cnt0 changes. */
+/* A parameter SHM kept on the GPU: uploaded again when its cnt0 changes.
+ *
+ * By default between two frames, the frame waiting for the copy (12 ms for 200 MB).
+ * With daoGpuSetParamUpload(1, minBytes), a parameter of at least minBytes is copied
+ * in the background instead: its SHM is pinned, the copy goes on a stream of its
+ * own into a second buffer while the frames go on, and the buffers are swapped
+ * between two frames once it is done. The copy goes 1 MB at a time, the next piece
+ * queued (at the next update) once the last one is done: a frame's own copies (the
+ * camera frame with hostAccess: copy) share the copy engine, and wait at most for
+ * one piece (tens of us) instead of the whole copy. The kernels then read another buffer: the
+ * stage's update says DAO_GPU_RECAPTURE (daoGpuStageUpdate), the runner captures
+ * its graph again (about 0.1 ms, once). */
+static int gAsyncUpload = 0;
+static size_t gAsyncMinBytes = (size_t) 1 << 20;
+static const size_t gAsyncChunk = (size_t) 1 << 20;  /* bytes queued at a time */
+static cudaStream_t gUploadStream = NULL;            /* the background copies, lowest priority */
+static unsigned long gParamSwaps = 0;                 /* buffers swapped: a graph to capture again */
+
+extern "C" void daoGpuSetParamUpload(int async, size_t minBytes)
+{
+    gAsyncUpload = async;
+    gAsyncMinBytes = minBytes;
+}
+
 struct Param {
     IMAGE *im;
-    uint64_t c0;
-    void *d;
+    uint64_t c0;                                      /* the cnt0 of what d holds */
+    void *d;                                          /* what the kernels read */
     size_t bytes;
+    int loaded;                                       /* d holds a copy (the first one is synchronous) */
+    /* background upload */
+    int async, pinned;
+    void *next;                                       /* the buffer being filled */
+    cudaEvent_t done;
+    int copying;
+    uint64_t pending;                                 /* the cnt0 being copied */
+    size_t queued;                                    /* bytes of it queued so far */
 };
+
+/* queue the next piece of the background copy */
+static int paramQueue(Param *p)
+{
+    size_t n = p->bytes - p->queued < gAsyncChunk ? p->bytes - p->queued : gAsyncChunk;
+    if (cudaMemcpyAsync((char *) p->next + p->queued, (const char *) p->im->array.V + p->queued, n,
+                        cudaMemcpyHostToDevice, gUploadStream) != cudaSuccess
+        || cudaEventRecord(p->done, gUploadStream) != cudaSuccess) {
+        daoError("upload %s: %s\n", p->im->name, cudaGetErrorString(cudaGetLastError()));
+        return -1;
+    }
+    p->queued += n;
+    p->copying = 1;
+    return 0;
+}
 
 static int paramInit(Param *p, IMAGE *im, size_t bytes)
 {
+    memset(p, 0, sizeof *p);
     p->im = im;
     p->bytes = bytes;
-    p->c0 = cnt0(im) - 1;                            /* force the first upload */
     CUDA_OK(cudaMalloc(&p->d, bytes), "cudaMalloc");
+    if (!gAsyncUpload || bytes < gAsyncMinBytes)
+        return 1;
+    cudaError_t e = cudaHostRegister(im->array.V, bytes, cudaHostRegisterPortable);
+    if (e != cudaSuccess && e != cudaErrorHostMemoryAlreadyRegistered) {
+        cudaGetLastError();
+        daoWarning("%s: cannot pin it: uploaded between frames (the frame waits)\n", im->name);
+        return 1;
+    }
+    cudaGetLastError();
+    p->pinned = e == cudaSuccess;                     /* ours to unpin */
+    if (!gUploadStream) {
+        int lo = 0, hi = 0;
+        cudaDeviceGetStreamPriorityRange(&lo, &hi);
+        CUDA_OK(cudaStreamCreateWithPriority(&gUploadStream, cudaStreamNonBlocking, lo), "upload stream");
+    }
+    CUDA_OK(cudaMalloc(&p->next, bytes), "cudaMalloc");
+    CUDA_OK(cudaEventCreateWithFlags(&p->done, cudaEventDisableTiming), "cudaEventCreate");
+    p->async = 1;
+    daoInfo("%s (%.1f MB): uploaded in the background when it changes\n", im->name, bytes / 1048576.0);
     return 1;
 }
 
-/* 1: reloaded, 0: unchanged, -1: error */
+/* 1: reloaded (d holds the new values), 0: unchanged (or still copying), -1: error */
 static int paramSync(Param *p)
 {
-    if (p->c0 == cnt0(p->im))
+    if (p->async && p->copying) {
+        cudaError_t e = cudaEventQuery(p->done);
+        if (e == cudaErrorNotReady)
+            return 0;
+        p->copying = 0;
+        if (e != cudaSuccess) {
+            daoError("upload %s: %s\n", p->im->name, cudaGetErrorString(cudaGetLastError()));
+            return -1;
+        }
+        if (cnt0(p->im) == p->pending && p->queued < p->bytes)
+            return paramQueue(p);                     /* the next piece */
+        if (cnt0(p->im) == p->pending) {              /* not written again meanwhile: use it */
+            void *t = p->d;
+            p->d = p->next;
+            p->next = t;
+            p->c0 = p->pending;
+            gParamSwaps++;
+            daoInfo("%s: new values in use\n", p->im->name);
+            return 1;
+        }                                             /* written again during the copy: once more */
+    }
+    if (p->loaded && p->c0 == cnt0(p->im))
         return 0;
+    if (p->async && p->loaded) {                      /* a new copy, from its start */
+        p->pending = cnt0(p->im);
+        p->queued = 0;
+        return paramQueue(p);
+    }
     p->c0 = cnt0(p->im);
     if (cudaMemcpy(p->d, p->im->array.V, p->bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
         daoError("upload %s: %s\n", p->im->name, cudaGetErrorString(cudaGetLastError()));
         return -1;
     }
+    p->loaded = 1;
     return 1;
 }
 
 static void paramFree(Param *p)
 {
+    if (p->copying)
+        cudaEventSynchronize(p->done);
     cudaFree(p->d);
     p->d = NULL;
+    if (p->async) {
+        cudaFree(p->next);
+        cudaEventDestroy(p->done);
+        if (p->pinned)
+            cudaHostUnregister(p->im->array.V);
+        cudaGetLastError();
+    }
 }
 
 static bool isFloat(const daoGpuPort *p) { return p->shm->md[0].atype == _DATATYPE_FLOAT; }
@@ -246,7 +352,12 @@ extern "C" long long daoGpuStageOutputCnt2(const daoGpuStage *s)
 {
     return s->cnt2FromIn ? (long long) s->in->shm->md[0].cnt2 : -1;
 }
-extern "C" int daoGpuStageUpdate(daoGpuStage *s, cudaStream_t st) { return s->update(s, st); }
+extern "C" int daoGpuStageUpdate(daoGpuStage *s, cudaStream_t st)
+{
+    unsigned long swaps = gParamSwaps;
+    int r = s->update(s, st);
+    return r >= 0 && gParamSwaps != swaps ? DAO_GPU_RECAPTURE : r;   /* its kernels read new buffers */
+}
 extern "C" int daoGpuStageRun(daoGpuStage *s, cudaStream_t st) { return s->run(s, st); }
 extern "C" int daoGpuStagePost(daoGpuStage *s, cudaStream_t st) { return s->post ? s->post(s, st) : 1; }
 extern "C" void daoGpuStageDestroy(daoGpuStage *s)
@@ -256,6 +367,16 @@ extern "C" void daoGpuStageDestroy(daoGpuStage *s)
 }
 extern "C" void daoGpuStageSetPublish(daoGpuStage *s, int publish) { s->noPublish = !publish; }
 extern "C" int daoGpuStagePublishes(const daoGpuStage *s) { return !s->noPublish; }
+
+/* ---------------------------------------------------------------- timing */
+__global__ void stampTimeKernel(unsigned long long *t)
+{
+    unsigned long long ns;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(ns));
+    *t = ns;
+}
+
+extern "C" void daoGpuStampTime(unsigned long long *t, cudaStream_t st) { stampTimeKernel<<<1, 1, 0, st>>>(t); }
 
 /* -------------------------------------------- stages written elsewhere */
 struct CustomStage {
@@ -579,9 +700,8 @@ extern "C" daoGpuStage *daoGpuSliceCreate(daoGpuPort *in, long offset, long coun
 struct MvmStage {
     daoGpuStage base;
     IMAGE *matrix;
-    uint64_t c0;
     int nIn, nOut;
-    float *dM;
+    Param M;
     cublasHandle_t h;
 };
 
@@ -589,13 +709,10 @@ static int mvmUpdate(daoGpuStage *b, cudaStream_t st)
 {
     MvmStage *m = (MvmStage *) b;
     (void) st;
-    if (m->c0 == cnt0(m->matrix))
-        return 0;
-    CUDA_OK(cudaMemcpy(m->dM, m->matrix->array.F, (size_t) m->nIn * m->nOut * sizeof(float),
-                       cudaMemcpyHostToDevice), "upload matrix");
-    m->c0 = cnt0(m->matrix);
-    daoInfo("mvm: matrix %s (re)loaded\n", m->matrix->name);
-    return 1;
+    int r = paramSync(&m->M);
+    if (r > 0)
+        daoInfo("mvm: matrix %s (re)loaded\n", m->matrix->name);
+    return r;
 }
 
 static int mvmRun(daoGpuStage *b, cudaStream_t st)
@@ -603,7 +720,7 @@ static int mvmRun(daoGpuStage *b, cudaStream_t st)
     MvmStage *m = (MvmStage *) b;
     const float one = 1.f, zero = 0.f;
     cublasSetStream(m->h, st);
-    return cublasSgemv(m->h, CUBLAS_OP_T, m->nIn, m->nOut, &one, m->dM, m->nIn,
+    return cublasSgemv(m->h, CUBLAS_OP_T, m->nIn, m->nOut, &one, (const float *) m->M.d, m->nIn,
                        (const float *) b->in->d, 1, &zero, (float *) b->out->d, 1)
            == CUBLAS_STATUS_SUCCESS;
 }
@@ -612,7 +729,7 @@ static void mvmDestroy(daoGpuStage *b)
 {
     MvmStage *m = (MvmStage *) b;
     cublasDestroy(m->h);
-    cudaFree(m->dM);
+    paramFree(&m->M);
     free(m);
 }
 
@@ -641,10 +758,12 @@ extern "C" daoGpuStage *daoGpuMvmCreate(daoGpuPort *in, IMAGE *matrix, daoGpuPor
         free(m);
         return NULL;
     }
-    cudaMalloc(&m->dM, (size_t) m->nIn * m->nOut * sizeof(float));
+    if (!paramInit(&m->M, matrix, (size_t) m->nIn * m->nOut * sizeof(float))) {
+        free(m);
+        return NULL;
+    }
     cublasCreate(&m->h);
     cublasSetPointerMode(m->h, CUBLAS_POINTER_MODE_HOST);
-    m->c0 = cnt0(matrix) - 1;
     daoInfo("mvm: %s (%d x %d) . %s -> %s\n", matrix->name, m->nOut, m->nIn, in->shm->name, out->shm->name);
     return &m->base;
 }
@@ -1800,7 +1919,8 @@ extern "C" daoGpuStage *daoGpuCentroidCorrelationFFTCreate(daoGpuPort *in, IMAGE
 #define WIN_MAX_SEARCH 8                             /* DAO_CENTROID_CORR_MAX_SEARCH_RANGE */
 #define WIN_MAX_PIXELS 4096                          /* DAO_WINDOW_MAX_PIXELS */
 enum { WIN_CORRELATION = 0, WIN_COG = 1, WIN_CORRELATION_NORMALIZED = 2 };
-enum { WIN_PEAK_MAX, WIN_PEAK_PARABOLA, WIN_PEAK_BARY, WIN_PEAK_BARY_THRESHOLD, WIN_PEAK_BARY_THRESHOLD_WEIGHTED };
+enum { WIN_PEAK_MAX, WIN_PEAK_PARABOLA, WIN_PEAK_BARY, WIN_PEAK_BARY_THRESHOLD, WIN_PEAK_BARY_THRESHOLD_WEIGHTED,
+       WIN_PEAK_BARY_THRESHOLD_HISTOGRAM, WIN_PEAK_BARY_THRESHOLD_FRACTION };
 
 /* the window's geometry, as daoToolsWindows.c windowGeometry(); 0: it does not fit */
 static __host__ __device__ int winGeometry(const float *row, int imW, int imH, int refW, int refH, int method,
@@ -1845,12 +1965,20 @@ static __device__ void winSort(float *v, int *ix, int P)
 
 /* the barycentre of n samples (v[i] at position i: x = i % nx + ox, y = i / nx + oy), as
  * daoToolsWindows.c barycenter(); 0 when the weights sum to 0. Every thread calls it. */
-static __device__ int winBarycenter(float *v, int *ix, int n, int P, int nKeep, int peak, int nx, float ox,
-                                    float oy, float *bx, float *by)
+static __device__ int winBarycenter(float *v, int *ix, int n, int P, int nKeep, int peak, float frac, int nx,
+                                    float ox, float oy, float *bx, float *by)
 {
     float base = 0.f;
     int keep = n;
-    if (peak != WIN_PEAK_BARY && nKeep > 0 && nKeep < n) {
+    if (peak == WIN_PEAK_BARY_THRESHOLD_FRACTION) {
+        /* every value, weight max(v - t, 0), t = frac * max (float, as daoToolsWindows.c) */
+        float m = -INFINITY;
+        for (int i = threadIdx.x; i < n; i += blockDim.x) {
+            ix[i] = i;
+            m = fmaxf(m, v[i]);
+        }
+        base = frac * blockMax(m);
+    } else if (peak != WIN_PEAK_BARY && nKeep > 0 && nKeep < n) {
         for (int i = threadIdx.x; i < P; i += blockDim.x) {
             ix[i] = i;
             if (i >= n)
@@ -1860,6 +1988,16 @@ static __device__ int winBarycenter(float *v, int *ix, int n, int P, int nKeep, 
         keep = nKeep;
         if (peak == WIN_PEAK_BARY_THRESHOLD_WEIGHTED)
             base = v[nKeep];                               /* the first one left out */
+        else if (peak == WIN_PEAK_BARY_THRESHOLD_HISTOGRAM) {
+            /* t = max - (floor(max - min) - floor(v - min)), v the (nKeep+1)-th largest, in
+             * double then float as daoToolsWindows.c; every value above t, weight value - t
+             * (sorted: the first `keep`) */
+            const double vMax = v[0], vMin = v[n - 1];
+            base = (float) (vMax - (floor(vMax - vMin) - floor((double) v[nKeep] - vMin)));
+            keep = 0;
+            while (keep < n && v[keep] > base)
+                keep++;
+        }
     } else {
         for (int i = threadIdx.x; i < n; i += blockDim.x)
             ix[i] = i;
@@ -1868,6 +2006,8 @@ static __device__ int winBarycenter(float *v, int *ix, int n, int P, int nKeep, 
     float sw = 0.f, sx = 0.f, sy = 0.f;
     for (int i = threadIdx.x; i < keep; i += blockDim.x) {
         float w = v[i] - base;
+        if (!(w > 0.f) && peak == WIN_PEAK_BARY_THRESHOLD_FRACTION)
+            continue;                                      /* unsorted: the values below t */
         sw += w;
         sx += w * (float) (ix[i] % nx + ox);
         sy += w * (float) (ix[i] / nx + oy);
@@ -1883,7 +2023,8 @@ static __device__ int winBarycenter(float *v, int *ix, int n, int P, int nKeep, 
 }
 
 __global__ void windowsKernel(const float *img, long nImg, int stride, int imH, const float *table,
-                              const float *refImages, int refW, int refH, const float *thr, const float *minF,
+                              const float *refImages, int refW, int refH, const float *thr, const float *pthr,
+                              const float *minF,
                               int method, int peak, int maxRegion, int maxTpl, int P, int nWin, float *out)
 {
     extern __shared__ float sh[];
@@ -1898,7 +2039,7 @@ __global__ void windowsKernel(const float *img, long nImg, int stride, int imH, 
         return;
     }
     const int W = w + 2 * rx, H = h + 2 * ry;
-    const float threshold = thr[0];
+    const float threshold = thr[0], frac = pthr ? pthr[k] : 0.f;
     float flux = 0.f;
     for (int p = threadIdx.x; p < W * H; p += blockDim.x) {
         int r = p / W, c = p % W;
@@ -1915,7 +2056,7 @@ __global__ void windowsKernel(const float *img, long nImg, int stride, int imH, 
             val[p] = obs[p];
         __syncthreads();
         float bx, by;
-        ok = winBarycenter(val, ix, w * h, P, (int) lroundf(row[8]), peak, w, (float) x0, (float) y0, &bx, &by);
+        ok = winBarycenter(val, ix, w * h, P, (int) lroundf(row[8]), peak, frac, w, (float) x0, (float) y0, &bx, &by);
         slopeX = bx - row[0];
         slopeY = by - row[1];
     } else if (ok) {
@@ -2009,7 +2150,7 @@ __global__ void windowsKernel(const float *img, long nImg, int stride, int imH, 
                 m = fmaxf(m, val[q]);
             m = blockMax(m);
             float bx = 0.f, by = 0.f;
-            ok = m > 0.f && winBarycenter(val, ix, ns, P, (int) lroundf(row[8]), peak, nsx, (float) -rx,
+            ok = m > 0.f && winBarycenter(val, ix, ns, P, (int) lroundf(row[8]), peak, frac, nsx, (float) -rx,
                                           (float) -ry, &bx, &by);
             slopeX = bx;
             slopeY = by;
@@ -2024,8 +2165,8 @@ __global__ void windowsKernel(const float *img, long nImg, int stride, int imH, 
 
 struct WinStage {
     daoGpuStage base;
-    Param table, refImages, thr, minFlux;
-    int nWin, refW, refH, imW, imH, method, peak, hasRef, hasMinFlux;
+    Param table, refImages, thr, minFlux, peakThr;
+    int nWin, refW, refH, imW, imH, method, peak, hasRef, hasMinFlux, hasPeakThr;
     int maxRegion, maxTpl, P;
     size_t shmem, shmemMax;
 };
@@ -2070,8 +2211,8 @@ static int winUpdate(daoGpuStage *b, cudaStream_t)
 {
     WinStage *c = (WinStage *) b;
     int r1 = paramSync(&c->table), r2 = c->hasRef ? paramSync(&c->refImages) : 0, r3 = paramSync(&c->thr);
-    int r4 = c->hasMinFlux ? paramSync(&c->minFlux) : 0;
-    if (r1 < 0 || r2 < 0 || r3 < 0 || r4 < 0)
+    int r4 = c->hasMinFlux ? paramSync(&c->minFlux) : 0, r5 = c->hasPeakThr ? paramSync(&c->peakThr) : 0;
+    if (r1 < 0 || r2 < 0 || r3 < 0 || r4 < 0 || r5 < 0)
         return -1;
     if (r1 > 0) {                                          /* new windows: new sizes, maybe new shared memory */
         size_t before = c->shmem;
@@ -2081,7 +2222,7 @@ static int winUpdate(daoGpuStage *b, cudaStream_t)
         if (c->shmem != before)
             return DAO_GPU_RECAPTURE;
     }
-    return r1 | r2 | r3 | r4;
+    return r1 | r2 | r3 | r4 | r5;
 }
 
 static int winRun(daoGpuStage *b, cudaStream_t st)
@@ -2091,6 +2232,7 @@ static int winRun(daoGpuStage *b, cudaStream_t st)
                                                   (const float *) c->table.d,
                                                   c->hasRef ? (const float *) c->refImages.d : NULL, c->refW,
                                                   c->refH, (const float *) c->thr.d,
+                                                  c->hasPeakThr ? (const float *) c->peakThr.d : NULL,
                                                   c->hasMinFlux ? (const float *) c->minFlux.d : NULL, c->method,
                                                   c->peak, c->maxRegion, c->maxTpl, c->P, c->nWin,
                                                   (float *) b->out->d);
@@ -2106,27 +2248,35 @@ static void winDestroy(daoGpuStage *b)
     paramFree(&c->thr);
     if (c->hasMinFlux)
         paramFree(&c->minFlux);
+    if (c->hasPeakThr)
+        paramFree(&c->peakThr);
     free(c);
 }
 
 extern "C" daoGpuStage *daoGpuCentroidWindowsCreate(daoGpuPort *in, IMAGE *table, IMAGE *refImages, IMAGE *threshold,
-                                                    IMAGE *minFlux, int method, int peak, daoGpuPort *out)
+                                                    IMAGE *peakThreshold, IMAGE *minFlux, int method, int peak,
+                                                    daoGpuPort *out)
 {
     const long nWin = isFloat(table) ? nelem(table) / WIN_COLS : 0;
     if (!isFloat(in) || !isFloat(out) || !isFloat(threshold) || nWin < 1 || nelem(table) % WIN_COLS
         || nelem(out) < 3 * nWin || (minFlux && (!isFloat(minFlux) || nelem(minFlux) < 1))
+        || (peakThreshold && (!isFloat(peakThreshold) || nelem(peakThreshold) < nWin))
         || (refImages && (!isFloat(refImages) || refImages->md[0].size[0] % nWin))) {
         daoError("centroidWindows: float SHMs expected: a table of %d values per window, reference images "
-                 "(windows x height) x width, output 3 x windows\n", WIN_COLS);
+                 "(windows x height) x width, peak thresholds 1 per window, output 3 x windows\n", WIN_COLS);
         return NULL;
     }
     if (method != WIN_CORRELATION && method != WIN_CORRELATION_NORMALIZED && method != WIN_COG) {
         daoError("centroidWindows: method %d unknown\n", method);
         return NULL;
     }
-    if (peak < WIN_PEAK_MAX || peak > WIN_PEAK_BARY_THRESHOLD_WEIGHTED
+    if (peak < WIN_PEAK_MAX || peak > WIN_PEAK_BARY_THRESHOLD_FRACTION
         || (method == WIN_COG && peak < WIN_PEAK_BARY)) {
         daoError("centroidWindows: estimator %d does not apply (a centre of gravity takes a barycentre)\n", peak);
+        return NULL;
+    }
+    if (peak == WIN_PEAK_BARY_THRESHOLD_FRACTION && !peakThreshold) {
+        daoError("centroidWindows: barycenterThresholdFraction needs the peak thresholds (1 per window)\n");
         return NULL;
     }
     if (method != WIN_COG && !refImages) {
@@ -2154,11 +2304,13 @@ extern "C" daoGpuStage *daoGpuCentroidWindowsCreate(daoGpuPort *in, IMAGE *table
     c->refW = refImages ? refImages->md[0].size[1] : 0;
     c->refH = refImages ? (int) (refImages->md[0].size[0] / nWin) : 0;
     c->hasMinFlux = minFlux != NULL;
+    c->hasPeakThr = peakThreshold != NULL;
     c->shmemMax = prop.sharedMemPerBlockOptin;
     if (!paramInit(&c->table, table, (size_t) nWin * WIN_COLS * sizeof(float))
         || (refImages && !paramInit(&c->refImages, refImages, (size_t) nelem(refImages) * sizeof(float)))
         || !paramInit(&c->thr, threshold, sizeof(float))
-        || (minFlux && !paramInit(&c->minFlux, minFlux, sizeof(float))) || !winLayout(c)) {
+        || (minFlux && !paramInit(&c->minFlux, minFlux, sizeof(float)))
+        || (peakThreshold && !paramInit(&c->peakThr, peakThreshold, (size_t) nWin * sizeof(float))) || !winLayout(c)) {
         winDestroy(&c->base);
         return NULL;
     }

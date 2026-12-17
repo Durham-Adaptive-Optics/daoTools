@@ -10,22 +10,34 @@
 #include <string.h>
 #include <math.h>
 #include <errno.h>
-#include <sched.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <sys/resource.h>
 #include <unistd.h>
 #include <stdarg.h>
 #include <fcntl.h>
 #include <time.h>
 #include <sys/stat.h>
-#include <pthread.h>
 #include <signal.h>
 #if defined(__x86_64__) || defined(__i386__)
 #include <xmmintrin.h>
 #include <pmmintrin.h>
 #endif
 #include "daoTools.h"
+
+/* Strict IEEE floating point for a region of functions, whatever the flags of
+ * the library (-Ofast / -ffast-math): no reassociation, no reciprocal, no fused
+ * multiply-add, so the results follow the source order exactly and are the same
+ * on every CPU (amd64, arm64). Used by daoCentroidSpotsRelative and
+ * daoCentroidSpotsRelativeFast, which must give identical results. */
+#if defined(__clang__)
+#define DAO_STRICT_FP_BEGIN _Pragma("float_control(precise, on, push)") _Pragma("STDC FP_CONTRACT OFF")
+#define DAO_STRICT_FP_END   _Pragma("float_control(pop)")
+#elif defined(__GNUC__)
+#define DAO_STRICT_FP_BEGIN _Pragma("GCC push_options") _Pragma("GCC optimize(\"no-fast-math\", \"fp-contract=off\", \"no-trapping-math\", \"no-math-errno\")")
+#define DAO_STRICT_FP_END   _Pragma("GCC pop_options")
+#else
+#define DAO_STRICT_FP_BEGIN
+#define DAO_STRICT_FP_END
+#endif
 
 /* @brief Extracts the local name from a shared memory absolute path
  * (format: '/.../<localName>.im.shm'). Pass NULL for 'localName' with
@@ -343,58 +355,11 @@ void daoToolsLoopStatusWait(daoToolsLoopStatus* st)
     clock_gettime(CLOCK_MONOTONIC, &st->tPrint);
 }
 
-/* sched_setscheduler(SCHED_FIFO, priority) silently does nothing if this
- * user's rtprio ulimit is below `priority` (common on a dev machine without
- * whatever grants RT capabilities run): every RT tool used to call it
- * directly with no return-value check, so a real-time loop could end up
- * running at normal priority with zero indication. That matters: a
- * control loop with little stability margin is sensitive to timing jitter,
- * and without real SCHED_FIFO protection, anything else competing for the
- * CPU can introduce enough of it to matter. Falls back to the highest
- * priority this user's rtprio limit actually allows, and warns either way
- * (via daoInfo/daoWarning) so the operator knows which one it's running at.
- *
- * Linux only, like the rest of this codebase's real-time setup (mlockall,
- * SCHED_FIFO priority 90+, pthread CPU affinity elsewhere): RLIMIT_RTPRIO
- * is a Linux-specific rlimit (not defined on macOS/BSD), guarded out below
- * so this still compiles there; sched_setscheduler() itself has no
- * standard Windows equivalent and was already called unconditionally
- * throughout these tools before this function existed, so this doesn't
- * change that story either way. */
+/* Deprecated: daoThreadSetRtPriority (daoThread.h, daoBase) does it, the same on every platform
+ * (the fallback to this user's rtprio limit and the warnings included). */
 void daoToolsSetRtPriority(int priority)
 {
-    struct sched_param schedpar;
-    schedpar.sched_priority = priority;
-    if (sched_setscheduler(0, SCHED_FIFO, &schedpar) == 0)
-    {
-        daoInfo("SCHED_FIFO priority %d set\n", priority);
-        return;
-    }
-    int err = errno;
-#ifdef RLIMIT_RTPRIO
-    struct rlimit rtLimit;
-    int maxAllowed = (getrlimit(RLIMIT_RTPRIO, &rtLimit) == 0) ? (int)rtLimit.rlim_cur : 0;
-    if (maxAllowed > 0 && maxAllowed < priority)
-    {
-        schedpar.sched_priority = maxAllowed;
-        if (sched_setscheduler(0, SCHED_FIFO, &schedpar) == 0)
-        {
-            daoWarning("SCHED_FIFO priority %d not permitted (this user's rtprio "
-                      "limit is %d) -- running at %d instead. Raise this user's "
-                      "rtprio limit (/etc/security/limits.conf, 'rtprio') for "
-                      "full priority.\n", priority, maxAllowed, maxAllowed);
-            return;
-        }
-    }
-    daoWarning("sched_setscheduler(SCHED_FIFO) failed (%s) -- running at normal, "
-              "non-real-time priority. Raise this user's rtprio limit "
-              "(/etc/security/limits.conf, 'rtprio').\n", strerror(err));
-#else
-    daoWarning("sched_setscheduler(SCHED_FIFO) failed (%s) -- running at normal, "
-              "non-real-time priority. This platform has no RLIMIT_RTPRIO to "
-              "fall back within; real-time scheduling here needs whatever this "
-              "OS's equivalent privilege/capability is.\n", strerror(err));
-#endif
+    daoThreadSetRtPriority(NULL, priority);
 }
 
 #define DAO_LOG_TAG_LEN            32
@@ -411,7 +376,7 @@ typedef struct {
 
 static DaoLogThrottleEntry gDaoLogThrottleTable[DAO_LOG_MAX_TAGS];
 static int gDaoLogThrottleCount = 0;
-static pthread_mutex_t gDaoLogThrottleMutex = PTHREAD_MUTEX_INITIALIZER;
+static daoMutex gDaoLogThrottleMutex = DAO_MUTEX_INIT;
 
 /* djb2 hash, used only to distinguish which file a tag's throttle state
    belongs to (see daoLogToFile()) -- collisions just mean two different
@@ -493,7 +458,7 @@ int_fast8_t daoLogToFile(const char *fileName, const char *errorId, const char *
     int shouldWrite = 0;
     unsigned long suppressedCount = 0;
 
-    pthread_mutex_lock(&gDaoLogThrottleMutex);
+    daoMutexLock(&gDaoLogThrottleMutex);
     DaoLogThrottleEntry *entry = NULL;
     for (int i = 0; i < gDaoLogThrottleCount; i++) {
         if (gDaoLogThrottleTable[i].pathHash == pathHash &&
@@ -521,7 +486,7 @@ int_fast8_t daoLogToFile(const char *fileName, const char *errorId, const char *
     } else {
         entry->suppressed++;
     }
-    pthread_mutex_unlock(&gDaoLogThrottleMutex);
+    daoMutexUnlock(&gDaoLogThrottleMutex);
 
     va_list args;
     va_start(args, fmt);
@@ -1042,6 +1007,133 @@ int_fast8_t daoToolsLeakyModalIntegratorDouble(double* command, int nbVal, doubl
     return DAO_SUCCESS;
 }
 
+int_fast8_t daoToolsPolInit(daoToolsPolHistory* h, int nbVal, int delay) {
+    memset(h, 0, sizeof *h);
+    if (delay < 1 || nbVal < 1) {
+        daoError("pseudo open loop: delay %d and %d values, at least 1 each\n", delay, nbVal);
+        return DAO_ERROR;
+    }
+    h->command = calloc((size_t)(delay + 1) * nbVal, sizeof(float));
+    if (h->command == NULL) {
+        return DAO_ERROR;
+    }
+    h->nbVal = nbVal;
+    h->delay = delay;
+    return DAO_SUCCESS;
+}
+
+void daoToolsPolFree(daoToolsPolHistory* h) {
+    free(h->command);
+    h->command = NULL;
+}
+
+int daoToolsPseudoOpenLoop(daoToolsPolHistory* h, const float* residual, const float* command, float* pol) {
+    int ring = h->delay + 1;
+    memcpy(h->command + (h->frames % ring) * h->nbVal, command, h->nbVal * sizeof(float));
+    h->frames++;
+    if (h->frames <= h->delay) {
+        return 0;
+    }
+    // command(t - delay): the slot after the one just written
+    const float* applied = h->command + (h->frames % ring) * h->nbVal;
+    int pp;
+    for (pp = 0; pp < h->nbVal; pp++) {
+        pol[pp] = residual[pp] - applied[pp];
+    }
+    return 1;
+}
+
+/* The replay of one mode: polMode[nbFrames] contiguous, ring[delay+1] scratch.
+ * command is the opposite of daoToolsLeakyModalIntegrator's output (the turbulence's sign). */
+static double modalGainReplay(const float* polMode, int nbFrames, int delay, double leak, double gain,
+                              int skip, double* ring) {
+    int ringLen = delay + 1;
+    int t;
+    double cost = 0.0;
+    memset(ring, 0, ringLen * sizeof(double));
+    for (t = 0; t < nbFrames; t++) {
+        double residual = polMode[t] - ring[t % ringLen];
+        double next = leak * ring[(t + delay - 1) % ringLen] + gain * residual;
+        if (!(fabs(next) < 1e30)) {    // diverged (or NaN in pol)
+            return INFINITY;
+        }
+        ring[(t + delay) % ringLen] = next;
+        if (t >= skip) {
+            cost += residual * residual;
+        }
+    }
+    return cost / (nbFrames - skip);
+}
+
+/* Copy mode m of pol (frame after frame) into polMode, contiguous. */
+static void modalGainColumn(const float* pol, int nbModes, int nbFrames, int m, float* polMode) {
+    int t;
+    for (t = 0; t < nbFrames; t++) {
+        polMode[t] = pol[(long)t * nbModes + m];
+    }
+}
+
+int_fast8_t daoToolsModalGainCost(const float* pol, int nbModes, int nbFrames, int delay,
+                                  const float* leak, const float* gain, int skip, double* cost) {
+    if (delay < 1 || nbFrames < 3) {
+        return DAO_ERROR;
+    }
+    if (skip > nbFrames / 3) {
+        skip = nbFrames / 3;
+    }
+    float* polMode = malloc(nbFrames * sizeof(float));
+    double* ring = malloc((delay + 1) * sizeof(double));
+    if (polMode == NULL || ring == NULL) {
+        free(polMode);
+        free(ring);
+        return DAO_ERROR;
+    }
+    int m;
+    for (m = 0; m < nbModes; m++) {
+        modalGainColumn(pol, nbModes, nbFrames, m, polMode);
+        cost[m] = modalGainReplay(polMode, nbFrames, delay, leak ? leak[m] : 1.0, gain[m], skip, ring);
+    }
+    free(polMode);
+    free(ring);
+    return DAO_SUCCESS;
+}
+
+int_fast8_t daoToolsModalGainFit(const float* pol, int nbModes, int nbFrames, int delay,
+                                 const float* leak, const float* gains, int nbGains,
+                                 int skip, float* bestGain, double* bestCost) {
+    if (delay < 1 || nbFrames < 3 || nbGains < 1) {
+        return DAO_ERROR;
+    }
+    if (skip > nbFrames / 3) {
+        skip = nbFrames / 3;
+    }
+    float* polMode = malloc(nbFrames * sizeof(float));
+    double* ring = malloc((delay + 1) * sizeof(double));
+    if (polMode == NULL || ring == NULL) {
+        free(polMode);
+        free(ring);
+        return DAO_ERROR;
+    }
+    int m, g;
+    for (m = 0; m < nbModes; m++) {
+        modalGainColumn(pol, nbModes, nbFrames, m, polMode);
+        double best = INFINITY;
+        for (g = 0; g < nbGains; g++) {
+            double c = modalGainReplay(polMode, nbFrames, delay, leak ? leak[m] : 1.0, gains[g], skip, ring);
+            if (c < best) {
+                best = c;
+                bestGain[m] = gains[g];
+            }
+        }
+        if (bestCost != NULL) {
+            bestCost[m] = best;
+        }
+    }
+    free(polMode);
+    free(ring);
+    return DAO_SUCCESS;
+}
+
 /**
  * @brief Compute spot centroids using center-of-mass with thresholding.
  *
@@ -1213,6 +1305,7 @@ int_fast8_t daoCentroidSpots(float* image,
  *
  * @return DAO_SUCCESS on success
  */
+DAO_STRICT_FP_BEGIN
 int_fast8_t daoCentroidSpotsRelative(float* image,
     int imageSizeX,
     int imageSizeY,
@@ -1314,6 +1407,172 @@ int_fast8_t daoCentroidSpotsRelative(float* image,
 
     return DAO_SUCCESS;
 }
+
+/**
+ * @brief daoCentroidSpotsRelative, faster: same arguments, same outputs, bit for bit.
+ *
+ * Computes exactly what daoCentroidSpotsRelative computes (same box
+ * round(ref) +- boxSize/2, local maximum, relative threshold, moments, minimum
+ * flux, outputs and SoA layouts: see it), with the same floating-point
+ * operations in the same order for each subaperture (x outer, y inner), so the
+ * results are identical to the last bit -- as long as the compiler keeps that
+ * order in both functions: both are compiled in a DAO_STRICT_FP region (no
+ * reassociation, no reciprocal, no fused multiply-add), whatever the flags of
+ * the library (-Ofast), on amd64 and arm64 alike.
+ *
+ * Faster because it processes DAO_CENTROID_LANES subapertures at a time (8 with
+ * AVX, else 4: one vector register): their
+ * boxes are copied once into a small tile laid out [pixel][lane], then both
+ * passes (local max, moments) run on contiguous lanes, independent of each
+ * other, that the compiler vectorises (SSE / AVX / AVX-512 on amd64, NEON / SVE
+ * on arm64). Plain portable C, no intrinsics: correct on any CPU, vectorised or
+ * not. Boxes larger than DAO_CENTROID_MAX_BOX px use daoCentroidSpotsRelative.
+ */
+/* lanes = one vector register of floats: 8 with AVX (amd64), 4 otherwise (SSE, arm64 NEON) */
+#if defined(__AVX__)
+#define DAO_CENTROID_LANES 8
+#else
+#define DAO_CENTROID_LANES 4
+#endif
+#define DAO_CENTROID_MAX_BOX 32
+int_fast8_t daoCentroidSpotsRelativeFast(float* image,
+    int imageSizeX,
+    int imageSizeY,
+    float* ref,
+    int boxSize,
+    int nSuba,
+    float threshold,
+    float minFlux,
+    float* cent) {
+    daoTrace("\n");
+    enum { NL = DAO_CENTROID_LANES };
+    const int span = 2 * (boxSize / 2);   /* x2 - x1, as daoCentroidSpotsRelative: box of span + 1 px */
+    const int w = span + 1;
+    if (w > DAO_CENTROID_MAX_BOX)
+        return daoCentroidSpotsRelative(image, imageSizeX, imageSizeY, ref, boxSize, nSuba, threshold, minFlux, cent);
+
+    const float* refX = ref;
+    const float* refY = ref + nSuba;
+    float* cxOut = cent;
+    float* cyOut = cent + nSuba;
+    float* fluxOut = cent + 2 * nSuba;
+    float* wOut = cent + 3 * nSuba;
+
+    /* the boxes of one group, [x offset][y offset][lane] (x outer, y inner: the order of the sums) */
+    float tile[DAO_CENTROID_MAX_BOX * DAO_CENTROID_MAX_BOX][NL] __attribute__((aligned(64)));
+
+    for (int s0 = 0; s0 < nSuba; s0 += NL) {
+        const int nl = (nSuba - s0 < NL) ? nSuba - s0 : NL;
+        float rx[NL], ry[NL], localMax[NL], relativeThreshold[NL], xf[NL], yf[NL];
+        float xNumerator[NL], yNumerator[NL], denominator[NL], flux[NL];
+        int x1[NL], y1[NL];
+
+        /* Lanes past the last subaperture repeat the last one (valid memory,
+         * results not stored). Bounds computed as in daoCentroidSpotsRelative. */
+        for (int l = 0; l < NL; l++) {
+            const int s = s0 + (l < nl ? l : nl - 1);
+            rx[l] = refX[s];
+            ry[l] = refY[s];
+            x1[l] = (unsigned int)roundf(rx[l]) - boxSize / 2;
+            y1[l] = (unsigned int)roundf(ry[l]) - boxSize / 2;
+        }
+        for (int dx = 0; dx < w; dx++)
+            for (int dy = 0; dy < w; dy++)
+                for (int l = 0; l < NL; l++)
+                    tile[dx * w + dy][l] = image[(y1[l] + dy) * imageSizeX + x1[l] + dx];
+
+#if defined(__GNUC__)
+        /* GCC / clang vector extensions (portable C, not intrinsics): AVX on
+         * amd64, NEON on arm64, scalar elsewhere. Element-wise IEEE operations
+         * only, nothing across lanes: each lane does exactly the sequence below. */
+        typedef float vlf __attribute__((vector_size(4 * DAO_CENTROID_LANES)));
+        typedef int   vli __attribute__((vector_size(4 * DAO_CENTROID_LANES)));
+        vlf lm = { 0 };
+        for (int k = 0; k < w * w; k++) {
+            vlf px;
+            memcpy(&px, tile[k], sizeof(px));
+            vli gt = px > lm;                                   /* max: pixel > localMax ? pixel : localMax */
+            lm = (vlf)(((vli)px & gt) | ((vli)lm & ~gt));
+        }
+        const vlf thr = threshold * lm;
+        vlf vflux = { 0 }, vden = { 0 }, vxn = { 0 }, vyn = { 0 };
+        vli vx1, vy1;
+        memcpy(&vx1, x1, sizeof(vx1));
+        memcpy(&vy1, y1, sizeof(vy1));
+        for (int dx = 0; dx < w; dx++) {
+            const vlf vxf = __builtin_convertvector(vx1 + dx, vlf);
+            for (int dy = 0; dy < w; dy++) {
+                const vlf vyf = __builtin_convertvector(vy1 + dy, vlf);
+                vlf px;
+                memcpy(&px, tile[dx * w + dy], sizeof(px));
+                vflux += px;
+                vli below = px < thr;                           /* pixel < thr ? 0 : pixel - thr */
+                vlf pt = (vlf)((vli)(px - thr) & ~below);
+                vden += pt;
+                vxn += pt * vxf;
+                vyn += pt * vyf;
+            }
+        }
+        memcpy(flux, &vflux, sizeof(vflux));
+        memcpy(denominator, &vden, sizeof(vden));
+        memcpy(xNumerator, &vxn, sizeof(vxn));
+        memcpy(yNumerator, &vyn, sizeof(vyn));
+        (void)localMax; (void)relativeThreshold; (void)xf; (void)yf;
+#else
+        /* Local max of the raw pixels (the order does not matter for a max) */
+        for (int l = 0; l < NL; l++)
+            localMax[l] = 0.0f;
+        for (int k = 0; k < w * w; k++)
+            for (int l = 0; l < NL; l++)
+                localMax[l] = (tile[k][l] > localMax[l]) ? tile[k][l] : localMax[l];
+
+        for (int l = 0; l < NL; l++) {
+            relativeThreshold[l] = threshold * localMax[l];
+            xNumerator[l] = 0.0f;
+            yNumerator[l] = 0.0f;
+            denominator[l] = 0.0f;
+            flux[l] = 0.0f;
+        }
+
+        /* Moments: for each lane, the operations of daoCentroidSpotsRelative in
+         * its order (x outer, y inner). Its weight and denominator are the same
+         * sum of the same values: one accumulator here, stored in both. */
+        for (int dx = 0; dx < w; dx++) {
+            for (int l = 0; l < NL; l++)
+                xf[l] = (float)(x1[l] + dx);
+            for (int dy = 0; dy < w; dy++) {
+                const float* pix = tile[dx * w + dy];
+                for (int l = 0; l < NL; l++) {
+                    yf[l] = (float)(y1[l] + dy);
+                    float pixel = pix[l];
+                    flux[l] += pixel;
+                    pixel = (pixel < relativeThreshold[l]) ? 0.0f : pixel - relativeThreshold[l];
+                    denominator[l] += pixel;
+                    xNumerator[l] += pixel * xf[l];
+                    yNumerator[l] += pixel * yf[l];
+                }
+            }
+        }
+#endif
+
+        for (int l = 0; l < nl; l++) {
+            const int s = s0 + l;
+            if (denominator[l] != 0.0f && !(minFlux > 0.0f && flux[l] < minFlux)) {
+                cxOut[s] = xNumerator[l] / denominator[l] - rx[l];
+                cyOut[s] = yNumerator[l] / denominator[l] - ry[l];
+            }
+            else {
+                cxOut[s] = 0.0f;
+                cyOut[s] = 0.0f;
+            }
+            fluxOut[s] = flux[l];
+            wOut[s] = denominator[l];
+        }
+    }
+
+    return DAO_SUCCESS;
+}
+DAO_STRICT_FP_END
 
 /**
  * @brief Compute centroids relative to reference positions using a *relative* threshold.
@@ -3786,6 +4045,9 @@ int_fast8_t daoShmCopyToPosition(IMAGE *imageIn, IMAGE *imageOut,
 
 #ifdef __APPLE__
 
+/* Deprecated stand-ins (see daoTools.h), kept for the programs of other repositories still
+ * calling these directly; daoTools itself uses daoThread.h. */
+
 #include <errno.h>
 #include <stdio.h>
 #include <mach/mach_time.h>
@@ -3878,24 +4140,145 @@ int clock_nanosleep(clockid_t clock_id, int flags, const struct timespec *reques
 #endif // __APPLE__
 
 /**
- * @brief Attempt to enable real-time scheduling for the current process.
+ * @brief A real-time program's start: memory locked and the calling thread at rt_priority
+ * (daoProcessRtSetup, daoThread.h), then denormals flushed to zero (no FP stalls in the loop).
  *
- * The function first locks current and future mappings into memory, then
- * requests `SCHED_FIFO` at the given priority via daoToolsSetRtPriority()
- * (falls back to the highest priority this user's rtprio ulimit allows,
- * and logs via daoInfo/daoWarning either way -- see that function).
- *
- * @param rt_priority Requested real-time FIFO priority.
+ * @param rt_priority Requested real-time priority.
  */
 void daoRtSetup(int rt_priority)
 {
-    /* Lock memory to avoid major page-fault jitter */
-    if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
-        daoTrace("mlockall failed: %s\n", strerror(errno));
-    }
-
-    /* Flush subnormals to zero: no denormal FP stalls in the RT loop */
+    daoProcessRtSetup(rt_priority);
     daoToolsEnableFTZ();
+}
 
-    daoToolsSetRtPriority(rt_priority);
+/*--------------------------------------------------------------------------*/
+/* daoCalIntensityNorm / daoCalIntensity, one frame (see daoTools.h). The code of the
+ * apps, moved here so that daoCpuPipeline gives the same results, bit for bit. */
+
+/* Gather the raw pixels listed in lut[] into a contiguous float buffer; the data-type
+ * switch is hoisted out of the per-pixel loop so each branch is a tight gather. */
+#define DAO_GATHER_RAW(MEMBER)                                  \
+    do {                                                        \
+        for (int k = 0; k < n; k++)                             \
+        {                                                       \
+            dst[k] = (float)raw->array.MEMBER[lut[k]];          \
+        }                                                       \
+    } while (0)
+
+static void daoCalGatherRaw(float *dst, const IMAGE *raw, const int *lut, int n)
+{
+    switch (raw->md[0].atype)
+    {
+        case _DATATYPE_UINT16: DAO_GATHER_RAW(UI16); break;
+        case _DATATYPE_FLOAT:  DAO_GATHER_RAW(F);    break;
+        case _DATATYPE_INT16:  DAO_GATHER_RAW(SI16); break;
+        case _DATATYPE_UINT8:  DAO_GATHER_RAW(UI8);  break;
+        case _DATATYPE_INT8:   DAO_GATHER_RAW(SI8);  break;
+        case _DATATYPE_UINT32: DAO_GATHER_RAW(UI32); break;
+        case _DATATYPE_INT32:  DAO_GATHER_RAW(SI32); break;
+        case _DATATYPE_UINT64: DAO_GATHER_RAW(UI64); break;
+        case _DATATYPE_INT64:  DAO_GATHER_RAW(SI64); break;
+        case _DATATYPE_DOUBLE: DAO_GATHER_RAW(D);    break;
+        default:
+            for (int k = 0; k < n; k++)
+            {
+                dst[k] = 0.0f;
+            }
+            break;
+    }
+}
+
+#undef DAO_GATHER_RAW
+
+void daoCalIntensityNormPack(IMAGE *ffShm, IMAGE *bgShm, IMAGE *refShm, IMAGE *illumPixShm,
+                             const int *lut, int n, float *w, float *bgp, float *refTerm, float *sumRef)
+{
+    float sum = 0.0f;
+    for (int k = 0; k < n; k++)
+    {
+        int   idx = lut[k];
+        int   il  = (illumPixShm[0].array.UI32[idx] == 1);
+        float ff  = ffShm[0].array.F[idx];
+        float ffe = (ff > 0.0f) ? ff : 0.0f;
+        bgp[k] = bgShm[0].array.F[idx];
+        w[k]   = il ? ffe : 0.0f;
+        if (il)
+        {
+            sum += refShm[0].array.F[idx];
+        }
+    }
+    float invSumRef = (sum > 0.0f) ? 1.0f / sum : 0.0f;
+    for (int k = 0; k < n; k++)
+    {
+        int   idx = lut[k];
+        float il  = (float)(illumPixShm[0].array.UI32[idx] == 1);
+        refTerm[k] = refShm[0].array.F[idx] * invSumRef * il;
+    }
+    *sumRef = sum;
+}
+
+float daoCalIntensityNormFrame(IMAGE *rawShm, const int *lut, int n, const float *w, const float *bgp,
+                               const float *refTerm, float *rawf, float *cal, float *out)
+{
+    daoCalGatherRaw(rawf, rawShm, lut, n);
+    // pass 1: calibrate; w is 0 outside the sub-aperture, so is cal: no branch in the sum
+    float sum = 0.0f;
+    for (int k = 0; k < n; k++)
+    {
+        float v = (rawf[k] - bgp[k]) * w[k];
+        cal[k]  = v;
+        sum    += v;
+    }
+    // pass 2: normalize, subtract the (self-normalized) reference
+    float invSum = (sum > 0.0f) ? 1.0f / sum : 0.0f;
+    for (int k = 0; k < n; k++)
+    {
+        out[k] = cal[k] * invSum - refTerm[k];
+    }
+    return sum;
+}
+
+float daoCalIntensityFrame(IMAGE *rawShm, IMAGE *ffShm, IMAGE *bgShm, IMAGE *refShm, IMAGE *illumPixShm,
+                           const int *lut, int n, float *cal, float *refBuf, float *out)
+{
+    int rawType = rawShm[0].md[0].atype;
+    // one raw pixel as float, for any data type
+    #define RAW_TO_FLOAT(shm, idx)                                          \
+        ( (rawType == _DATATYPE_UINT8)   ? (float)(shm).array.UI8[idx]  :  \
+          (rawType == _DATATYPE_INT8)    ? (float)(shm).array.SI8[idx]  :  \
+          (rawType == _DATATYPE_UINT16)  ? (float)(shm).array.UI16[idx] :  \
+          (rawType == _DATATYPE_INT16)   ? (float)(shm).array.SI16[idx] :  \
+          (rawType == _DATATYPE_UINT32)  ? (float)(shm).array.UI32[idx] :  \
+          (rawType == _DATATYPE_INT32)   ? (float)(shm).array.SI32[idx] :  \
+          (rawType == _DATATYPE_UINT64)  ? (float)(shm).array.UI64[idx] :  \
+          (rawType == _DATATYPE_INT64)   ? (float)(shm).array.SI64[idx] :  \
+          (rawType == _DATATYPE_FLOAT)   ? (shm).array.F[idx]           :  \
+          (rawType == _DATATYPE_DOUBLE)  ? (float)(shm).array.D[idx]    :  \
+          0.0f )
+    // pass 1: calibrate the valid pixels, sum over the sub-aperture pixels
+    float sum = 0.0f;
+    for (int k = 0; k < n; k++)
+    {
+        int idx  = lut[k];
+        float ff = ffShm[0].array.F[idx];
+        float bg = bgShm[0].array.F[idx];
+        float r = refShm[0].array.F[idx];
+        float raw = RAW_TO_FLOAT(rawShm[0], idx);
+        float v  = (ff > 0.0f) ? (raw - bg) * ff : 0.0f;
+        cal[k] = v;
+        refBuf[k] = r;
+        if (illumPixShm[0].array.UI32[idx] == 1)
+        {
+            sum += v;
+        }
+    }
+    #undef RAW_TO_FLOAT
+    // pass 2: normalize
+    float invSum = (sum > 0.0f) ? 1.0f / sum : 0.0f;
+    for (int k = 0; k < n; k++)
+    {
+        int idx = lut[k];
+        out[k] = (cal[k] - refBuf[k]) * invSum * (float)illumPixShm[0].array.UI32[idx];
+    }
+    return sum;
 }

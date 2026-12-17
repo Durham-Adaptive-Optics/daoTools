@@ -1,0 +1,23 @@
+[package]
+name = "daoShmViewerEgui"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+description = "DAO shared memory viewer (egui / eframe)"
+license = "MIT"
+
+[[bin]]
+name = "daoShmViewerEgui"
+path = "src/main.rs"
+
+[dependencies]
+daoShmCore = { path = "../daoShmCore" }
+# OpenGL (glow), X11 and Wayland; no wgpu, no accessibility, no persistence
+eframe = { version = "0.38", default-features = false, features = ["glow", "x11", "wayland", "default_fonts"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+memmap2 = "0.9"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"

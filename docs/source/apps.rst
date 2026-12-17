@@ -238,6 +238,83 @@ Standalone leaky integrator: accumulates an input SHM stream with configurable g
 
 - ``daoLeakyIntegratorMap.c`` — Per-actuator gain/leak map variant
 
+OMGI: daoPseudoOpenLoop and daoModalGainOptimizer
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The optimized modal gain integrator: ``daoLeakyIntegrator -m`` (one gain per mode), its
+gains fitted while the loop runs. ``daoPseudoOpenLoop`` rebuilds, every frame, what the
+sensor would see with the DM flat, ``pol(t) = residual(t) - command(t - delay)``;
+``daoModalGainOptimizer`` replays, on batches of it, an integrator with the loop delay for
+every mode and every gain tried, and writes the best gain of each mode to the integrator's
+gain SHM. The fit does not depend on the gains the data was taken with; the loop delay
+(``-k``) must be the real one.
+
+.. code-block:: bash
+
+    daoLeakyIntegrator -S <modes> <offset> <command> <loopCmd> <gain> <leak> -m -P -L
+    daoPseudoOpenLoop -S <modes> <command> <pol> -k <delay> -L
+    daoModalGainOptimizer -S <pol> <gain> -k <delay> [-n 1000] [-K <leak>] -L
+
+When the per-mode gains are applied before a scalar integrator (``daoApplyGain -m`` then
+``daoLeakyIntegrator``), write them to ``daoApplyGain``'s gain SHM and pass the scalar
+gain with ``-G``: the gains written are divided by it. ``build/tests/testModalGain`` checks
+both against a closed loop.
+
+daoFastAndFurious.py
+~~~~~~~~~~~~~~~~~~~~
+
+Fast & Furious focal-plane wavefront sensing (Keller 2012, Korkiakoski 2014, Bos 2020):
+sequential phase diversity on a non-coronagraphic PSF, the diversity being F&F's own last
+correction. The odd part of the pupil phase comes from the odd part of the image, the even
+part's magnitude from its even part and its sign from the previous image. Modal: the phase
+is solved on the M2A modes, through a reconstructor from the focal-plane fields of the
+modes, computed once (``daoFastAndFuriousLib.py``).
+
+The correction ``theta`` is written as an offset on the output SHM, ``out = out0 + T theta``,
+``T`` picked from the SHM's size: a modal channel (identity), a DM actuator channel
+(``-z`` M2A) or a WFS reference (``-I`` modal interaction matrix: F&F with the AO loop
+closed, which then puts the correction on the DM).
+
+.. code-block:: bash
+
+    # the pupil phase of the M2A modes: Gaussian influence functions on the DM map
+    daoFastAndFurious.py basis ffBasis.npz -m <dmMap> -z <M2A> -M 50 [-D <pupil in pitches>]
+    # PSF centre, camera orientation (8 transposes/flips), basis sign and scale, from pokes
+    daoFastAndFurious.py calibrate ffCalib.npz -i <camera> -o <output> -B ffBasis.npz \
+                         -q <px per lambda/D> -N 63 -a <poke> [-f]
+    # the loop
+    daoFastAndFurious.py run -i <camera> -o <output> -B ffBasis.npz -C ffCalib.npz \
+                         -N 63 -g 0.3 -l 0.97 [-n <frames>] [-d <skip>] [-e <enable>]
+
+A basis file is an npz with ``pupil`` (nPup x nPup), ``basis`` (nModes x nPup x nPup, rad
+per unit command) and optionally ``pupDiam``: an exact basis (a numerical twin's) can
+replace the Gaussian one. ``daoFastAndFurious.py sim`` is a simulated camera reading a
+modal command SHM, for end-to-end checks. Requirements: unsaturated PSF, sampled at
+FWHM >= 2 pixels (``-q`` >= 2), narrow band, phase below ~1 rad rms, a centrosymmetric
+pupil (its symmetric part is used). ``tests/test_daoFastAndFurious.py`` checks the
+calibration and the loop's convergence on the simulator.
+
+daoEtfMeasure.py
+~~~~~~~~~~~~~~~~
+
+The error transfer function (ETF) of the loop on one mode. A random disturbance, the mode's
+M2A column times ``amplitude x U(-1, 1)`` each frame, is written to a DM channel in step with
+the WFS modes, first with the loop closed, then open; ``ETF = CSD(closed, open) / PSD(open)``.
+The loop is left **open**; the disturbance channel is zeroed at the end, on Ctrl-C / SIGTERM
+and on an error.
+
+.. code-block:: bash
+
+    daoEtfMeasure.py <mode> <amplitude> --fs <Hz> | --fs-shm <frame rate SHM> [-t 30] \
+        --loop <lpCmd> --gain <lpGain> --modes <WFS modes> --dist <DM channel> --m2a <M2A> \
+        [--start 50 --end 15000 -N 6] [--telemetry <folder>] [--no-plot] [--no-save]
+
+The data (``data_rtf``: the modes closed and open, the disturbance, ``fs``, ``mode``, the
+gain, the SHMs) is saved as ``<telemetry>/<YYYY_MM_DD>/<tn>/<tn>_data_rtf.npy`` and
+``<telemetry>/tmp/current_telemetry_folder.txt`` points at it, for ``daoEtfDisp``. The model,
+the ETF computation and the files are in ``daoEtfLib.py``.
+
+
 daoClock
 ~~~~~~~~
 
@@ -438,3 +515,74 @@ Lightweight Python RTD scripts that render SHM data to the terminal or a minimal
 
    * - ``daoPlotRTD.py``
      - General-purpose line-plot RTD for scalar SHM streams.
+
+
+Project Scaffolding
+-------------------
+
+daoNewPipeline.py
+~~~~~~~~~~~~~~~~~
+
+Generates a complete AO real-time pipeline project (pyramid or Shack-Hartmann
+WFS) from a short YAML description of the WFS and the DM, and optionally its
+OOPAO numerical twin. The project is made of generic daoTools programs only, so
+it builds, installs and runs at once, in simulation:
+
+.. code-block:: bash
+
+    daoNewPipeline.py --example shack_hartmann > myAos.yaml   # or --example pyramid
+    daoNewPipeline.py myAos.yaml -o ~/dev/myAos                # the pipeline and its twin (twin/)
+    cd ~/dev/myAos && waf configure --prefix=$DAOROOT && waf install
+    myAosStart                 # the pipeline, fed by the twin (--random: random frames, --sim: a camera)
+    myAos                      # the launchpad: everything from buttons
+
+The twin plays the bench in simulation: it reads the pipeline's DM command and
+writes the WFS frame and a science image, one step per command (one frame of delay,
+as a bench); its turbulence is controlled while it runs:
+
+.. code-block:: text
+
+      myAosTwinCtrl.py / myAosTwinSetAtm.py
+                 |  TwinAtmEnable, TwinAtmR0, TwinAtmWind, TwinAtmSeed
+                 v
+    +---------------- twin (OOPAO, tmux myAosTwin) ----------------+
+    |  atmosphere -> telescope -> DM -+-> WFS ----------------------+-- WfsRaw --> pipeline (myAosStart):
+    |                       ^         +-> science camera -----------+-- SciImg --> GUIs     WFS front -> I2M
+    +-----------------------|---------------------------------------+               -> integrator -> M2A
+                            |                                                       -> DM channels combiner
+                            +----------------------------- DmCmd <--------------------------------+
+
+Options: ``-o`` the output folder (its name is the project name), ``--name``,
+``--no-twin`` (without the twin, by default in ``<output>/twin``), ``--install-oopao
+pypi|github``, ``--no-install``, ``--git-init``,
+``--example pyramid|shack_hartmann``.
+
+The twin runs on OOPAO, installed apart. The generator checks that
+``python3`` can import it; if not, it prints the install commands
+(``python3 -m pip install oopao``, or from ``git+https://github.com/cheritier/OOPAO.git``)
+and, in a terminal, asks whether to run one; ``--install-oopao`` installs without
+asking, ``--no-install`` never offers. Nothing is installed silently.
+
+The chains, as ``daoTools`` programs when run one process per stage:
+
+- pyramid: ``daoCalIntensityNorm`` -> ``daoMvM`` (I2M) -> ``daoLeakyIntegrator``
+  (on the modes) -> ``daoMvM`` (M2A) -> ``daoShmCombiner`` (loop, pokes, flat,
+  disturbance);
+- Shack-Hartmann: ``daoPixelCalibrate`` -> ``daoComputeCentroidRelativeRef`` ->
+  ``daoMvM`` (I2M) -> ``daoLeakyIntegrator`` -> ``daoMvM`` (M2A) -> ``daoShmCombiner``.
+
+``<name>PipelineConfig.py`` describes the chain once; ``<name>Start`` runs it by
+default as one ``daoCpuPipeline`` process (the whole chain, the combiner as its
+``combine`` stage), or one process per stage (``--separate``, each MVM on the CPU
+or a GPU with ``--i2m-device gpu:N``), or with ``daoGpuPipeline``
+(``--gpu-pipeline N``: one CUDA graph per frame; ``--gpu-shm N``: one process per
+stage), each real-time process pinned to a CPU of its own (``daoRtPin``). The
+project comes with calibration scripts (background, reference, valid pixels or
+sub-apertures, interaction matrix, flat), PyQt GUIs built on ``daoAoWidgets`` and
+``daoAoCtrl.ui``, and ``daoToolsLib`` for the calibration maths. The templates
+are ``templates/common`` plus, over it, ``templates/pyramid`` or
+``templates/shack_hartmann`` (what is specific to the WFS).
+
+``waf install`` puts the templates in ``$DAOROOT/share/daoTools/templates``;
+``templates/README.md`` and each template's README document every script and
+option of a generated project.

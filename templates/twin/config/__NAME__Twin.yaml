@@ -1,0 +1,40 @@
+# __NAME__ numerical twin — OOPAO model parameters.
+#
+# The geometry (WFS frame and sub-apertures, DM map, science camera, number of
+# modes) comes from the pipeline's SHMs, so it always matches the pipeline.
+
+project:
+  name: __NAME__
+
+wfs:
+  type: pyramid          # pyramid | shack_hartmann  (set by daoNewPipeline.py)
+
+sim:
+  telescopeDiameter: 8.0       # [m]
+  centralObstruction: 0.1      # fraction of the diameter
+  samplingTime: 0.001          # [s]  (twin step ~ AO loop period)
+  sourceBand: I                # OOPAO photometric band
+  sourceMagnitude: 8
+  sciBand: K                   # science-path photometric band
+  mechCoupling: 0.35           # DM influence-function coupling
+  dmCommandUnit: 4.0e-6        # [m] OPD of one DM command unit: commands are normalised, +-1 = +-4 um,
+                               # room for r0 = 8 cm on 8 m with the 97-actuator DM (calibrate again
+                               # after changing it: the interaction matrix scales with it)
+  dmClip: 1.0                  # commands clipped to +-dmClip, as a real DM saturates (null: never)
+  lightRatio: 0.5              # WFS valid sub-aperture / pixel threshold
+  pupilPixels: null            # telescope resolution [pix]; null = auto from WFS
+  psfSampling: 4               # science PSF sampling [pixels per lambda/D]
+  # pyramid only:
+  modulation: 3.0              # [lambda/D]
+  pyrPupilResElements: 32
+  pyrPixSeparation: 8          # pixels between the pupil images: centres 40 apart, as the pipeline
+
+atm:
+  enable: false                # start with turbulence OFF (toggle: __NAME__TwinSetAtm.py on)
+  r0: 0.15                     # [m] @ 500 nm
+  L0: 25                       # [m]
+  fractionalR0: [1.0]
+  windSpeed: [10.0]            # [m/s]
+  windDirection: [0.0]         # [deg]
+  altitude: [0.0]              # [m]
+  seed: 10                     # phase-screen seed (null = random)
