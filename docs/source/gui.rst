@@ -254,7 +254,11 @@ Control panel of the network SHMs (daoBase ``daoShmNetd``, the service sharing e
 - **Replicas**: the SHMs replicated on this machine: link (up / down), frames, frames skipped by the owner, rate, age of the last frame, kept or not
 - **Served**: this machine's SHMs read by other machines, and their readers
 
-The service keeps running when the window closes. ``$DAO_NET_CONTROL`` selects its control port (default 7709). Needs a daoBase with network SHMs (the ``daoNet`` Python module).
+The service keeps running when the window closes. ``$DAO_NET_CONTROL`` selects its control port (default 7709).
+*Start* runs ``daoShmNetd`` directly (as ``daoShmNet.py start``), not through the installed service (systemd,
+launchd): no restart after a crash, its log in ``<temp dir>/daoShmNetd-<control port>.log``. *Stop* stops either.
+To restart the installed service: ``systemctl --user restart daoShmNetd`` (Linux),
+``launchctl kickstart -k gui/$(id -u)/org.dao.shmnetd`` (macOS). Needs a daoBase with network SHMs (the ``daoNet`` Python module).
 
 daoImDisp / daoImgDisp
 -----------------------
