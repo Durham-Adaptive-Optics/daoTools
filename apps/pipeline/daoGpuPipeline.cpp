@@ -54,7 +54,9 @@
  *       analysis windows (an extended object, one or several directions): table = one row
  *       of 9 per window (daoTools.h DAO_WINDOW_*); method correlation | correlationNormalized
  *       | cog (no refImage); peak max | parabola | barycenter | barycenterThreshold |
- *       barycenterThresholdWeighted | barycenterThresholdHistogram
+ *       barycenterThresholdWeighted | barycenterThresholdHistogram | barycenterThresholdFraction
+ *       (every value weighted by max(value - f max, 0); f per window in peakThreshold: ...,
+ *       one float per window)
  *     # vectors
  *     - mvm:       {in: ..., matrix: ..., out: ...}
  *     - applyGain: {in: ..., gain: ..., out: ..., modal: false}
@@ -412,15 +414,18 @@ static void build(Pipeline &p, const YAML::Node &cfg)
                 {"correlation", 0}, {"cog", 1}, {"correlationNormalized", 2}};
             static const std::map<std::string, int> peaks = {
                 {"max", 0}, {"parabola", 1}, {"barycenter", 2}, {"barycenterThreshold", 3},
-                {"barycenterThresholdWeighted", 4}, {"barycenterThresholdHistogram", 5}};
+                {"barycenterThresholdWeighted", 4}, {"barycenterThresholdHistogram", 5},
+                {"barycenterThresholdFraction", 6}};
             std::string m = a["method"] ? a["method"].as<std::string>() : "correlation";
             std::string k = a["peak"] ? a["peak"].as<std::string>() : (m == "cog" ? "barycenterThreshold" : "parabola");
             if (!methods.count(m) || !peaks.count(k))
                 throw std::runtime_error(type + ": method correlation | correlationNormalized | cog, peak max | "
                                          "parabola | barycenter | barycenterThreshold | barycenterThresholdWeighted | "
-                                         "barycenterThresholdHistogram");
-            s = daoGpuCentroidWindowsCreate(in, shm("table"), optShm("refImage"), shm("threshold"), optShm("minFlux"),
-                                            methods.at(m), peaks.at(k), out);
+                                         "barycenterThresholdHistogram | barycenterThresholdFraction");
+            const int peak = peaks.at(k);
+            s = daoGpuCentroidWindowsCreate(in, shm("table"), optShm("refImage"), shm("threshold"),
+                                            peak == 6 ? shm("peakThreshold") : optShm("peakThreshold"),
+                                            optShm("minFlux"), methods.at(m), peak, out);
         }
         else if (type == "mvm")
             s = daoGpuMvmCreate(in, shm("matrix"), out);

@@ -1920,7 +1920,7 @@ extern "C" daoGpuStage *daoGpuCentroidCorrelationFFTCreate(daoGpuPort *in, IMAGE
 #define WIN_MAX_PIXELS 4096                          /* DAO_WINDOW_MAX_PIXELS */
 enum { WIN_CORRELATION = 0, WIN_COG = 1, WIN_CORRELATION_NORMALIZED = 2 };
 enum { WIN_PEAK_MAX, WIN_PEAK_PARABOLA, WIN_PEAK_BARY, WIN_PEAK_BARY_THRESHOLD, WIN_PEAK_BARY_THRESHOLD_WEIGHTED,
-       WIN_PEAK_BARY_THRESHOLD_HISTOGRAM };
+       WIN_PEAK_BARY_THRESHOLD_HISTOGRAM, WIN_PEAK_BARY_THRESHOLD_FRACTION };
 
 /* the window's geometry, as daoToolsWindows.c windowGeometry(); 0: it does not fit */
 static __host__ __device__ int winGeometry(const float *row, int imW, int imH, int refW, int refH, int method,
@@ -1965,12 +1965,20 @@ static __device__ void winSort(float *v, int *ix, int P)
 
 /* the barycentre of n samples (v[i] at position i: x = i % nx + ox, y = i / nx + oy), as
  * daoToolsWindows.c barycenter(); 0 when the weights sum to 0. Every thread calls it. */
-static __device__ int winBarycenter(float *v, int *ix, int n, int P, int nKeep, int peak, int nx, float ox,
-                                    float oy, float *bx, float *by)
+static __device__ int winBarycenter(float *v, int *ix, int n, int P, int nKeep, int peak, float frac, int nx,
+                                    float ox, float oy, float *bx, float *by)
 {
     float base = 0.f;
     int keep = n;
-    if (peak != WIN_PEAK_BARY && nKeep > 0 && nKeep < n) {
+    if (peak == WIN_PEAK_BARY_THRESHOLD_FRACTION) {
+        /* every value, weight max(v - t, 0), t = frac * max (float, as daoToolsWindows.c) */
+        float m = -INFINITY;
+        for (int i = threadIdx.x; i < n; i += blockDim.x) {
+            ix[i] = i;
+            m = fmaxf(m, v[i]);
+        }
+        base = frac * blockMax(m);
+    } else if (peak != WIN_PEAK_BARY && nKeep > 0 && nKeep < n) {
         for (int i = threadIdx.x; i < P; i += blockDim.x) {
             ix[i] = i;
             if (i >= n)
@@ -1998,6 +2006,8 @@ static __device__ int winBarycenter(float *v, int *ix, int n, int P, int nKeep, 
     float sw = 0.f, sx = 0.f, sy = 0.f;
     for (int i = threadIdx.x; i < keep; i += blockDim.x) {
         float w = v[i] - base;
+        if (!(w > 0.f) && peak == WIN_PEAK_BARY_THRESHOLD_FRACTION)
+            continue;                                      /* unsorted: the values below t */
         sw += w;
         sx += w * (float) (ix[i] % nx + ox);
         sy += w * (float) (ix[i] / nx + oy);
@@ -2013,7 +2023,8 @@ static __device__ int winBarycenter(float *v, int *ix, int n, int P, int nKeep, 
 }
 
 __global__ void windowsKernel(const float *img, long nImg, int stride, int imH, const float *table,
-                              const float *refImages, int refW, int refH, const float *thr, const float *minF,
+                              const float *refImages, int refW, int refH, const float *thr, const float *pthr,
+                              const float *minF,
                               int method, int peak, int maxRegion, int maxTpl, int P, int nWin, float *out)
 {
     extern __shared__ float sh[];
@@ -2028,7 +2039,7 @@ __global__ void windowsKernel(const float *img, long nImg, int stride, int imH, 
         return;
     }
     const int W = w + 2 * rx, H = h + 2 * ry;
-    const float threshold = thr[0];
+    const float threshold = thr[0], frac = pthr ? pthr[k] : 0.f;
     float flux = 0.f;
     for (int p = threadIdx.x; p < W * H; p += blockDim.x) {
         int r = p / W, c = p % W;
@@ -2045,7 +2056,7 @@ __global__ void windowsKernel(const float *img, long nImg, int stride, int imH, 
             val[p] = obs[p];
         __syncthreads();
         float bx, by;
-        ok = winBarycenter(val, ix, w * h, P, (int) lroundf(row[8]), peak, w, (float) x0, (float) y0, &bx, &by);
+        ok = winBarycenter(val, ix, w * h, P, (int) lroundf(row[8]), peak, frac, w, (float) x0, (float) y0, &bx, &by);
         slopeX = bx - row[0];
         slopeY = by - row[1];
     } else if (ok) {
@@ -2139,7 +2150,7 @@ __global__ void windowsKernel(const float *img, long nImg, int stride, int imH, 
                 m = fmaxf(m, val[q]);
             m = blockMax(m);
             float bx = 0.f, by = 0.f;
-            ok = m > 0.f && winBarycenter(val, ix, ns, P, (int) lroundf(row[8]), peak, nsx, (float) -rx,
+            ok = m > 0.f && winBarycenter(val, ix, ns, P, (int) lroundf(row[8]), peak, frac, nsx, (float) -rx,
                                           (float) -ry, &bx, &by);
             slopeX = bx;
             slopeY = by;
@@ -2154,8 +2165,8 @@ __global__ void windowsKernel(const float *img, long nImg, int stride, int imH, 
 
 struct WinStage {
     daoGpuStage base;
-    Param table, refImages, thr, minFlux;
-    int nWin, refW, refH, imW, imH, method, peak, hasRef, hasMinFlux;
+    Param table, refImages, thr, minFlux, peakThr;
+    int nWin, refW, refH, imW, imH, method, peak, hasRef, hasMinFlux, hasPeakThr;
     int maxRegion, maxTpl, P;
     size_t shmem, shmemMax;
 };
@@ -2200,8 +2211,8 @@ static int winUpdate(daoGpuStage *b, cudaStream_t)
 {
     WinStage *c = (WinStage *) b;
     int r1 = paramSync(&c->table), r2 = c->hasRef ? paramSync(&c->refImages) : 0, r3 = paramSync(&c->thr);
-    int r4 = c->hasMinFlux ? paramSync(&c->minFlux) : 0;
-    if (r1 < 0 || r2 < 0 || r3 < 0 || r4 < 0)
+    int r4 = c->hasMinFlux ? paramSync(&c->minFlux) : 0, r5 = c->hasPeakThr ? paramSync(&c->peakThr) : 0;
+    if (r1 < 0 || r2 < 0 || r3 < 0 || r4 < 0 || r5 < 0)
         return -1;
     if (r1 > 0) {                                          /* new windows: new sizes, maybe new shared memory */
         size_t before = c->shmem;
@@ -2211,7 +2222,7 @@ static int winUpdate(daoGpuStage *b, cudaStream_t)
         if (c->shmem != before)
             return DAO_GPU_RECAPTURE;
     }
-    return r1 | r2 | r3 | r4;
+    return r1 | r2 | r3 | r4 | r5;
 }
 
 static int winRun(daoGpuStage *b, cudaStream_t st)
@@ -2221,6 +2232,7 @@ static int winRun(daoGpuStage *b, cudaStream_t st)
                                                   (const float *) c->table.d,
                                                   c->hasRef ? (const float *) c->refImages.d : NULL, c->refW,
                                                   c->refH, (const float *) c->thr.d,
+                                                  c->hasPeakThr ? (const float *) c->peakThr.d : NULL,
                                                   c->hasMinFlux ? (const float *) c->minFlux.d : NULL, c->method,
                                                   c->peak, c->maxRegion, c->maxTpl, c->P, c->nWin,
                                                   (float *) b->out->d);
@@ -2236,27 +2248,35 @@ static void winDestroy(daoGpuStage *b)
     paramFree(&c->thr);
     if (c->hasMinFlux)
         paramFree(&c->minFlux);
+    if (c->hasPeakThr)
+        paramFree(&c->peakThr);
     free(c);
 }
 
 extern "C" daoGpuStage *daoGpuCentroidWindowsCreate(daoGpuPort *in, IMAGE *table, IMAGE *refImages, IMAGE *threshold,
-                                                    IMAGE *minFlux, int method, int peak, daoGpuPort *out)
+                                                    IMAGE *peakThreshold, IMAGE *minFlux, int method, int peak,
+                                                    daoGpuPort *out)
 {
     const long nWin = isFloat(table) ? nelem(table) / WIN_COLS : 0;
     if (!isFloat(in) || !isFloat(out) || !isFloat(threshold) || nWin < 1 || nelem(table) % WIN_COLS
         || nelem(out) < 3 * nWin || (minFlux && (!isFloat(minFlux) || nelem(minFlux) < 1))
+        || (peakThreshold && (!isFloat(peakThreshold) || nelem(peakThreshold) < nWin))
         || (refImages && (!isFloat(refImages) || refImages->md[0].size[0] % nWin))) {
         daoError("centroidWindows: float SHMs expected: a table of %d values per window, reference images "
-                 "(windows x height) x width, output 3 x windows\n", WIN_COLS);
+                 "(windows x height) x width, peak thresholds 1 per window, output 3 x windows\n", WIN_COLS);
         return NULL;
     }
     if (method != WIN_CORRELATION && method != WIN_CORRELATION_NORMALIZED && method != WIN_COG) {
         daoError("centroidWindows: method %d unknown\n", method);
         return NULL;
     }
-    if (peak < WIN_PEAK_MAX || peak > WIN_PEAK_BARY_THRESHOLD_HISTOGRAM
+    if (peak < WIN_PEAK_MAX || peak > WIN_PEAK_BARY_THRESHOLD_FRACTION
         || (method == WIN_COG && peak < WIN_PEAK_BARY)) {
         daoError("centroidWindows: estimator %d does not apply (a centre of gravity takes a barycentre)\n", peak);
+        return NULL;
+    }
+    if (peak == WIN_PEAK_BARY_THRESHOLD_FRACTION && !peakThreshold) {
+        daoError("centroidWindows: barycenterThresholdFraction needs the peak thresholds (1 per window)\n");
         return NULL;
     }
     if (method != WIN_COG && !refImages) {
@@ -2284,11 +2304,13 @@ extern "C" daoGpuStage *daoGpuCentroidWindowsCreate(daoGpuPort *in, IMAGE *table
     c->refW = refImages ? refImages->md[0].size[1] : 0;
     c->refH = refImages ? (int) (refImages->md[0].size[0] / nWin) : 0;
     c->hasMinFlux = minFlux != NULL;
+    c->hasPeakThr = peakThreshold != NULL;
     c->shmemMax = prop.sharedMemPerBlockOptin;
     if (!paramInit(&c->table, table, (size_t) nWin * WIN_COLS * sizeof(float))
         || (refImages && !paramInit(&c->refImages, refImages, (size_t) nelem(refImages) * sizeof(float)))
         || !paramInit(&c->thr, threshold, sizeof(float))
-        || (minFlux && !paramInit(&c->minFlux, minFlux, sizeof(float))) || !winLayout(c)) {
+        || (minFlux && !paramInit(&c->minFlux, minFlux, sizeof(float)))
+        || (peakThreshold && !paramInit(&c->peakThr, peakThreshold, (size_t) nWin * sizeof(float))) || !winLayout(c)) {
         winDestroy(&c->base);
         return NULL;
     }

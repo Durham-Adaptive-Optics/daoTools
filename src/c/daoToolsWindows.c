@@ -6,7 +6,8 @@
  *
  * Each window is one row of a table (DAO_WINDOW_COLS values, see daoTools.h): its
  * centre, width and height, search range, reference slope and N, the number of
- * values its barycentres keep. Each has its own reference image (correlation).
+ * values its barycentres keep. Each has its own reference image (correlation) and, for
+ * the fraction barycentre, its peak threshold (a vector beside the table).
  */
 #include <math.h>
 #include <string.h>
@@ -104,12 +105,42 @@ static float kthLargest(float *v, int n, int k)
  *                                          of unit bins from the minimum gives, counted from the
  *                                          top until nKeep+1 values are reached. t is v
  *                                          moved onto the grid max - integer (|t - v| < 1), and
- *                                          the number of samples kept follows (no tie cut)
+ *                                          the number of samples kept follows (no tie cut).
+ *                                          Ill-conditioned when the values minus the minimum
+ *                                          are integers (integer image, no noise, the spot in
+ *                                          the window): each floor falls on a bin edge, the
+ *                                          last bit of a sum moves t by 1 and the slope by up
+ *                                          to ~1e-2 px; two implementations whose maps agree to
+ *                                          1e-7 then differ. THRESHOLD_WEIGHTED has no edge
+ *   DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION every sample, weight = max(value - t, 0), t = frac *
+ *                                          the largest value (t and the weights in float, as
+ *                                          max(v, t) - t); nKeep unused
  * nKeep <= 0 or >= n keeps every sample (weighted: by its value). Ties at the cut are kept
  * in order until nKeep is reached. Returns 0 when the weights sum to 0 (no information). */
 static int barycenter(const float *v, const float *x, const float *y, int n, int nKeep, int peak,
-                      float *scratch, float *bx, float *by)
+                      float frac, float *scratch, float *bx, float *by)
 {
+    if (peak == DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION) {
+        float vMax = v[0];
+        for (int k = 1; k < n; ++k)
+            if (v[k] > vMax)
+                vMax = v[k];
+        const float t = frac * vMax;
+        double sw = 0.0, sx = 0.0, sy = 0.0;
+        for (int k = 0; k < n; ++k) {
+            if (!(v[k] > t))
+                continue;
+            const double w = (double)(v[k] - t);
+            sw += w;
+            sx += w * x[k];
+            sy += w * y[k];
+        }
+        if (sw == 0.0)
+            return 0;
+        *bx = (float)(sx / sw);
+        *by = (float)(sy / sw);
+        return 1;
+    }
     if (peak == DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM && nKeep > 0 && nKeep < n) {
         /* t in double from the float values, then float; the weights v - t in float
          * (max(v, t) - t), summed in double */
@@ -195,7 +226,7 @@ int_fast8_t daoCentroidWindowsCheck(const float *table, int nWin, int imageSizeX
                  method);
         return DAO_ERROR;
     }
-    if (peak < DAO_PEAK_MAX || peak > DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM
+    if (peak < DAO_PEAK_MAX || peak > DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION
         || (method == DAO_WINDOWS_COG && (peak == DAO_PEAK_MAX || peak == DAO_PEAK_PARABOLA))) {
         daoError("daoCentroidWindows: estimator %d does not apply to this method (a centre of gravity "
                  "takes a barycentre)\n", peak);
@@ -225,9 +256,14 @@ int_fast8_t daoCentroidWindowsCheck(const float *table, int nWin, int imageSizeX
 
 int_fast8_t daoCentroidWindows(const float *image, int imageSizeX, int imageSizeY,
                                const float *table, int nWin, const float *refImages, int refW, int refH,
-                               int method, int peak, float threshold, float minFlux, float *out)
+                               int method, int peak, float threshold, const float *peakThreshold,
+                               float minFlux, float *out)
 {
     daoTrace("\n");
+    if (peak == DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION && peakThreshold == NULL) {
+        daoError("daoCentroidWindows: barycenterThresholdFraction needs the peak thresholds\n");
+        return DAO_ERROR;
+    }
     float *sxOut = out, *syOut = out + nWin, *fluxOut = out + 2 * nWin;
     /* the samples a barycentre runs over: the correlation map, or the window's pixels */
     float val[DAO_WINDOW_MAX_PIXELS], px[DAO_WINDOW_MAX_PIXELS], py[DAO_WINDOW_MAX_PIXELS];
@@ -251,6 +287,7 @@ int_fast8_t daoCentroidWindows(const float *image, int imageSizeX, int imageSize
         if (minFlux > 0.0f && flux < minFlux)
             continue;                                 /* too little light: no information */
         const int nKeep = (int)lroundf(row[DAO_WINDOW_N]);
+        const float frac = peakThreshold ? peakThreshold[k] : 0.0f;
         float sx = 0.0f, sy = 0.0f;
 
         if (method == DAO_WINDOWS_COG) {
@@ -266,7 +303,7 @@ int_fast8_t daoCentroidWindows(const float *image, int imageSizeX, int imageSize
                 }
             }
             float bx, by;
-            if (!barycenter(val, px, py, n, nKeep, peak, scratch, &bx, &by))
+            if (!barycenter(val, px, py, n, nKeep, peak, frac, scratch, &bx, &by))
                 continue;
             sx = bx - row[DAO_WINDOW_X];
             sy = by - row[DAO_WINDOW_Y];
@@ -337,7 +374,7 @@ int_fast8_t daoCentroidWindows(const float *image, int imageSizeX, int imageSize
                         py[n] = (float)dy;
                         if (val[n] > peakValue) peakValue = val[n];
                     }
-                if (peakValue > 0.0f && !barycenter(val, px, py, n, nKeep, peak, scratch, &sx, &sy))
+                if (peakValue > 0.0f && !barycenter(val, px, py, n, nKeep, peak, frac, scratch, &sx, &sy))
                     continue;
             }
 #undef CORR

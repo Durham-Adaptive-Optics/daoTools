@@ -591,6 +591,7 @@ int main(int argc, char **argv)
         const int refW = 12, refH = 12;
         IMAGE *refs = mk("wRefs", nWin * refH, refW, _DATATYPE_FLOAT);
         IMAGE *out = mk("wOut", 3 * nWin, 1, _DATATYPE_FLOAT);
+        IMAGE *frac = mk("wFrac", nWin, 1, _DATATYPE_FLOAT);   /* barycenterThresholdFraction's f */
         /* the scene: blobs; each sub-aperture sees it shifted a little (its own tilt) */
         std::vector<float> scene((size_t) n * n, 0.f);
         for (int b = 0; b < 400; b++) {
@@ -616,6 +617,7 @@ int main(int argc, char **argv)
                 r[DAO_WINDOW_REF_SLOPE_X] = uni(-0.2f, 0.2f);
                 r[DAO_WINDOW_REF_SLOPE_Y] = uni(-0.2f, 0.2f);
                 r[DAO_WINDOW_N] = 6 + d;
+                frac->array.F[k] = 0.5f + 0.1f * d;               /* 0.5 .. 0.9, per direction */
                 int w = (int) dir[d][2], h = (int) dir[d][3];
                 int x0 = (int) roundf(r[DAO_WINDOW_X]) - w / 2 + 1, y0 = (int) roundf(r[DAO_WINDOW_Y]) - h / 2 - 1;
                 for (int y = 0; y < h; y++)                       /* the reference: the scene, shifted (1, -1) */
@@ -623,19 +625,19 @@ int main(int argc, char **argv)
                         refs->array.F[(size_t) k * refW * refH + y * refW + x] = scene[(y0 + y) * n + x0 + x];
             }
         thr->array.F[0] = 0.f;
-        touch(img); touch(table); touch(refs); touch(thr);
+        touch(img); touch(table); touch(refs); touch(thr); touch(frac);
         std::vector<float> cpu(3 * nWin);
         const char *mname[] = {"correlation", "cog", "correlationNormalized"};
         const char *pname[] = {"max", "parabola", "barycenter", "barycenterThreshold", "barycenterThresholdWeighted",
-                               "barycenterThresholdHistogram"};
+                               "barycenterThresholdHistogram", "barycenterThresholdFraction"};
         for (int method : {DAO_WINDOWS_CORRELATION, DAO_WINDOWS_CORRELATION_NORMALIZED, DAO_WINDOWS_COG})
-            for (int pk = DAO_PEAK_MAX; pk <= DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM; pk++) {
+            for (int pk = DAO_PEAK_MAX; pk <= DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION; pk++) {
                 if (method == DAO_WINDOWS_COG && pk < DAO_PEAK_BARYCENTER)
                     continue;
                 daoCentroidWindows(img->array.F, n, n, table->array.F, nWin, refs->array.F, refW, refH, method, pk,
-                                   0.f, 0.f, cpu.data());
+                                   0.f, frac->array.F, 0.f, cpu.data());
                 daoGpuStage *s = daoGpuCentroidWindowsCreate(port(img), table, method == DAO_WINDOWS_COG ? nullptr
-                                                             : refs, thr, nullptr, method, pk, port(out));
+                                                             : refs, thr, frac, nullptr, method, pk, port(out));
                 char what[96];
                 snprintf(what, sizeof what, "centroidWindows %s, %s", mname[method], pname[pk]);
                 if (runStage(s, st)) {

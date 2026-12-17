@@ -388,7 +388,13 @@ int_fast8_t daoCentroidSpotsCorrelation(float *image,
                                                     t = max - (floor(max - min) - floor(v - min)),
                                                     v the (N+1)-th largest: the threshold of an
                                                     IDL histogram() of unit bins from the
-                                                    minimum, counted from the top to N+1 */
+                                                    minimum, counted from the top to N+1;
+                                                    ill-conditioned on integer-valued maps:
+                                                    see daoToolsWindows.c barycenter() */
+#define DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION 6 /* every value, weighted by max(value - t, 0),
+                                                    t = f * max, f the window's peak threshold
+                                                    (a fraction of the maximum, e.g. 0.9; N
+                                                    unused) */
 
 /* Check a window table against the image and the reference stack (refW x refH per
  * window): DAO_ERROR with the reason when a window does not fit (its slopes would be
@@ -398,13 +404,16 @@ int_fast8_t daoCentroidWindowsCheck(const float *table, int nWin, int imageSizeX
 
 /* Slopes of nWin windows. refImages: one refW x refH image per window, stacked (window
  * k's rows k*refH ..), its template in the top-left width x height corner (correlation
- * only). Image pixels below threshold count as 0. out (3 * nWin): slope x, slope y (pixels,
+ * only). Image pixels below threshold count as 0. peakThreshold: one value per window, f of
+ * DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION (NULL with another estimator; with it: DAO_ERROR).
+ * out (3 * nWin): slope x, slope y (pixels,
  * minus the reference slope), flux (sum of the window's raw pixels). A window with less
  * flux than minFlux (> 0), no light, or that does not fit: slopes 0. The correlation and
  * its maximum / parabola are those of daoCentroidSpotsCorrelation. */
 int_fast8_t daoCentroidWindows(const float *image, int imageSizeX, int imageSizeY,
                                const float *table, int nWin, const float *refImages, int refW, int refH,
-                               int method, int peak, float threshold, float minFlux, float *out);
+                               int method, int peak, float threshold, const float *peakThreshold,
+                               float minFlux, float *out);
 
 /**
  * Blend a centroid-aligned observed window into a persisted reference

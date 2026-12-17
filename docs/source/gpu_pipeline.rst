@@ -149,7 +149,11 @@ parameters.
        ``peak`` (``max`` | ``parabola`` | ``barycenter`` | ``barycenterThreshold`` |
        ``barycenterThresholdWeighted`` | ``barycenterThresholdHistogram``: every value above
        ``t = max - (floor(max - min) - floor(v - min))``, ``v`` the (N+1)-th largest,
-       weighted by value minus ``t``, the threshold of an IDL histogram of unit bins)
+       weighted by value minus ``t``, the threshold of an IDL histogram of unit bins;
+       ill-conditioned on integer-valued maps, see ``daoComputeCentroidWindows`` |
+       ``barycenterThresholdFraction``: every value weighted by ``max(value - f max, 0)``,
+       ``f`` the window's value in ``peakThreshold``, a SHM of one float per window, needed
+       by this estimator only and reloaded when it changes)
    * - ``leakyIntegrator``
      - ``daoLeakyIntegrator``
      - ``in``, ``out`` (the state), ``loop``, ``gain``, ``leak``, optional ``enable``,

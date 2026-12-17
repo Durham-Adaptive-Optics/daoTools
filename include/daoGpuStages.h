@@ -109,11 +109,13 @@ daoGpuStage *daoGpuCentroidCorrelationFFTCreate(daoGpuPort *in, IMAGE *subApCent
 /* daoCentroidWindows: slopes of analysis windows (Shack-Hartmann on an extended object, one
  * or several directions). table: DAO_WINDOW_COLS floats per window (daoTools.h); refImages:
  * (windows x height) x width, one reference per window in its top-left corner (NULL for a
- * centre of gravity); threshold: 1 value; minFlux: 1 value or NULL. method:
+ * centre of gravity); threshold: 1 value; peakThreshold: 1 value per window (f of
+ * DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION, needed by it) or NULL; minFlux: 1 value or NULL. method:
  * DAO_WINDOWS_CORRELATION | _CORRELATION_NORMALIZED | _COG; peak: DAO_PEAK_*. out: slope x,
  * slope y, flux (3 x windows). The table and references are reloaded when they change. */
 daoGpuStage *daoGpuCentroidWindowsCreate(daoGpuPort *in, IMAGE *table, IMAGE *refImages, IMAGE *threshold,
-                                         IMAGE *minFlux, int method, int peak, daoGpuPort *out);
+                                         IMAGE *peakThreshold, IMAGE *minFlux, int method, int peak,
+                                         daoGpuPort *out);
 
 /* ---- vectors */
 /* daoShmSlice: out[0, count) = in[offset, offset + count), any type (same as in) */

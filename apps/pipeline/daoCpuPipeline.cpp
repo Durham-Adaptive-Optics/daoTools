@@ -60,6 +60,7 @@
  *       image is updated after the frame (as the apps' -a)
  *     - centroidWindows: {in: ..., table: ..., refImage: ..., threshold: ..., out: ...,
  *                         method: correlation, peak: parabola}           # minFlux optional
+ *       peak barycenterThresholdFraction also takes peakThreshold: ... (one float per window)
  *     - mvm:       {in: ..., matrix: ..., out: ...}
  *     - applyGain: {in: ..., gain: ..., out: ..., modal: false}
  *     - leakyIntegrator: {in: ..., out: ..., loop: ..., gain: ..., leak: ...,
@@ -806,16 +807,18 @@ static Stage makeStage(Pipeline &p, const std::string &type, const YAML::Node &a
             {"max", DAO_PEAK_MAX}, {"parabola", DAO_PEAK_PARABOLA}, {"barycenter", DAO_PEAK_BARYCENTER},
             {"barycenterThreshold", DAO_PEAK_BARYCENTER_THRESHOLD},
             {"barycenterThresholdWeighted", DAO_PEAK_BARYCENTER_THRESHOLD_WEIGHTED},
-            {"barycenterThresholdHistogram", DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM}};
+            {"barycenterThresholdHistogram", DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM},
+            {"barycenterThresholdFraction", DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION}};
         std::string m = a["method"] ? a["method"].as<std::string>() : "correlation";
         std::string k = a["peak"] ? a["peak"].as<std::string>() : (m == "cog" ? "barycenterThreshold" : "parabola");
         if (!methods.count(m) || !peaks.count(k))
             throw std::runtime_error(type + ": method correlation | correlationNormalized | cog, peak max | "
                                      "parabola | barycenter | barycenterThreshold | barycenterThresholdWeighted | "
-                                     "barycenterThresholdHistogram");
+                                     "barycenterThresholdHistogram | barycenterThresholdFraction");
         int method = methods.at(m), peak = peaks.at(k);
         IMAGE *table = shm("table"), *refImage = optShm("refImage"), *thr = shm("threshold"),
-              *mf = optShm("minFlux");
+              *mf = optShm("minFlux"),
+              *pt = peak == DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION ? shm("peakThreshold") : optShm("peakThreshold");
         int nx = in->md[0].size[1], ny = in->md[0].size[0];
         int nWin = (int) (table->md[0].nelement / DAO_WINDOW_COLS);
         if (nWin < 1 || table->md[0].nelement % DAO_WINDOW_COLS)
@@ -832,6 +835,8 @@ static Stage makeStage(Pipeline &p, const std::string &type, const YAML::Node &a
         check(in, type, F, (long) nx * ny);
         check(table, type, F, (long) nWin * DAO_WINDOW_COLS);
         check(thr, type, F, 1);
+        if (pt)
+            check(pt, type, F, nWin);
         check(out, type, F, 3L * nWin);
         if (daoCentroidWindowsCheck(table->array.F, nWin, nx, ny, refW, refH, method, peak) != DAO_SUCCESS
             && method == DAO_WINDOWS_COG && peak < DAO_PEAK_BARYCENTER)
@@ -848,7 +853,7 @@ static Stage makeStage(Pipeline &p, const std::string &type, const YAML::Node &a
             float *o = parts > 1 ? q.out.data() : out->array.F;
             daoCentroidWindows(in->array.F, nx, ny, table->array.F + q.b * DAO_WINDOW_COLS, k,
                                refImage ? refImage->array.F + q.b * refSize : nullptr, refW, refH, method, peak,
-                               thr->array.F[0], (float) minFlux(mf), o);
+                               thr->array.F[0], pt ? pt->array.F + q.b : nullptr, (float) minFlux(mf), o);
             if (parts > 1)
                 scatterRows(o, nWin, 3, q.b, q.e, out->array.F);
         });

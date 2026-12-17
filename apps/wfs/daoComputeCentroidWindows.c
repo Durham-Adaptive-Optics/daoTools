@@ -6,7 +6,8 @@
  * Shack-Hartmann on an extended object, in one direction (a window per sub-aperture)
  * or several (several windows per sub-aperture, each on another part of the field).
  * Each window is a row of the table SHM (DAO_WINDOW_COLS floats: centre, width,
- * height, search range, reference slope, N); it is reloaded when it changes. */
+ * height, search range, reference slope, N); it is reloaded when it changes. The
+ * fraction barycentre reads its threshold per window from another SHM (-t). */
 /*==========================================================================*/
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +23,7 @@ char tableShmName[DAO_SHM_NAME_LEN];
 char refShmName[DAO_SHM_NAME_LEN];
 char thresholdShmName[DAO_SHM_NAME_LEN];
 char minFluxShmName[DAO_SHM_NAME_LEN] = "";      /* -f: optional minimum flux per window */
+char peakThrShmName[DAO_SHM_NAME_LEN] = "";      /* -t: peak threshold per window (fraction barycentre) */
 int method = DAO_WINDOWS_CORRELATION;            /* -m */
 int peak = -1;                                   /* -p; default: parabola, or (cog) barycenterThreshold */
 int semNb = DAO_SEM_AUTO;                        /* -s: a fixed semaphore; default: one of its own */
@@ -35,7 +37,7 @@ static void endme(int sig)
 
 static const char *methods[] = {"correlation", "cog", "correlationNormalized"};
 static const char *peaks[] = {"max", "parabola", "barycenter", "barycenterThreshold", "barycenterThresholdWeighted",
-                              "barycenterThresholdHistogram"};
+                              "barycenterThresholdHistogram", "barycenterThresholdFraction"};
 
 static int lookup(const char *name, const char **names, int n)
 {
@@ -65,12 +67,16 @@ static void ShowHelp(void)
     printf("                    (cog default) | barycenterThresholdWeighted | barycenterThresholdHistogram\n");
     printf("                    (every value above max - (floor(max - min) - floor(v - min)), v the\n");
     printf("                    (N+1)-th largest, weighted by value minus it: an IDL unit histogram)\n");
+    printf("                    | barycenterThresholdFraction (every value, weighted by\n");
+    printf("                    max(value - f max, 0), f the window's value in the -t SHM)\n");
+    printf("   -t <shm>         peak threshold SHM (one float per window, read every frame):\n");
+    printf("                    f of barycenterThresholdFraction, e.g. 0.9 (needed by it only)\n");
     printf("   -f <shm>         minimum flux SHM (1 value): a window with less light (the sum of its\n");
     printf("                    raw pixels) gets slopes (0, 0); without -f: no minimum\n");
     printf("   -s <semNb>       a fixed semaphore to wait on (default: one of its own)\n");
     printf("   -L               start the real-time loop (after the other options)\n");
     printf("   usage:\n");
-    printf("   -S <in SHM> <out SHM> <table SHM> <reference images SHM | -> <threshold SHM> [-m ..] [-p ..] [-f ..] -L\n");
+    printf("   -S <in SHM> <out SHM> <table SHM> <reference images SHM | -> <threshold SHM> [-m ..] [-p ..] [-f ..] [-t ..] -L\n");
     printf("\n");
     printf("   table: one row of %d floats per window: centre x, y (pixels), width, height,\n", DAO_WINDOW_COLS);
     printf("   search range x, y (<= %d), reference slope x, y (subtracted), N (the values the\n", DAO_CENTROID_CORR_MAX_SEARCH_RANGE);
@@ -87,7 +93,7 @@ static int realTimeLoop(void)
         peak = method == DAO_WINDOWS_COG ? DAO_PEAK_BARYCENTER_THRESHOLD : DAO_PEAK_PARABOLA;
     IMAGE *inShm = (IMAGE *)malloc(sizeof(IMAGE)), *outShm = (IMAGE *)malloc(sizeof(IMAGE));
     IMAGE *tableShm = (IMAGE *)malloc(sizeof(IMAGE)), *thresholdShm = (IMAGE *)malloc(sizeof(IMAGE));
-    IMAGE *refShm = NULL, *minFluxShm = NULL;
+    IMAGE *refShm = NULL, *minFluxShm = NULL, *peakThrShm = NULL;
     daoToolsShmOpen(inShmName, &inShm[0]);
     daoToolsShmOpen(outShmName, &outShm[0]);
     daoToolsShmOpen(tableShmName, &tableShm[0]);
@@ -99,6 +105,14 @@ static int realTimeLoop(void)
     if (minFluxShmName[0] != '\0') {
         minFluxShm = (IMAGE *)malloc(sizeof(IMAGE));
         daoToolsShmOpen(minFluxShmName, &minFluxShm[0]);
+    }
+    if (peak == DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION && peakThrShmName[0] == '\0') {
+        daoError("-p barycenterThresholdFraction needs -t <peak threshold SHM>\n");
+        return 1;
+    }
+    if (peakThrShmName[0] != '\0') {
+        peakThrShm = (IMAGE *)malloc(sizeof(IMAGE));
+        daoToolsShmOpen(peakThrShmName, &peakThrShm[0]);
     }
     const int nx = inShm[0].md[0].size[1], ny = inShm[0].md[0].size[0];
     const int nWin = (int)(tableShm[0].md[0].nelement / DAO_WINDOW_COLS);
@@ -120,6 +134,8 @@ static int realTimeLoop(void)
     daoToolsShmCheck(inShm, inShmName, _DATATYPE_FLOAT, (long)nx * ny);
     daoToolsShmCheck(tableShm, tableShmName, _DATATYPE_FLOAT, (long)nWin * DAO_WINDOW_COLS);
     daoToolsShmCheck(thresholdShm, thresholdShmName, _DATATYPE_FLOAT, 1);
+    if (peakThrShm)
+        daoToolsShmCheck(peakThrShm, peakThrShmName, _DATATYPE_FLOAT, nWin);
     daoToolsShmCheck(outShm, outShmName, _DATATYPE_FLOAT, 3L * nWin);   /* slope x, slope y, flux */
     daoInfo("%d windows, %s, %s, on %s -> %s\n", nWin, methods[method], peaks[peak], inShmName, outShmName);
 
@@ -138,7 +154,8 @@ static int realTimeLoop(void)
             outShm[0].md[0].cnt2 = inShm[0].md[0].cnt2;
             daoCentroidWindows(inShm[0].array.F, nx, ny, tableShm[0].array.F, nWin,
                                refShm ? refShm[0].array.F : NULL, refW, refH, method, peak,
-                               thresholdShm[0].array.F[0], minFluxValue(minFluxShm), outShm[0].array.F);
+                               thresholdShm[0].array.F[0], peakThrShm ? peakThrShm[0].array.F : NULL,
+                               minFluxValue(minFluxShm), outShm[0].array.F);
             daoShmSetDataPartFinalize(&outShm[0]);
             daoToolsLoopStatusEnd(&status, NULL);
         }
@@ -156,6 +173,8 @@ static int realTimeLoop(void)
         daoToolsShmRelease(&refShm);
     if (minFluxShm)
         daoToolsShmRelease(&minFluxShm);
+    if (peakThrShm)
+        daoToolsShmRelease(&peakThrShm);
     return 0;
 }
 
@@ -191,14 +210,17 @@ static void DecodeArgs(int argc, char **argv)
                 }
                 break;
             case 'p':
-                if ((peak = lookup(daoToolsArgValue(&argc, &argv, str), peaks, 6)) < 0) {
-                    daoError("-p: max, parabola, barycenter, barycenterThreshold, barycenterThresholdWeighted or "
-                            "barycenterThresholdHistogram\n");
+                if ((peak = lookup(daoToolsArgValue(&argc, &argv, str), peaks, 7)) < 0) {
+                    daoError("-p: max, parabola, barycenter, barycenterThreshold, barycenterThresholdWeighted, "
+                            "barycenterThresholdHistogram or barycenterThresholdFraction\n");
                     exit(2);
                 }
                 break;
             case 'f':
                 daoToolsArgNameNext(&argc, &argv, str, minFluxShmName, sizeof minFluxShmName);
+                break;
+            case 't':
+                daoToolsArgNameNext(&argc, &argv, str, peakThrShmName, sizeof peakThrShmName);
                 break;
             case 's':
                 semNb = daoToolsArgInt(&argc, &argv, str);

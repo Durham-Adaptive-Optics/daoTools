@@ -75,7 +75,7 @@ int main(void)
         }
         daoCentroidSpotsCorrelation(img, im, im, ref, tpl, box, nS, sr, 1.0f, 0.0f, a);
         daoCentroidWindows(img, im, im, table, nS, tpl, box, box, DAO_WINDOWS_CORRELATION, DAO_PEAK_PARABOLA,
-                           1.0f, 0.0f, b);
+                           1.0f, NULL, 0.0f, b);
         double worst = 0;
         for (int k = 0; k < 3 * nS; k++)
             worst = fmax(worst, fabs(a[k] - b[k]));
@@ -114,16 +114,16 @@ int main(void)
               daoCentroidWindowsCheck(table, 5, n, n, refW, refH, DAO_WINDOWS_CORRELATION, DAO_PEAK_PARABOLA)
               == DAO_SUCCESS, "%g%g", 0, 0);
         const char *names[] = {"max", "parabola", "barycenter", "barycenter_threshold", "barycenter_threshold_weighted",
-                               "barycenter_threshold_histogram"};
-        const double tol[] = {0.0, 0.05, 1.5, 0.3, 0.3, 0.3};        /* the simple barycentre is biased
-                                                                        towards the map's centre */
-        (void)tol;
-        for (int p = DAO_PEAK_MAX; p <= DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM; p++) {
+                               "barycenter_threshold_histogram", "barycenter_threshold_fraction"};
+        /* the fraction barycentre's f: a broad map (the small window 4) wants f near 1, or
+         * the values kept reach the map's edge and pull the barycentre to its centre */
+        const float frac[5] = {0.9f, 0.95f, 0.8f, 0.9f, 0.95f};
+        for (int p = DAO_PEAK_MAX; p <= DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION; p++) {
             /* the histogram threshold takes unit bins: on the plain product (values >> 1), not on
              * the normalised correlation (in [-1, 1]) */
             const int hist = p == DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM;
             daoCentroidWindows(img, n, n, table, 5, tpl, refW, refH,
-                               hist ? DAO_WINDOWS_CORRELATION : DAO_WINDOWS_CORRELATION_NORMALIZED, p, 0.0f, 0.0f, out);
+                               hist ? DAO_WINDOWS_CORRELATION : DAO_WINDOWS_CORRELATION_NORMALIZED, p, 0.0f, frac, 0.0f, out);
             double worst = 0, diff = 0;
             for (int k = 0; k < 5; k++) {
                 worst = fmax(worst, fmax(fabs(out[k] - sx), fabs(out[5 + k] - sy)));
@@ -181,6 +181,12 @@ int main(void)
                         while (keep < m && v[keep] > base)
                             keep++;
                     }
+                    if (p == DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION) {   /* every value above f max */
+                        base = frac[k] * v[0];
+                        keep = 0;
+                        while (keep < m && v[keep] > base)
+                            keep++;
+                    }
                     double sw = 0, swx = 0, swy = 0;
                     for (int a = 0; a < keep; a++) { sw += v[a] - base; swx += (v[a] - base) * vx[a]; swy += (v[a] - base) * vy[a]; }
                     ex = swx / sw; ey = swy / sw;
@@ -198,7 +204,7 @@ int main(void)
             else
                 check(what, worst <= (p == DAO_PEAK_MAX ? 0.0 : 0.5), "max |error| %.3f px%.0g", worst, 0);
         }
-        daoCentroidWindows(img, n, n, table, 5, tpl, refW, refH, DAO_WINDOWS_CORRELATION, DAO_PEAK_PARABOLA, 0.0f,
+        daoCentroidWindows(img, n, n, table, 5, tpl, refW, refH, DAO_WINDOWS_CORRELATION, DAO_PEAK_PARABOLA, 0.0f, NULL,
                            0.0f, out);
         double prod = 0;
         for (int k = 0; k < 5; k++)
@@ -211,13 +217,13 @@ int main(void)
             table[k * DAO_WINDOW_COLS + DAO_WINDOW_REF_SLOPE_Y] = -2.0f;
         }
         daoCentroidWindows(img, n, n, table, 5, tpl, refW, refH, DAO_WINDOWS_CORRELATION_NORMALIZED, DAO_PEAK_MAX,
-                           0.0f, 0.0f, out);
+                           0.0f, NULL, 0.0f, out);
         double worst = 0;
         for (int k = 0; k < 10; k++)
             worst = fmax(worst, fabs(out[k]));
         check("reference slope (3, -2) subtracted: slopes 0", worst == 0.0, "max |slope| %g%g", worst, 0);
         /* minFlux, then no light */
-        daoCentroidWindows(img, n, n, table, 5, tpl, refW, refH, DAO_WINDOWS_CORRELATION, DAO_PEAK_PARABOLA, 0.0f,
+        daoCentroidWindows(img, n, n, table, 5, tpl, refW, refH, DAO_WINDOWS_CORRELATION, DAO_PEAK_PARABOLA, 0.0f, NULL,
                            1e12f, out);
         int zero = 1;
         for (int k = 0; k < 10; k++)
@@ -225,7 +231,7 @@ int main(void)
         check("minFlux above the flux: slopes 0, flux still given", zero && out[10] > 0, "flux %g%g", out[10], 0);
         memset(img, 0, (size_t)n * n * sizeof(float));
         daoCentroidWindows(img, n, n, table, 5, tpl, refW, refH, DAO_WINDOWS_CORRELATION,
-                           DAO_PEAK_BARYCENTER_THRESHOLD, 0.0f, 0.0f, out);
+                           DAO_PEAK_BARYCENTER_THRESHOLD, 0.0f, NULL, 0.0f, out);
         zero = 1;
         for (int k = 0; k < 10; k++)
             zero &= out[k] == 0.0f;
@@ -234,6 +240,10 @@ int main(void)
         table[DAO_WINDOW_X] = 3.0f;
         check("table check: a window off the image is reported",
               daoCentroidWindowsCheck(table, 5, n, n, refW, refH, DAO_WINDOWS_CORRELATION, DAO_PEAK_MAX) == DAO_ERROR,
+              "%g%g", 0, 0);
+        check("fraction barycentre without peak thresholds: DAO_ERROR",
+              daoCentroidWindows(img, n, n, table, 5, tpl, refW, refH, DAO_WINDOWS_CORRELATION_NORMALIZED,
+                                 DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION, 0.0f, NULL, 0.0f, out) == DAO_ERROR,
               "%g%g", 0, 0);
         check("table check: max is refused for a centre of gravity",
               daoCentroidWindowsCheck(table + DAO_WINDOW_COLS, 1, n, n, refW, refH, DAO_WINDOWS_COG, DAO_PEAK_MAX)
@@ -253,10 +263,11 @@ int main(void)
         float table[DAO_WINDOW_COLS], out[3];
         row(table, 20, 20, 20, 16, 0, 0, 0, 0, 25);
         const char *names[] = {"", "", "barycenter", "barycenter_threshold (N 25)", "barycenter_threshold_weighted (N 25)",
-                               "barycenter_threshold_histogram (N 25)"};
-        const double tol[] = {0, 0, 0.6, 0.05, 0.05, 0.05};      /* the simple one: biased by the background */
-        for (int p = DAO_PEAK_BARYCENTER; p <= DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM; p++) {
-            daoCentroidWindows(img, n, n, table, 1, NULL, 0, 0, DAO_WINDOWS_COG, p, -1e30f, 0.0f, out);
+                               "barycenter_threshold_histogram (N 25)", "barycenter_threshold_fraction (f 0.3)"};
+        const double tol[] = {0, 0, 0.6, 0.05, 0.05, 0.05, 0.05};   /* the simple one: biased by the background */
+        const float frac = 0.3f;
+        for (int p = DAO_PEAK_BARYCENTER; p <= DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION; p++) {
+            daoCentroidWindows(img, n, n, table, 1, NULL, 0, 0, DAO_WINDOWS_COG, p, -1e30f, &frac, 0.0f, out);
             double err = fmax(fabs(out[0] - (px - 20)), fabs(out[1] - (py - 20)));
             char what[96];
             snprintf(what, sizeof what, "centre of gravity, spot at (+1.3, -2.4): %s", names[p]);
@@ -305,13 +316,46 @@ int main(void)
                     sw += wt; sx += wt * (i % w); sy += wt * (i / w);
                 }
             daoCentroidWindows(img, w, h, table, 1, NULL, 0, 0, DAO_WINDOWS_COG,
-                               DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM, -1e30f, 0.0f, out);
+                               DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM, -1e30f, NULL, 0.0f, out);
             double ex = sw > 0 ? sx / sw - 3 : 0, ey = sw > 0 ? sy / sw - 3 : 0;
             worst = fmax(worst, fmax(fabs(out[0] - ex), fabs(out[1] - ey)));
             trials++;
         }
         check("histogram threshold = the IDL unit histogram (real + integer maps)", worst <= 1e-5,
               "max |diff| %.2g px over %.0f maps", worst, (double)trials);
+    }
+
+    /* ---- 5. barycenterThresholdFraction = max(v, t) - t, t = f * max(v), in float, as
+     * written: real-valued and integer maps (ties), f from 0 to 0.99 */
+    {
+        const int w = 7, h = 7, n = w * h;
+        float img[7 * 7], table[DAO_WINDOW_COLS], out[3];
+        row(table, 3, 3, w, h, 0, 0, 0, 0, 0);
+        double worst = 0;
+        for (int trial = 0; trial < 2000; trial++) {
+            const double scale = pow(10.0, -1.0 + 6.0 * frand());
+            for (int i = 0; i < n; i++) {
+                img[i] = (float)(scale * frand());
+                if (trial % 3 == 0)
+                    img[i] = roundf(img[i] / (float)(scale > 50 ? scale / 50 : 1));
+            }
+            const float f = trial % 4 == 0 ? 0.0f : 0.99f * (float)frand();
+            float vmax = img[0];
+            for (int i = 1; i < n; i++)
+                vmax = fmaxf(vmax, img[i]);
+            const float t = f * vmax;
+            double sw = 0, sx = 0, sy = 0;
+            for (int i = 0; i < n; i++) {
+                const float wt = fmaxf(img[i], t) - t;
+                sw += wt; sx += (double)wt * (i % w); sy += (double)wt * (i / w);
+            }
+            daoCentroidWindows(img, w, h, table, 1, NULL, 0, 0, DAO_WINDOWS_COG,
+                               DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION, -1e30f, &f, 0.0f, out);
+            double ex = sw > 0 ? sx / sw - 3 : 0, ey = sw > 0 ? sy / sw - 3 : 0;
+            worst = fmax(worst, fmax(fabs(out[0] - ex), fabs(out[1] - ey)));
+        }
+        check("fraction threshold = max(v, f max) - f max (real + integer maps)", worst <= 1e-5,
+              "max |diff| %.2g px%.0g", worst, 0);
     }
 
     printf("%s: %d failure(s)\n", failures ? "FAILED" : "ALL PASSED", failures);
