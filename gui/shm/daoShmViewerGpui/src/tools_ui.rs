@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::{
     button::{Button, ButtonVariants},
+    checkbox::Checkbox,
     input::{Input, InputState},
     tab::{Tab as TabItem, TabBar},
     ActiveTheme, Disableable, Sizable,
@@ -17,6 +18,7 @@ use gpui_kit::*;
 
 use crate::dao::Dao;
 use crate::shm::{now_epoch, DType, Part};
+use crate::sysinfo::{self, Level};
 use crate::tools::{self, DaqConfig, DaqSource, RecState};
 use crate::view::{base, fmt_value, stats, Viewer};
 
@@ -29,11 +31,12 @@ pub enum Tab {
     Snaps,
     Tmux,
     Daq,
+    System,
     Write,
     Help,
 }
 
-const TABS: [(Tab, &str); 9] = [
+const TABS: [(Tab, &str); 10] = [
     (Tab::Meta, "Metadata"),
     (Tab::Sems, "Semaphores"),
     (Tab::Record, "Record"),
@@ -41,6 +44,7 @@ const TABS: [(Tab, &str); 9] = [
     (Tab::Snaps, "Snapshots"),
     (Tab::Tmux, "tmux"),
     (Tab::Daq, "DAQ"),
+    (Tab::System, "System"),
     (Tab::Write, "Write"),
     (Tab::Help, "Help"),
 ];
@@ -75,7 +79,8 @@ Toolbar: view (auto: an image, a line for a vector, a value for a scalar; or ima
 Tabs: the metadata; the semaphores and who waits on them; quick record of N frames (.npy, or .npz
   with cnt0, cnt2, timestamps); SHM-to-SHM latency (daoTimeDiff in tmux, start A and end B from
   the list); snapshots (daoSnapshot.py); tmux sessions and their output; DAQ sessions
-  (daoDAQCli.py); the writes.
+  (daoDAQCli.py); the system: cores, real-time and pinned threads (red: preempted, amber:
+  sharing their core), GPUs (libdaoSysInfo); the writes.
 write (the \"write\" box, or --write): set, random, edit a value, load a .npy, create an SHM
   (through libdao, loaded at run time), start and stop latency measurements, create and load
   snapshots, run DAQ sessions. Without it: read-only, the files are mapped read-only, no
@@ -259,6 +264,11 @@ impl Viewer {
                 });
             }
             Tab::Daq => changed = true,
+            Tab::System => {
+                if self.sys.tick() {
+                    changed = true;
+                }
+            }
             _ => {}
         }
         changed
@@ -408,6 +418,7 @@ impl Viewer {
             Tab::Snaps => self.snaps_tab(cx).into_any_element(),
             Tab::Tmux => self.tmux_tab(cx).into_any_element(),
             Tab::Daq => self.daq_tab(cx).into_any_element(),
+            Tab::System => self.system_tab(cx).into_any_element(),
             Tab::Write => self.write_tab(cx).into_any_element(),
             Tab::Help => div().text_xs().font_family("monospace").children(HELP.lines().map(|l| div().child(l.to_string()))).into_any_element(),
         };
@@ -416,7 +427,11 @@ impl Viewer {
             .flex()
             .flex_col()
             .flex_none()
-            .h(px(if self.tab == Tab::Latency { 340. } else { 270. }))
+            .h(px(match self.tab {
+                Tab::Latency => 340.,
+                Tab::System => 420.,
+                _ => 270.,
+            }))
             .border_t_1()
             .border_color(border)
             .child(
@@ -471,6 +486,153 @@ impl Viewer {
 
     /// Every semaphore, as daoShmViewer: a box each, in two columns, the ones a reader
     /// holds in green with its PID and program.
+    /// The System tab: a summary, the cores as load bars, the GPUs and the threads (pinned
+    /// real-time ones preempted in red, sharing their core in amber), from libdaoSysInfo, read
+    /// once a second while shown.
+    fn system_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (muted, fg, border) = (cx.theme().muted_foreground, cx.theme().foreground, cx.theme().border);
+        let reading = &self.sys.reading;
+        let summary = div().flex_1().text_xs().font_weight(FontWeight::BOLD).child(reading.summary.clone());
+        if self.sys.unavailable() {
+            return div().child(summary);
+        }
+        let this = cx.entity().downgrade();
+        let controls = div()
+            .flex()
+            .flex_row()
+            .gap_2()
+            .items_center()
+            .child(summary)
+            .child(Button::new("sys-which").xsmall().label(format!("threads: {}", self.sys.which.name())).on_click(cx.listener(|v, _, _, cx| {
+                v.sys.which = v.sys.which.next();
+                v.sys.refresh();
+                cx.notify();
+            })))
+            .child(Button::new("sys-save").xsmall().label("save").tooltip("the last reading as JSON in $DAODATA (or here): every thread with its note").on_click(cx.listener(|v, _, _, cx| {
+                let m = match v.sys.save() {
+                    Ok(path) => format!("saved {path}"),
+                    Err(e) => format!("not saved: {e}"),
+                };
+                v.say(m);
+                cx.notify();
+            })))
+            .child(Checkbox::new("sys-kernel").xsmall().label("kernel").checked(self.sys.kernel).tooltip("the kernel's threads too").on_click(move |on, _, cx| {
+                let on = *on;
+                let _ = this.update(cx, |v, cx| {
+                    v.sys.kernel = on;
+                    v.sys.refresh();
+                    cx.notify();
+                });
+            }));
+
+        // the cores, column by column: as many rows as needed for at most 6 columns, at least 4
+        let cores = &reading.cores;
+        let rows = cores.len().div_ceil(6).max(4).max(1);
+        let core = |c: &sysinfo::Core| {
+            let mark = if c.isolated != 0 { "i" } else if c.nohz != 0 { "n" } else { "" };
+            let load = if c.online != 0 { c.load.clamp(0.0, 100.0) } else { 0.0 };
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .h(px(15.))
+                .text_xs()
+                .font_family("monospace")
+                .child(div().w(px(36.)).flex_none().text_color(if c.isolated != 0 { cx.theme().primary } else { fg }).child(format!("{:>3} {}", c.id, mark)))
+                .child(
+                    div()
+                        .flex_1()
+                        .h(px(9.))
+                        .rounded_sm()
+                        .bg(cx.theme().muted)
+                        .child(div().h_full().rounded_sm().w(relative(load / 100.0)).bg(load_color(load))),
+                )
+                .child(div().w(px(40.)).flex_none().text_right().text_color(if c.online != 0 { fg } else { muted }).child(if c.online != 0 {
+                    format!("{:.0}%", c.load)
+                } else {
+                    "off".into()
+                }))
+        };
+        let bars = div().flex().flex_row().gap_4().children(cores.chunks(rows).map(|col| div().flex().flex_col().flex_1().children(col.iter().map(core))));
+
+        // the GPUs
+        let gpus = div().flex().flex_col().children(reading.gpus.iter().map(|g| {
+            let num = |v: f32| if v < 0.0 { "?".to_string() } else { format!("{v:.0}") };
+            let power = if g.power < 0 { "?".to_string() } else { format!("{:.0} W", g.power as f32 / 1000.0) };
+            let temp = if g.temperature < 0 { "?".to_string() } else { format!("{} °C", g.temperature) };
+            div()
+                .flex()
+                .flex_row()
+                .gap_2()
+                .text_xs()
+                .child(div().font_weight(FontWeight::BOLD).child(format!("GPU {} {}", g.index, g.name())))
+                .child(div().text_color(load_color(g.util.max(0.0))).child(format!("{}%", num(g.util))))
+                .child(div().text_color(muted).child(format!(
+                    "mem {} / {} MiB · {} · SM {} MHz · {} · {}",
+                    g.mem_used >> 20,
+                    g.mem_total >> 20,
+                    temp,
+                    num(g.sm_clock as f32),
+                    power,
+                    g.throttle_text()
+                )))
+        }));
+
+        // the threads, busiest first, in fixed-width columns
+        const WIDTHS: [f32; 11] = [64., 64., 120., 120., 36., 96., 52., 36., 52., 56., 260.];
+        let row = |cells: Vec<String>, color: Hsla, bold: bool| {
+            div()
+                .flex()
+                .flex_row()
+                .h(px(16.))
+                .text_xs()
+                .font_family("monospace")
+                .text_color(color)
+                .when(bold, |d| d.font_weight(FontWeight::BOLD))
+                .children(cells.into_iter().zip(WIDTHS).map(|(c, w)| div().w(px(w)).flex_none().truncate().child(c)))
+        };
+        let header = row(
+            ["PID", "TID", "process", "thread", "core", "may run on", "policy", "prio", "load %", "invol/s", "note"].iter().map(|s| s.to_string()).collect(),
+            muted,
+            true,
+        );
+        let red = Hsla::from(rgb(0xe5534b));
+        let amber = Hsla::from(rgb(0xd4a72c));
+        let lines = reading.threads.iter().take(400).map(|t| {
+            let (color, note) = match reading.notes.get(&t.tid) {
+                Some((Level::Error, n)) => (red, n.clone()),
+                Some((Level::Warning, n)) => (amber, n.clone()),
+                None => (fg, String::new()),
+            };
+            row(
+                vec![
+                    t.pid.to_string(),
+                    t.tid.to_string(),
+                    t.process(),
+                    t.name(),
+                    t.cpu.to_string(),
+                    if t.isolated != 0 { format!("{} (isol)", t.affinity()) } else { t.affinity() },
+                    t.policy_name().to_string(),
+                    t.prio().to_string(),
+                    format!("{:.1}", t.load),
+                    format!("{:.1}", t.nivcsw_rate),
+                    note,
+                ],
+                color,
+                false,
+            )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(controls)
+            .child(bars)
+            .child(gpus)
+            .child(div().flex().flex_col().border_t_1().border_color(border).pt_1().child(header).children(lines))
+    }
+
     fn sems_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
         if self.selected.is_none() {
@@ -1264,4 +1426,15 @@ fn axes_plot(
         .when(!xlabel.is_empty(), |d| {
             d.child(div().absolute().bottom_0().left(px(LEFT)).right_1().flex().justify_center().child(xlabel))
         })
+}
+
+/// The colour of a load: green, amber above 60 %, red above 90 %.
+fn load_color(load: f32) -> Hsla {
+    if load > 90.0 {
+        Hsla::from(rgb(0xe5534b))
+    } else if load > 60.0 {
+        Hsla::from(rgb(0xd4a72c))
+    } else {
+        Hsla::from(rgb(0x3fae63))
+    }
 }

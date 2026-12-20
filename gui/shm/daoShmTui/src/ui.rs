@@ -13,6 +13,7 @@ use crate::tabs::{Tab, TABS};
 use crate::tools::{self, RecState};
 use ratatui::widgets::Gauge;
 use crate::shm::now_epoch;
+use dao_shm::sysinfo;
 
 const ACCENT: Color = Color::Rgb(74, 158, 255);
 const MUTED: Color = Color::DarkGray;
@@ -131,6 +132,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Tab::Snaps => draw_snaps(f, right[1], app),
         Tab::Tmux => draw_tmux(f, right[1], app),
         Tab::Daq => draw_daq(f, right[1], app),
+        Tab::System => draw_system(f, right[1], app),
     }
     draw_status(f, rows[2], app);
     match app.popup {
@@ -874,13 +876,14 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("t  T", "strip: trend, histogram, none; T: trend of mean, std, min/max, pixel, Δcnt0"),
         ("e V R L N", "write: edit the cursor value, set all, random, load .npy, new SHM"),
         ("Esc", "back to the list"),
-        ("", "tabs (1-7; Tab: list ↔ tab)"),
+        ("", "tabs (1-8; Tab: list ↔ tab)"),
         ("2 Semaphores", "who waits on the selected SHM: semaphore, PID, command"),
         ("3 Record", "n frames · Enter record · c cancel · s save (.npy, .npz)"),
         ("4 Latency", "a start · b end (the list's SHM) · n window · Enter run · x stop · v show"),
         ("5 Snapshots", "c create · Enter load (daoSnapshot.py)"),
         ("6 tmux", "↑↓ session · PgUp PgDn scroll · Enter attach (Ctrl-b d: back here)"),
         ("7 DAQ", "a SHM · f file · d delete · ←→ Enter edit · o root · E/I export/import · S start/finish"),
+        ("8 System", "cores, real-time / pinned threads, GPUs · t which threads · k kernel's · s save · ↑↓ scroll"),
     ];
     let lines: Vec<Line> = keys
         .iter()
@@ -1269,6 +1272,137 @@ fn draw_tmux(f: &mut Frame, area: Rect, app: &mut App) {
         Paragraph::new(text.clone()).scroll((scroll, 0)).block(Block::default().borders(Borders::TOP).border_style(Style::default().fg(MUTED)).title(Span::styled(title, Style::default().fg(Color::Gray)))),
         out,
     );
+}
+
+/// The colour of a load: green, yellow above 60 %, red above 90 %.
+fn load_color(load: f32) -> Color {
+    if load > 90.0 {
+        Color::Red
+    } else if load > 60.0 {
+        Color::Yellow
+    } else {
+        Color::Green
+    }
+}
+
+/// The System tab: a summary, the cores as load bars (in as many columns as fit), the threads
+/// (pinned real-time ones preempted in red, sharing their core in yellow) and the GPUs.
+fn draw_system(f: &mut Frame, area: Rect, app: &mut App) {
+    let keys = format!(" t threads: {} · k kernel's: {} · s save (JSON) · ↑↓ PgUp PgDn scroll ", app.t.sys.which.name(), if app.t.sys.kernel { "yes" } else { "no" });
+    let block = tab_block(" System (libdaoSysInfo) ".into(), app, &keys);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    if inner.height < 4 {
+        return;
+    }
+    let mut y = inner.y;
+    f.render_widget(Paragraph::new(Span::styled(format!(" {}", app.t.sys.reading.summary), Style::default().add_modifier(Modifier::BOLD))), Rect { y, height: 1, ..inner });
+    y += 1;
+
+    // the cores: "12i ██████▏    45%", COL characters each
+    const COL: u16 = 22;
+    let cores = &app.t.sys.reading.cores;
+    let cols = (inner.width / COL).max(1) as usize;
+    let rows = (cores.len() + cols - 1) / cols.max(1);
+    for (i, c) in cores.iter().enumerate() {
+        let (row, col) = (i % rows.max(1), i / rows.max(1));
+        let x = inner.x + col as u16 * COL;
+        let cy = y + row as u16;
+        if cy >= inner.y + inner.height {
+            break;
+        }
+        let mark = if c.isolated != 0 { "i" } else if c.nohz != 0 { "n" } else { " " };
+        let width = 12usize;
+        let filled = ((c.load.clamp(0.0, 100.0) / 100.0) * width as f32).round() as usize;
+        let label = Span::styled(format!("{:>3}{} ", c.id, mark), if c.isolated != 0 { Style::default().fg(ACCENT) } else { Style::default() });
+        let spans = if c.online != 0 {
+            vec![
+                label,
+                Span::styled("█".repeat(filled), Style::default().fg(load_color(c.load))),
+                Span::styled("·".repeat(width - filled), Style::default().fg(MUTED)),
+                Span::raw(format!("{:>4.0}%", c.load)),
+            ]
+        } else {
+            vec![label, Span::styled(format!("{:<w$} off", "", w = width), Style::default().fg(MUTED))]
+        };
+        f.render_widget(Paragraph::new(Line::from(spans)), Rect { x, y: cy, width: COL.min(inner.x + inner.width - x), height: 1 });
+    }
+    y += rows as u16 + 1;
+
+    // the GPUs take the bottom lines
+    let ngpu = app.t.sys.reading.gpus.len() as u16;
+    let gpu_h = if ngpu > 0 { ngpu + 1 } else { 0 };
+    let bottom = inner.y + inner.height;
+    if y + 2 >= bottom {
+        return;
+    }
+    let threads_h = bottom.saturating_sub(y).saturating_sub(gpu_h);
+
+    // the threads
+    let header = Row::new(["PID", "TID", "process", "thread", "core", "may run on", "policy", "prio", "load%", "invol/s", "note"])
+        .style(Style::default().fg(MUTED).add_modifier(Modifier::BOLD));
+    let rows: Vec<Row> = app
+        .t
+        .sys
+        .reading
+        .threads
+        .iter()
+        .skip(app.t.sys_scroll)
+        .map(|t| {
+            let (style, note) = match app.t.sys.reading.notes.get(&t.tid) {
+                Some((sysinfo::Level::Error, n)) => (Style::default().fg(Color::Red), n.clone()),
+                Some((sysinfo::Level::Warning, n)) => (Style::default().fg(Color::Yellow), n.clone()),
+                None => (Style::default(), String::new()),
+            };
+            let affinity = if t.isolated != 0 { format!("{} (isol)", t.affinity()) } else { t.affinity() };
+            Row::new(vec![
+                Cell::from(t.pid.to_string()),
+                Cell::from(t.tid.to_string()),
+                Cell::from(t.process()),
+                Cell::from(t.name()),
+                Cell::from(t.cpu.to_string()),
+                Cell::from(affinity),
+                Cell::from(t.policy_name()),
+                Cell::from(t.prio().to_string()),
+                Cell::from(format!("{:.1}", t.load)),
+                Cell::from(format!("{:.1}", t.nivcsw_rate)),
+                Cell::from(note),
+            ])
+            .style(style)
+        })
+        .collect();
+    let widths = [
+        Constraint::Length(8),
+        Constraint::Length(8),
+        Constraint::Length(16),
+        Constraint::Length(16),
+        Constraint::Length(4),
+        Constraint::Length(12),
+        Constraint::Length(6),
+        Constraint::Length(4),
+        Constraint::Length(6),
+        Constraint::Length(7),
+        Constraint::Min(10),
+    ];
+    f.render_widget(Table::new(rows, widths).header(header).column_spacing(1), Rect { y, height: threads_h, ..inner });
+
+    // the GPUs
+    if gpu_h > 0 {
+        let gy = bottom - gpu_h;
+        let mut lines = vec![Line::from(Span::styled(" GPU", Style::default().fg(MUTED).add_modifier(Modifier::BOLD)))];
+        for g in &app.t.sys.reading.gpus {
+            let num = |v: f32| if v < 0.0 { "?".to_string() } else { format!("{:.0}", v) };
+            let power = if g.power < 0 { "?".to_string() } else { format!("{:.0} W", g.power as f32 / 1000.0) };
+            let temp = if g.temperature < 0 { "?".to_string() } else { format!("{} °C", g.temperature) };
+            lines.push(Line::from(vec![
+                Span::styled(format!(" {} {:<28}", g.index, g.name()), Style::default().add_modifier(Modifier::BOLD)),
+                Span::styled(format!(" {:>3}%", num(g.util)), Style::default().fg(load_color(g.util))),
+                Span::raw(format!("  mem {:>6} / {:>6} MiB  {:>6}  SM {:>5} MHz  {:>5}  ", g.mem_used >> 20, g.mem_total >> 20, temp, num(g.sm_clock as f32), power)),
+                Span::styled(g.throttle_text(), Style::default().fg(if g.throttle & !1 != 0 { Color::Yellow } else { MUTED })),
+            ]));
+        }
+        f.render_widget(Paragraph::new(lines), Rect { y: gy, height: gpu_h, ..inner });
+    }
 }
 
 fn draw_daq(f: &mut Frame, area: Rect, app: &mut App) {

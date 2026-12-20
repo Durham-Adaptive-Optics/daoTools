@@ -279,6 +279,8 @@ pub struct Viewer {
     pub daq_io: Entity<InputState>,
     pub daq_state: Arc<Mutex<(Option<String>, String)>>,
     pub daq_polling: bool,
+    /// the System tab: libdaoSysInfo, loaded when the tab is first shown
+    pub sys: crate::sysinfo::Monitor,
     pub w_value: Entity<InputState>,
     pub w_random: Entity<InputState>,
     pub w_npy: Entity<InputState>,
@@ -408,6 +410,7 @@ impl Viewer {
             daq_io: input(window, cx, "configuration file (YAML)", &format!("{cwd}/daq.yaml")),
             daq_state: Arc::new(Mutex::new((None, String::new()))),
             daq_polling: false,
+            sys: crate::sysinfo::Monitor::default(),
             w_value: input(window, cx, "value", "0"),
             w_random: input(window, cx, "min max", "0 1"),
             w_npy: input(window, cx, ".npy file", ""),

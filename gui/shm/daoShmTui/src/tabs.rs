@@ -11,6 +11,7 @@ use crate::app::{base, App, Focus};
 use crate::dao::Dao;
 use crate::shm::{now_epoch, DType};
 use crate::tools::{self, DaqConfig, DaqSource, RecState, Recording, Session, SnapFile};
+use dao_shm::sysinfo::Monitor;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab {
@@ -21,9 +22,10 @@ pub enum Tab {
     Snaps,
     Tmux,
     Daq,
+    System,
 }
 
-pub const TABS: [(Tab, &str); 7] = [
+pub const TABS: [(Tab, &str); 8] = [
     (Tab::View, "View"),
     (Tab::Sems, "Semaphores"),
     (Tab::Record, "Record"),
@@ -31,6 +33,7 @@ pub const TABS: [(Tab, &str); 7] = [
     (Tab::Snaps, "Snapshots"),
     (Tab::Tmux, "tmux"),
     (Tab::Daq, "DAQ"),
+    (Tab::System, "System"),
 ];
 
 #[derive(Clone, PartialEq)]
@@ -111,6 +114,9 @@ pub struct ToolState {
     pub daq_field: usize,
     pub daq_state: Arc<Mutex<(Option<String>, String)>>,
     daq_polling: bool,
+    // system: libdaoSysInfo, loaded when the tab is first shown
+    pub sys: Monitor,
+    pub sys_scroll: usize,
 }
 
 impl ToolState {
@@ -146,6 +152,8 @@ impl ToolState {
             daq_field: 0,
             daq_state: Arc::new(Mutex::new((None, String::new()))),
             daq_polling: false,
+            sys: Monitor::default(),
+            sys_scroll: 0,
         }
     }
 }
@@ -251,6 +259,39 @@ impl App {
                     std::thread::sleep(Duration::from_secs(2));
                 });
             }
+            Tab::System => {
+                if self.t.sys.tick() {
+                    self.t.sys_scroll = self.t.sys_scroll.min(self.t.sys.reading.threads.len().saturating_sub(1));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn system_key(&mut self, k: KeyEvent) {
+        match k.code {
+            KeyCode::Char('t') => {
+                self.t.sys.which = self.t.sys.which.next();
+                self.say(format!("threads: {}", self.t.sys.which.name()));
+                self.t.sys.refresh();
+            }
+            KeyCode::Char('k') => {
+                self.t.sys.kernel = !self.t.sys.kernel;
+                self.say(if self.t.sys.kernel { "the kernel's threads too".into() } else { "without the kernel's threads".into() });
+                self.t.sys.refresh();
+            }
+            KeyCode::Char('s') => {
+                let m = match self.t.sys.save() {
+                    Ok(path) => format!("saved {}", path),
+                    Err(e) => format!("not saved: {}", e),
+                };
+                self.say(m);
+            }
+            KeyCode::Up => self.t.sys_scroll = self.t.sys_scroll.saturating_sub(1),
+            KeyCode::Down => self.t.sys_scroll = (self.t.sys_scroll + 1).min(self.t.sys.reading.threads.len().saturating_sub(1)),
+            KeyCode::PageUp => self.t.sys_scroll = self.t.sys_scroll.saturating_sub(10),
+            KeyCode::PageDown => self.t.sys_scroll = (self.t.sys_scroll + 10).min(self.t.sys.reading.threads.len().saturating_sub(1)),
+            KeyCode::Home => self.t.sys_scroll = 0,
             _ => {}
         }
     }
@@ -517,6 +558,7 @@ impl App {
             Tab::Snaps => self.snaps_key(k),
             Tab::Tmux => self.tmux_key(k),
             Tab::Daq => self.daq_key(k),
+            Tab::System => self.system_key(k),
         }
     }
 
