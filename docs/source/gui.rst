@@ -36,6 +36,8 @@ The flagship multi-panel viewer that combines live SHM image display with the fu
 Features:
 
 - Live display of any DAO SHM stream (camera frames, wavefronts, slopes)
+- The SHM list shows each SHM's shape, type, update rate and GPU flag, read every second from its
+  header (``dao.shm_info``: nothing opened); only the SHM shown is opened
 - Built-in DAQ configuration editor (YAML) and session management
 - Start / Stop / Finish DAQ sessions without leaving the viewer
 - Frame statistics overlay (mean, min, max, frame count)
@@ -121,9 +123,10 @@ The SHM viewer in a web browser: from the RTC itself, or from any machine that c
   - *DAQ*: the daoShmViewer DAQ tab: root storage, SHM and file sources with their options,
     YAML import / export, Start / Finish (and Recover) through ``DAQClient``.
 
-The server (Python, Tornado) maps the SHM files read-only: it takes no semaphore, never writes
-an SHM it only shows, and never attaches a GPU SHM (it reads its ``/tmp`` host copy when the
-SHM keeps one, ``DAO_GPU_MIRROR``). Each panel gets a frame when ``cnt0`` changes, at most at
+The server (Python, Tornado) goes through libdao (``daoShm``): the list and its rates come from
+the files' headers (``dao.shm_info``: no SHM opened, no semaphore, no GPU attach); an SHM is
+opened when it is shown, and a GPU SHM is read through the host copy libdao refreshes. It
+takes no semaphore and never writes an SHM it only shows. Each panel gets a frame when ``cnt0`` changes, at most at
 its fps (20 by default), and only once the browser took the previous one: a slow link drops
 frames, it never slows the loop. Frames larger than 4 M elements are decimated. Writes go
 through libdao, as the Qt viewer's.
@@ -158,11 +161,13 @@ and a reference frame; a trend or histogram strip; the metadata and the semaphor
 semaphores (who waits, PID and command), quick record (``.npy`` / ``.npz`` with cnt0, cnt2,
 timestamps), SHM-to-SHM latency (``daoTimeDiff`` in tmux), snapshots (``daoSnapshot.py``), tmux
 sessions (output, attach) and DAQ (``daoDAQCli.py``). ``--write``: set, random, edit a value, load
-a ``.npy``, create an SHM (through libdao, loaded at run time), start measurements, load
+a ``.npy``, create an SHM (through libdao), start measurements, load
 snapshots, run DAQ sessions. ``waf build install`` builds and installs it when
-``cargo`` and ``rustc`` >= 1.75 are found (``waf configure --without-rust``: never); a failed cargo
-build only warns. Without ``--write``, read-only as daoShmWebViewer: the files are mapped
-read-only, no semaphore is taken, libdao is not loaded. ``W`` allows the writes while it runs
+``cargo`` and ``rustc`` >= 1.75 are found, with daoBase's Rust client installed
+(``$DAOROOT/rust/dao``) and libclang (``waf configure --without-rust``: never); a failed cargo
+build only warns. It reads and writes the SHMs through libdao (daoBase's Rust client), as every
+DAO program: the list from the files' headers (``daoShmInfo``, nothing opened), the frames of the
+SHM shown. Without ``--write``: read-only, nothing is written, no semaphore is taken. ``W`` allows the writes while it runs
 (it asks first; ``W`` again: read-only). ``?`` lists the keys;
 ``gui/shm/daoShmTui/README.md`` has the rest.
 

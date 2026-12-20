@@ -10,9 +10,10 @@ daoShmWebViewer: the daoShmViewer in a web browser.
 From another machine without opening a port: ssh -L 8090:localhost:8090 <rtc>, then
 http://localhost:8090 there.
 
-The server maps the SHM files read-only (mmap of the /tmp file): it never takes a semaphore,
-never writes a byte of an SHM it only shows, and never attaches a GPU SHM (only its /tmp
-host copy is read, when the SHM keeps one: DAO_GPU_MIRROR). Frames are sent when cnt0
+The SHMs go through libdao (daoShm): the list and its rates come from the files' headers
+(daoShm.shm_info: no SHM opened, no semaphore, no GPU attach); an SHM is opened (daoShm.shm)
+when it is shown, to read its frames (a GPU SHM through the host copy libdao refreshes). The
+server never takes a semaphore nor writes an SHM it only shows. Frames are sent when cnt0
 changes, at most at the rate each view asks for, and only once the browser took the
 previous one: a slow link drops frames, it never slows the loop.
 
@@ -27,12 +28,10 @@ internet: it works on an isolated network.
 """
 import argparse
 import ctypes
-import fcntl
 import glob
 import io
 import json
 import math
-import mmap
 import os
 import secrets
 import shlex
@@ -56,138 +55,116 @@ import daoShm
 EXEC = ThreadPoolExecutor(6)                          # blocking calls: tmux, daoSnapshot, DAQ, ...
 
 ################################################
-#           SHM files, read-only
+#           SHM files, through libdao
 ################################################
 
-MD = daoShm.IMAGE_METADATA
-MD_SIZE = ctypes.sizeof(MD)
-DAO_SHM_MAGIC = 0x4D485344
-DAO_GPU_MAGIC = 0x55504744
 DAO_GPU_MIRROR = 0x1
-SEM_LOCK_BASE = 1 << 62
-F_OFD_GETLK = getattr(fcntl, "F_OFD_GETLK", 36)
 
 # dao atype: numpy dtype
 ATYPES = {1: "u1", 2: "i1", 3: "u2", 4: "i2", 5: "u4", 6: "i4", 7: "u8", 8: "i8",
           9: "f4", 10: "f8", 11: "c8", 12: "c16"}
 
 
-def _field(name, fmt):
-    return (getattr(MD, name).offset, struct.Struct("<" + fmt))
-
-
-FIELDS = {
-    "magic": _field("magic", "I"), "layout": _field("layout", "I"), "naxis": _field("naxis", "B"),
-    "size": _field("size", "3I"), "nelement": _field("nelement", "Q"), "atype": _field("atype", "B"),
-    "creation_time": _field("creation_time", "d"), "last_access": _field("last_access", "d"),
-    "atime": _field("atime", "qq"), "shared": _field("shared", "B"), "status": _field("status", "B"),
-    "logflag": _field("logflag", "B"), "sem": _field("sem", "H"), "cnt0": _field("cnt0", "Q"),
-    "cnt1": _field("cnt1", "Q"), "cnt2": _field("cnt2", "Q"), "write": _field("write", "B"),
-    "NBkw": _field("NBkw", "H"), "fifo_size": _field("fifo_size", "I"),
-    "fifo_last_written": _field("fifo_last_written", "I"), "gpu_magic": _field("gpu_magic", "I"),
-    "gpu_device": _field("gpu_device", "i"), "gpu_flags": _field("gpu_flags", "I"),
-    "gpu_size": _field("gpu_size", "Q"),
-}
-NAME_OFF = MD.name.offset
-NAME_LEN = MD.name.size
-
-
 class ShmFile:
-    """One SHM file, mapped read-only."""
+    """One SHM, through libdao (daoShm): described from its header (daoShm.shm_info, nothing
+    opened) for the list and the rates; opened (daoShm.shm, daoShmOpen) when its frames,
+    metadata or semaphores are read, i.e. when it is shown."""
 
     def __init__(self, path):
         self.path = path
-        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
-        try:
-            st = os.fstat(fd)
-            if st.st_size < MD_SIZE:
-                raise ValueError("too small for an SHM")
-            self.mm = mmap.mmap(fd, 0, access=mmap.ACCESS_READ)
-        except Exception:
-            os.close(fd)
-            raise
-        self.fd = fd                                  # kept: semaphore lock tests
-        self.ino, self.dev, self.fsize = st.st_ino, st.st_dev, st.st_size
-        if self.f("magic") != DAO_SHM_MAGIC:
-            self.close()
-            raise ValueError("not a dao SHM (or an older layout)")
-        self.layout = self.f("layout")
-        self.naxis = max(1, min(3, self.f("naxis")))
-        self.shape = tuple(int(s) for s in self.f("size")[:self.naxis])
-        self.nelement = int(self.f("nelement"))
-        self.atype = self.f("atype")
+        info = daoShm.shm_info(path)
+        if info is None:
+            raise ValueError("not a dao SHM, or being created")
+        self.creation_time, self.fsize = info["creation_time"], info["file_size"]
+        self.layout = info["layout"]
+        self.naxis = max(1, min(3, info["naxis"]))
+        self.shape = tuple(int(n) for n in info["size"][:self.naxis])
+        self.nelement = int(info["nelement"])
+        self.atype = info["atype"]
         self.dtype = np.dtype(ATYPES.get(self.atype, "u1"))
-        self.fifo = max(1, int(self.f("fifo_size")))
-        self.nsem = int(self.f("sem"))
-        self.gpu = self.f("gpu_magic") == DAO_GPU_MAGIC
-        self.mirror = bool(self.f("gpu_flags") & DAO_GPU_MIRROR)
-        self.data_off = self.fifo * MD_SIZE
+        self.fifo = max(1, int(info["fifo_size"]))
+        self.nsem = int(info["nsem"])
+        self.gpu = info["gpu"]
+        self.mirror = bool(info["gpu_flags"] & DAO_GPU_MIRROR)
         self.seg_bytes = self.nelement * self.dtype.itemsize
-        self.readable = (not self.gpu or self.mirror) and self.atype in ATYPES \
-            and self.data_off + self.fifo * self.seg_bytes <= self.fsize \
-            and int(np.prod(self.shape)) == self.nelement
+        self.readable = self.atype in ATYPES and int(np.prod(self.shape)) == self.nelement
+        self._shm = None
+        self._lock = threading.Lock()                 # the recorder reads from its thread
         # list rate
         self.rate = 0.0
-        self.rate_cnt = self.cnt0()
+        self.rate_cnt = info["cnt0"]
         self.rate_t = time.monotonic()
 
+    def handle(self):
+        """The libdao handle (daoShmOpen), opened at the first need."""
+        with self._lock:
+            if self._shm is None:
+                self._shm = daoShm.shm(self.path, logLevel=0)
+            return self._shm
+
     def close(self):
-        try:
-            self.mm.close()
-        except Exception:
-            pass
-        try:
-            os.close(self.fd)
-        except OSError:
-            pass
+        with self._lock:
+            if self._shm is not None:
+                try:
+                    self._shm.close()
+                except Exception:
+                    pass
+                self._shm = None
+
+    def md(self, seg=0):
+        """The metadata of FIFO segment seg, as libdao maps it."""
+        return self.handle().image.md[seg]
 
     def f(self, name, seg=0):
-        off, s = FIELDS[name]
-        v = s.unpack_from(self.mm, seg * MD_SIZE + off)
-        return v if len(v) > 1 else v[0]
+        if name == "atime":
+            t = self.md(seg).atime.tsfixed
+            return t.firstlong, t.secondlong
+        return getattr(self.md(seg), name)
 
     def last(self):
-        last = self.f("fifo_last_written")
+        last = self.md(0).fifo_last_written
         return last if last < self.fifo else 0
 
     def cnt0(self):
-        return self.f("cnt0", self.last())
+        if self._shm is not None:
+            return self.f("cnt0", self.last())
+        info = daoShm.shm_info(self.path)
+        return info["cnt0"] if info else 0
 
     def ts(self, seg=None):
         sec, nsec = self.f("atime", self.last() if seg is None else seg)
         return sec + nsec * 1e-9
 
-    def name(self):
-        raw = bytes(self.mm[NAME_OFF:NAME_OFF + NAME_LEN])
-        return raw.split(b"\0", 1)[0].decode(errors="replace")
-
     def stale(self):
-        """True when the file was removed or replaced (new inode or size: recreated)."""
-        try:
-            st = os.stat(self.path)
-        except OSError:
+        """True when the file was removed or replaced (recreated)."""
+        if not os.path.exists(self.path):
             return True
-        return st.st_ino != self.ino or st.st_dev != self.dev or st.st_size != self.fsize
+        if self._shm is not None:
+            return self._shm.is_stale()
+        info = daoShm.shm_info(self.path)
+        return info is None or info["creation_time"] != self.creation_time or info["file_size"] != self.fsize
 
     def read(self):
-        """(array in the SHM's shape, segment): a copy of the newest frame, retried when a
-        write was going on during the copy."""
+        """(array in the SHM's shape, segment): a copy of the newest frame (daoShmGetData; a
+        GPU SHM through the host copy libdao refreshes), retried when a write was going on."""
+        s = self.handle()
         arr, seg = None, 0
         for _ in range(4):
             seg = self.last()
             c = self.f("cnt0", seg)
-            arr = np.frombuffer(self.mm, self.dtype, self.nelement, self.data_off + seg * self.seg_bytes).copy()
-            if self.f("cnt0", seg) == c and self.last() == seg and not self.f("write"):
+            arr = np.asarray(s.get_data()).reshape(self.shape)     # get_data already copies
+            if self.f("cnt0", seg) == c and self.last() == seg and not self.f("write", seg):
                 break
-        return arr.reshape(self.shape), seg
+        return arr, seg
 
     def summary(self, now):
-        cnt = self.cnt0()
+        info = daoShm.shm_info(self.path) or {}
+        cnt = info.get("cnt0", self.rate_cnt)
         dt = now - self.rate_t
         if dt >= 0.5:
             self.rate = max(0.0, (cnt - self.rate_cnt) / dt)
             self.rate_cnt, self.rate_t = cnt, now
-        ts = self.ts()
+        ts = info.get("atime_ns", 0) * 1e-9
         age = time.time() - ts if ts > 0 else None
         return {"path": self.path, "shape": self.shape, "dtype": self.dtype.name, "cnt0": cnt,
                 "rate": round(self.rate, 2), "age": age if age is not None and -1 < age < 1e8 else None,
@@ -196,52 +173,26 @@ class ShmFile:
 
     def meta(self):
         seg = self.last()
-        md = {k: self.f(k, seg) for k in ("cnt0", "cnt1", "cnt2", "write", "status", "shared", "logflag")}
-        sec, nsec = self.f("atime", seg)
+        m = self.md(seg)
+        md = {k: getattr(m, k) for k in ("cnt0", "cnt1", "cnt2", "write", "status", "shared", "logflag")}
+        md0 = self.md(0)
         md.update({
-            "path": self.path, "name": self.name(), "layout": self.layout, "naxis": self.naxis,
-            "shape": self.shape, "nelement": self.nelement, "atype": self.atype, "dtype": self.dtype.name,
-            "bytes": self.seg_bytes, "file_bytes": self.fsize, "creation_time": self.f("creation_time"),
-            "last_access": self.f("last_access"), "atime": sec + nsec * 1e-9, "sem": self.nsem,
-            "NBkw": self.f("NBkw"), "fifo_size": self.fifo, "fifo_last_written": seg,
+            "path": self.path, "name": md0.name.decode(errors="replace"), "layout": self.layout,
+            "naxis": self.naxis, "shape": self.shape, "nelement": self.nelement, "atype": self.atype,
+            "dtype": self.dtype.name, "bytes": self.seg_bytes, "file_bytes": self.fsize,
+            "creation_time": md0.creation_time, "last_access": md0.last_access, "atime": self.ts(seg),
+            "sem": self.nsem, "NBkw": md0.NBkw, "fifo_size": self.fifo, "fifo_last_written": seg,
             "gpu": self.gpu, "readable": self.readable,
         })
         if self.gpu:
-            md.update({"gpu_device": self.f("gpu_device"), "gpu_mirror": self.mirror,
-                       "gpu_bytes": self.f("gpu_size")})
+            md.update({"gpu_device": md0.gpu_device, "gpu_mirror": self.mirror, "gpu_bytes": md0.gpu_size})
         return md
 
     def sems(self):
-        """{sem: [{pid, cmd}]} for the semaphores a reader holds; [] = PID not visible."""
-        users = {}
-        for s in range(self.nsem):
-            fl = struct.pack("hhqqi4x", fcntl.F_WRLCK, os.SEEK_SET, SEM_LOCK_BASE + s, 1, 0)
-            try:
-                res = fcntl.fcntl(self.fd, F_OFD_GETLK, fl)
-            except OSError:
-                return None                           # no OFD locks here
-            if struct.unpack("hhqqi4x", res)[0] != fcntl.F_UNLCK:
-                users[s] = []
-        if users and os.path.isdir("/proc/self/fdinfo"):
-            dev = "%02x:%02x:%d" % (os.major(self.dev), os.minor(self.dev), self.ino)
-            for pid in os.listdir("/proc"):
-                if not pid.isdigit():
-                    continue
-                try:
-                    fds = os.listdir("/proc/%s/fdinfo" % pid)
-                except OSError:
-                    continue
-                for fd in fds:
-                    try:
-                        with open("/proc/%s/fdinfo/%s" % (pid, fd)) as fh:
-                            for line in fh:
-                                if line.startswith("lock:") and "OFDLCK" in line and " " + dev + " " in line:
-                                    s = int(line.split()[-2]) - SEM_LOCK_BASE
-                                    if s in users and all(u["pid"] != int(pid) for u in users[s]):
-                                        users[s].append({"pid": int(pid), "cmd": process_command(pid)})
-                    except (OSError, ValueError):
-                        continue
-        return users
+        """{sem: [{pid, cmd}]} for the semaphores a reader holds (libdao daoShmSemInUse; the
+        PIDs on Linux); [] = PID not visible."""
+        users = self.handle().sem_users()
+        return {s: [{"pid": p, "cmd": process_command(p)} for p in pids] for s, pids in users.items()}
 
 
 def process_command(pid):
@@ -416,7 +367,7 @@ class Recorder:
                     tsp = daoShm.make_timespec_from_now(0.25)
                     shm.daoShmWaitSemTimeout(ctypes.byref(shm.image), -1, ctypes.byref(tsp))  # -1: its own
                 elif f.cnt0() == last:
-                    time.sleep(5e-5)
+                    time.sleep(5e-4)                  # GPU SHM: polled, up to 2 kHz
                 if f.cnt0() == last:
                     if time.monotonic() - t_frame > timeout:
                         raise RuntimeError("no new frame for %g s (after %d frames)" % (timeout, i))
@@ -1120,8 +1071,13 @@ def static_dir():
 
 
 def main():
-    p = argparse.ArgumentParser(description="daoShmViewer in a web browser")
-    p.add_argument("--port", type=int, default=8090)
+    p = argparse.ArgumentParser(description="daoShmViewer in a web browser",
+                                formatter_class=argparse.RawDescriptionHelpFormatter, epilog="""examples:
+  daoShmWebViewer.py                                  # http://localhost:8090, the SHMs of /tmp, read-only
+  daoShmWebViewer.py --write --open                   # writes allowed, the page opened in a browser
+  daoShmWebViewer.py --dir /tmp --dir /dev/shm/loop --port 8091
+  daoShmWebViewer.py --host 0.0.0.0 --token secret    # other machines: http://<host>:8090/?token=secret""")
+    p.add_argument("--port", type=int, default=8090, help="HTTP port (default 8090)")
     p.add_argument("--host", default="127.0.0.1", help="address to listen on (0.0.0.0: every interface)")
     p.add_argument("--dir", action="append", help="directory of *.im.shm files (repeatable; default /tmp)")
     p.add_argument("--write", action="store_true",
@@ -1152,7 +1108,7 @@ def main():
         max_body_size=1 << 30)
     app.listen(args.port, address=args.host, max_body_size=1 << 30)
     tornado.ioloop.PeriodicCallback(srv.scan, 1000).start()
-    tornado.ioloop.PeriodicCallback(srv.tick, 5).start()
+    tornado.ioloop.PeriodicCallback(srv.tick, 20).start()     # 50 Hz at most per view; idle without clients
     url = "http://%s:%d/%s" % ("localhost" if loopback or args.host == "0.0.0.0" else args.host, args.port,
                                "?token=" + args.token if args.token else "")
     print("daoShmWebViewer: %s  (%s, %s)" % (url, ", ".join(srv.reg.dirs), "read-write" if args.write else "read-only"))

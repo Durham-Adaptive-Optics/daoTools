@@ -14,6 +14,11 @@ daoNetdDisp: the network SHMs, through this machine's daoShmNetd (daoBase daoNet
 
 The service is daoShmNetd (daoBase, network SHMs); it keeps running when this window
 closes. $DAO_NET_CONTROL: its control port (default 7709).
+
+examples:
+  daoNetdDisp.py                        # the panel of this machine's daoShmNetd
+  daoNetdDisp.py --light --refresh 2    # light theme, refreshed every 2 s
+  DAO_NET_CONTROL=7719 daoNetdDisp.py   # the service of another user (its control port)
 """
 import argparse
 import os
@@ -272,12 +277,29 @@ class Main(QMainWindow):
         return daoNet.Client(timeout=1.0)                # the refresh never waits long
 
     def refresh(self):
-        try:
+        """The service's state, asked off the GUI thread (three calls, up to 1 s each when
+        the service is busy); one refresh at a time."""
+        if getattr(self, "_refreshing", False):
+            self._again = True                          # e.g. the filter changed: once more after
+            return
+        self._refreshing = True
+        self._again = False
+
+        def ask():
             c = self.client()
-            info = c.ping()
-            st = c.status()
-            shms = c.ls()
-        except daoNet.ServiceError:
+            return c.ping(), c.status(), c.ls()
+        self.bg.run(ask, self.show_state)
+
+    def show_state(self, result, error):
+        self._refreshing = False
+        if getattr(self, "_again", False):
+            QTimer.singleShot(0, self.refresh)
+        if error is not None and not isinstance(error, daoNet.ServiceError):
+            self.state.setText(f'<span style="color:{BAD_COLOR}">&#9679;</span> {error}')
+            return
+        if error is None:
+            info, st, shms = result
+        else:
             self.running = False
             self.state.setText(f'<span style="color:{BAD_COLOR}">&#9679;</span> not running on this machine '
                                f'(control port {daoNet.control_port()})')
@@ -468,7 +490,7 @@ def main():
         sys.exit("daoNetdDisp: no daoNet module - needs a daoBase with network SHMs (daoShmNetd)")
     app = QApplication(sys.argv)
     app.setStyleSheet(make_stylesheet(args.light))
-    win = Main(args.light, max(args.refresh, 0.1))
+    win = Main(args.light, max(args.refresh, 0.25))      # 4 refreshes a second at most
     win.show()
     sys.exit(app.exec_())
 
