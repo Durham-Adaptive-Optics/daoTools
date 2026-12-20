@@ -155,14 +155,12 @@ def create_shm_snapshot(output_file, config_data):
     snapshot = {'config': config_data, 'data': {}}
     for filename in sorted(glob.glob("/tmp/*im.shm")):
         # header-only check first: skip missing / not-ready / non-dao files
-        # without mapping them, and GPU SHMs to avoid attaching a GPU
+        # without mapping them
         info = dao.shm_info(filename)
         if info is None:
             print(f"skipping {filename}: not ready")
             continue
-        if info.get('gpu'):
-            print(f"skipping {filename}: GPU SHM")
-            continue
+        # a GPU SHM too: libdao reads it through the host copy it refreshes
         try:
             shm = dao.shm(filename)
         except Exception as e:
