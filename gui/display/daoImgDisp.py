@@ -5,18 +5,22 @@ Image Display - Real-time image display from shared memory
 Usage: daoImgDisp.py <shmName> [options]
 
 Options:
-  --fps   Update rate in Hz (default: 10)
+  --fps   Update rate in Hz (default: 10, at most 50); the SHM counter is
+          polled at this rate and the image is only redrawn on a new frame
   --cmap  Colormap: viridis|inferno|plasma|grey (default: grey)
   --scale Intensity scale: linear|sqrt|log (default: linear)
   --size  Display size in pixels (default: 600)
   --light Use light mode (default: dark)
+"""
 
-Examples:
+EXAMPLES = """examples:
   daoImgDisp.py /tmp/img.im.shm
   daoImgDisp.py /tmp/img.im.shm --fps 20 --cmap inferno
   daoImgDisp.py /tmp/img.im.shm --scale log
   daoImgDisp.py /tmp/img.im.shm --light
 """
+
+FPS_MAX = 50.0  # Hz, the QTimer interval never goes below 20 ms
 
 import os
 import sys
@@ -88,15 +92,18 @@ def make_stylesheet(light):
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description='Real-time image display from shared memory')
+    p = argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('shmName',            help='Shared memory path')
-    p.add_argument('--fps',  type=float, default=10.0, help='Update rate in Hz')
+    p.add_argument('--fps',  type=float, default=10.0, help='Update rate in Hz, at most 50')
     p.add_argument('--cmap', default='grey', choices=COLORMAPS.keys())
     p.add_argument('--scale', default='linear', choices=('linear', 'sqrt', 'log'),
                     help='Intensity scale')
     p.add_argument('--size', type=int,   default=600,  help='Display size in pixels')
     p.add_argument('--light', action='store_true',     help='Light mode (default: dark)')
-    return p.parse_args()
+    args = p.parse_args()
+    args.fps = min(max(args.fps, 0.1), FPS_MAX)
+    return args
 
 
 def main():
@@ -229,17 +236,25 @@ def main():
             cursor_pos['y'] = int(mp.y())
             vline.setPos(mp.x())
             hline.setPos(mp.y())
+            state['dirty'] = True
 
     proxy = pg.SignalProxy(plot.scene().sigMouseMoved, rateLimit=60, slot=mouse_moved)
 
-    state = {'frozen': False}
+    # cnt: SHM counter of the frame on screen; dirty: a UI change asks for a
+    # redraw even without a new frame
+    state = {'frozen': False, 'cnt': None, 'dirty': True}
+
+    def mark_dirty(*_):
+        state['dirty'] = True
 
     def toggle_autoscale(checked):
+        mark_dirty()
         min_spin.setEnabled(not checked)
         max_spin.setEnabled(not checked)
 
     def toggle_freeze(checked):
         state['frozen'] = checked
+        mark_dirty()
         freeze_btn.setText("Unfreeze" if checked else "Freeze")
 
     def change_cmap(name):
@@ -250,15 +265,28 @@ def main():
     def change_scale(_name):
         # min/max spins were calibrated for the previous scale; re-autoscale.
         autoscale_cb.setChecked(True)
+        mark_dirty()
 
     autoscale_cb.stateChanged.connect(toggle_autoscale)
     freeze_btn.toggled.connect(toggle_freeze)
     cmap_combo.currentTextChanged.connect(change_cmap)
     scale_combo.currentTextChanged.connect(change_scale)
+    border_cb.toggled.connect(mark_dirty)
+    min_spin.valueChanged.connect(mark_dirty)
+    max_spin.valueChanged.connect(mark_dirty)
 
     def update():
         if state['frozen']:
             return
+        try:
+            cnt = shm.get_counter()
+        except Exception:
+            return
+        # nothing new and no UI change: skip the read, the conversion and the redraw
+        if cnt == state['cnt'] and not state['dirty']:
+            return
+        state['cnt'] = cnt
+        state['dirty'] = False
         try:
             data = np.squeeze(shm.get_data()).astype(float)
         except Exception:
@@ -292,7 +320,7 @@ def main():
 
     timer = QtCore.QTimer()
     timer.timeout.connect(update)
-    timer.start(int(1000 / args.fps))
+    timer.start(max(20, int(1000 / args.fps)))
 
     win.adjustSize()
     win.show()

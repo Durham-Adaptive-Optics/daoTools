@@ -7,7 +7,6 @@ from PyQt5.QtWidgets import QApplication
 from PyQt5.QtGui import QIcon
 import numpy as np
 import pyqtgraph as pg
-import time
 import dao
 import os
 
@@ -64,21 +63,14 @@ class Main(QMainWindow, Ui_MainWindow):
         self.map    = dao.shm(f'/tmp/{mapName}.im.shm')
 
         self.dmMask = self.map.get_data()
-        self.dmM  = np.copy(self.dmMask).astype(np.float32)
-        self.dm1M = np.copy(self.dmMask).astype(np.float32)
-        self.dm2M = np.copy(self.dmMask).astype(np.float32)
-        self.dm3M = np.copy(self.dmMask).astype(np.float32)
-        self.dm4M = np.copy(self.dmMask).astype(np.float32)
-        self.dm5M = np.copy(self.dmMask).astype(np.float32)
-        self.dm6M = np.copy(self.dmMask).astype(np.float32)
-
-        self.dmM [self.dmMask == 1] = self.shmdm.get_data()[:,0]
-        self.dm1M[self.dmMask == 1] = self.shmdm1.get_data()[:,0]
-        self.dm2M[self.dmMask == 1] = self.shmdm2.get_data()[:,0]
-        self.dm3M[self.dmMask == 1] = self.shmdm3.get_data()[:,0]
-        self.dm4M[self.dmMask == 1] = self.shmdm4.get_data()[:,0]
-        self.dm5M[self.dmMask == 1] = self.shmdm5.get_data()[:,0]
-        self.dm6M[self.dmMask == 1] = self.shmdm6.get_data()[:,0]
+        self.active = self.dmMask == 1
+        # combined stream first, then channels 00..05
+        self.streams = [self.shmdm, self.shmdm1, self.shmdm2, self.shmdm3,
+                        self.shmdm4, self.shmdm5, self.shmdm6]
+        self.dm_arrays = [self.dmMask.astype(np.float32) for _ in self.streams]
+        self.dmM = self.dm_arrays[0]
+        for stream, data in zip(self.streams, self.dm_arrays):
+            data[self.active] = stream.get_data()[:, 0]
 
         for vb_name, gv_name in [('vb',  'graphicsView'),
                                   ('vb1', 'graphicsView_1'),
@@ -100,22 +92,19 @@ class Main(QMainWindow, Ui_MainWindow):
             getattr(self, 'vb' + img_name[3:]).addItem(img)
             setattr(self, img_name, img)
 
-        self.img.setImage(self.dmM)
-        self.img1.setImage(self.dm1M)
-        self.img2.setImage(self.dm2M)
-        self.img3.setImage(self.dm3M)
-        self.img4.setImage(self.dm4M)
-        self.img5.setImage(self.dm5M)
-        self.img6.setImage(self.dm6M)
+        self.images = [self.img, self.img1, self.img2, self.img3,
+                       self.img4, self.img5, self.img6]
+        for img, data in zip(self.images, self.dm_arrays):
+            img.setImage(data)
 
         self.pushButton.toggle()
         self.pushButton.clicked.connect(self.ResetAll)
 
-        self.imCnt1 = self.shmdm.get_counter()
+        # last counter seen per stream: only streams whose counter moved are redrawn
+        self.lastCnt = [s.get_counter() for s in self.streams]
         self.timer  = QtCore.QTimer(self)
         self.timer.setInterval(100)
         self.timer.timeout.connect(self.Update)
-        self.t1 = time.time()
 
     def Start(self):
         self.timer.start()
@@ -130,51 +119,40 @@ class Main(QMainWindow, Ui_MainWindow):
 
     @QtCore.pyqtSlot()
     def Update(self):
-        self.dmM [self.dmMask == 1] = self.shmdm.get_data()[:,0]
-        self.dm1M[self.dmMask == 1] = self.shmdm1.get_data()[:,0]
-        self.dm2M[self.dmMask == 1] = self.shmdm2.get_data()[:,0]
-        self.dm3M[self.dmMask == 1] = self.shmdm3.get_data()[:,0]
-        self.dm4M[self.dmMask == 1] = self.shmdm4.get_data()[:,0]
-        self.dm5M[self.dmMask == 1] = self.shmdm5.get_data()[:,0]
-        self.dm6M[self.dmMask == 1] = self.shmdm6.get_data()[:,0]
+        """Redraw the streams whose counter changed since the last tick."""
+        for i, (stream, data, img) in enumerate(zip(self.streams, self.dm_arrays, self.images)):
+            cnt = stream.get_counter()
+            if cnt == self.lastCnt[i]:
+                continue
+            self.lastCnt[i] = cnt
+            data[self.active] = stream.get_data()[:, 0]
+            img.setImage(data)
+            if i == 0:
+                self.minLabel.setText(str(np.min(self.dmM)))
+                self.maxLabel.setText(str(np.max(self.dmM)))
 
-        self.img.setImage(self.dmM)
-        self.img1.setImage(self.dm1M)
-        self.img2.setImage(self.dm2M)
-        self.img3.setImage(self.dm3M)
-        self.img4.setImage(self.dm4M)
-        self.img5.setImage(self.dm5M)
-        self.img6.setImage(self.dm6M)
 
-        self.minLabel.setText(str(np.min(self.dmM)))
-        self.maxLabel.setText(str(np.max(self.dmM)))
-
-        self.imCnt2 = self.shmdm.get_counter()
-        self.t2 = time.time()
-        self.t1 = self.t2
-        self.imCnt1 = self.imCnt2
+def parse_args(argv=None):
+    """Parse the command line (options kept from the former getopt version)."""
+    import argparse
+    parser = argparse.ArgumentParser(
+        prog='daoDmDisp6.py',
+        description='Display a DM combined command and its 6 channels '
+                    '(<name>00..<name>05) through the actuator map.',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='examples:\n'
+               '  daoDmDisp6.py\n'
+               '  daoDmDisp6.py -s dmCmd -m dmMap\n'
+               '  daoDmDisp6.py --name dm2Cmd --map dm2Map --light\n')
+    parser.add_argument('-s', '--name', default='dmCmd', help='DM command stream name (default: dmCmd)')
+    parser.add_argument('-m', '--map', default='dmMap', help='actuator map stream name (default: dmMap)')
+    parser.add_argument('--light', action='store_true', help='use the light theme')
+    return parser.parse_args(argv)
 
 
 if __name__ == '__main__':
-    import getopt
-    name     = 'dmCmd'
-    mapName  = 'dmMap'
-    light    = False
-    try:
-        opts, args = getopt.getopt(sys.argv[1:], "hs:m:", ["help", "name=", "map=", "light"])
-    except getopt.GetoptError:
-        print('err, usage: daoDmDisp.py -s <name> -m <map> [--light]')
-        sys.exit(2)
-    for opt, arg in opts:
-        if opt == '-h':
-            print('daoDmDisp.py -s <name> -m <map> [--light]')
-            sys.exit()
-        elif opt in ("-s", "--name"):
-            name = arg
-        elif opt in ("-m", "--map"):
-            mapName = arg
-        elif opt == '--light':
-            light = True
+    args = parse_args()
+    name, mapName, light = args.name, args.map, args.light
 
     if light:
         pg.setConfigOption('background', '#f0f0f0')

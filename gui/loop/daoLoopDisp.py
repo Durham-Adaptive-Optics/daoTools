@@ -97,9 +97,10 @@ def make_stylesheet(light):
 
 def _open(path):
     """Best-effort attach: None (rather than an exception) if the SHM doesn't
-    exist yet - the update loop keeps retrying so start order doesn't matter."""
+    exist yet or is still being created (header check, no mapping) - the
+    update loop keeps retrying so start order doesn't matter."""
     try:
-        return dao.shm(path) if path and os.path.exists(path) else None
+        return dao.shm(path) if path and dao.shm_info(path) is not None else None
     except Exception:
         return None
 
@@ -112,6 +113,10 @@ class Main(QMainWindow, Ui_MainWindow):
         self.shmCmdName, self.shmGainName, self.shmLeakName = shmCmdName, shmGainName, shmLeakName
         self.shmEnableName = shmEnableName
         self.shmCmd = self.shmGain = self.shmLeak = self.shmEnable = None
+        # last state shown / counters read: widgets are restyled and values
+        # re-read only when they change
+        self._shown = {}
+        self._cnt = {}
 
         self.closeLoopButton.clicked.connect(lambda: self.setLoop(1))
         self.openLoopButton.clicked.connect(lambda: self.setLoop(0))
@@ -140,9 +145,20 @@ class Main(QMainWindow, Ui_MainWindow):
         if self.shmEnable is None:
             self.shmEnable = _open(self.shmEnableName)
         ok = self.shmCmd is not None
-        for w in (self.closeLoopButton, self.openLoopButton, self.gainButton, self.leakButton):
-            w.setEnabled(ok)
-        self.enableCheck.setEnabled(self.shmEnable is not None)
+        enable_ok = self.shmEnable is not None
+        if self._shown.get('connected') != (ok, enable_ok):
+            self._shown['connected'] = (ok, enable_ok)
+            for w in (self.closeLoopButton, self.openLoopButton, self.gainButton, self.leakButton):
+                w.setEnabled(ok)
+            self.enableCheck.setEnabled(enable_ok)
+
+    def _changed(self, key, shm):
+        """True when shm's counter moved since the last call for key."""
+        cnt = shm.get_counter()
+        if self._cnt.get(key) == cnt:
+            return False
+        self._cnt[key] = cnt
+        return True
 
     def setLoop(self, state):
         if self.shmCmd is not None:
@@ -165,31 +181,46 @@ class Main(QMainWindow, Ui_MainWindow):
     def Update(self):
         self._connect()
 
-        closed = False
-        if self.shmCmd is not None:
+        closed = self._shown.get('closed', False)
+        if self.shmCmd is None:
+            closed = False
+            self._cnt.pop('cmd', None)
+        else:
             try:
-                closed = bool(np.ravel(self.shmCmd.get_data())[0])
+                if self._changed('cmd', self.shmCmd):
+                    closed = bool(np.ravel(self.shmCmd.get_data())[0])
             except Exception:
                 self.shmCmd = None
-        self.loopStateLabel.setText("CLOSED" if closed else "OPEN")
-        self.loopStateLabel.setStyleSheet(
-            "color:#ff5555;font-weight:bold;" if closed else "color:#55dd55;font-weight:bold;")
-        self.closeLoopButton.setStyleSheet("background-color:#2e7d32;" if closed else "")
-        self.openLoopButton.setStyleSheet("" if closed else "background-color:#2e7d32;")
+                self._cnt.pop('cmd', None)
+                closed = False
+        # restyle only when the state changes (setStyleSheet is costly)
+        if self._shown.get('closed') != closed:
+            self._shown['closed'] = closed
+            self.loopStateLabel.setText("CLOSED" if closed else "OPEN")
+            self.loopStateLabel.setStyleSheet(
+                "color:#ff5555;font-weight:bold;" if closed else "color:#55dd55;font-weight:bold;")
+            self.closeLoopButton.setStyleSheet("background-color:#2e7d32;" if closed else "")
+            self.openLoopButton.setStyleSheet("" if closed else "background-color:#2e7d32;")
 
         if self.shmGain is not None:
             try:
-                self.gainStateLabel.setText("current: %.3f" % float(np.ravel(self.shmGain.get_data())[0]))
+                if self._changed('gain', self.shmGain):
+                    self.gainStateLabel.setText("current: %.3f" % float(np.ravel(self.shmGain.get_data())[0]))
             except Exception:
                 self.shmGain = None
+                self._cnt.pop('gain', None)
         if self.shmLeak is not None:
             try:
-                self.leakStateLabel.setText("current: %.4f" % float(np.ravel(self.shmLeak.get_data())[0]))
+                if self._changed('leak', self.shmLeak):
+                    self.leakStateLabel.setText("current: %.4f" % float(np.ravel(self.shmLeak.get_data())[0]))
             except Exception:
                 self.shmLeak = None
+                self._cnt.pop('leak', None)
 
         if self.shmEnable is not None:
             try:
+                if not self._changed('enable', self.shmEnable):
+                    return
                 enabled = bool(np.ravel(self.shmEnable.get_data())[0])
                 if self.enableCheck.isChecked() != enabled:
                     # Reflect external changes (another GUI, the process
@@ -200,6 +231,7 @@ class Main(QMainWindow, Ui_MainWindow):
                     self.enableCheck.blockSignals(False)
             except Exception:
                 self.shmEnable = None
+                self._cnt.pop('enable', None)
 
 
 if __name__ == '__main__':

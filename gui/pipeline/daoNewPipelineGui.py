@@ -391,7 +391,12 @@ class NewPipelineGui(QMainWindow):
 
 def main():
     import argparse
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="examples:\n"
+               "  daoNewPipelineGui.py\n"
+               "  daoNewPipelineGui.py -o ~/aos --name shTest\n"
+               "  daoNewPipelineGui.py --folder /opt/projects --name pyrBench\n")
     ap.add_argument('-o', '--folder', default='~/dev', help='the folder the project goes in (default ~/dev)')
     ap.add_argument('--name', default='myAos', help='the project name (default myAos)')
     a = ap.parse_args()

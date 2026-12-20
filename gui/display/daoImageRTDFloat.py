@@ -1,14 +1,24 @@
 #!/usr/bin/env python3
+"""
+daoImageRTDFloat.py: matplotlib image display of a 2-D float SHM
 
-import numpy as np
-import dao
-import getopt
+Pixel [0,0] is zeroed and the colour scale is [0, max] of each frame.
+
+The display is light: the SHM counter (cnt0) is polled at --rate Hz and the
+figure is only redrawn when a new frame was written.
+"""
+
+import argparse
 import sys
 import time
+
+import dao
 import matplotlib
 import matplotlib.pyplot as plt
 
 matplotlib.rcParams['image.interpolation'] = 'None'
+
+MAX_RATE = 50.0  # Hz, upper bound of the display refresh
 
 
 def press(event):
@@ -21,54 +31,74 @@ def press(event):
         print('terminating the program')
         sys.exit(0)
 
+
 def winClose(ha):
     '''
     handles window close event, the program is terminated
     '''
-    #print('window closed: ', ha)
     sys.stdout.flush()
     print('terminating the program')
     sys.exit(0)
 
+
+def parseArgs():
+    '''
+    Parse the command line (argparse, -h/--help exit before any SHM is opened)
+    '''
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='''examples:
+  daoImageRTDFloat.py -s /tmp/image.im.shm
+  daoImageRTDFloat.py -s /tmp/residual.im.shm -a --rate 5
+''')
+    parser.add_argument('-s', '--shmimName', '--shm', dest='shmimName',
+                        default='WFSim.im.sh', help='SHM to display (default: %(default)s)')
+    parser.add_argument('-a', '--axisFlip', action='store_true',
+                        help='swap the two image axes')
+    parser.add_argument('-r', '--rate', type=float, default=10.0,
+                        help='display refresh in Hz, at most 50 (default: %(default)s)')
+    args = parser.parse_args()
+    args.rate = min(max(args.rate, 0.1), MAX_RATE)
+    return args
+
+
 if __name__ == '__main__':
-    shmimName = 'WFSim.im.sh'
-    axisFlip = False
-    try:
-        opts, args = getopt.getopt(sys.argv[1:],"hs:a",["help", "shmimName=", "axisFlip"])
-    except getopt.GetoptError:
-      print('err, usage: doaImageRTD.py -s <shmimName> -a')
-      sys.exit(2)
-    for opt, arg in opts:
-        if opt == '-h':
-            print('daoImageRTD.py -s <shmimName>')
-            sys.exit()
-        elif opt in ("-s", "--shm"):
-            shmimName = str(arg)
-        elif opt in ("-a", "--axisFlip"):
-            axisFlip = True
+    args = parseArgs()
+    shmimName = args.shmimName
     shm = dao.shm(shmimName)
-    imageSizeX = shm.get_data().shape[0]
-    imageSizeY = shm.get_data().shape[1]
-    if axisFlip == True:
-        imageSizeX = shm.get_data().shape[1]
-        imageSizeY = shm.get_data().shape[0]
+    shape = shm.get_data().shape
+    imageSizeX, imageSizeY = shape[0], shape[1]
+    if args.axisFlip:
+        imageSizeX, imageSizeY = shape[1], shape[0]
+
+    def frame():
+        '''
+        Newest frame (get_data returns a copy), reshaped to the display size
+        '''
+        im = shm.get_data()
+        im[0, 0] = 0
+        return im.reshape((imageSizeX, imageSizeY))
 
     plt.ion()
     fig = plt.figure(shmimName[5:])
-    #fig.canvas.mpl_connect('key_press_event', press)
     fig.canvas.mpl_connect('close_event', winClose)
     ax = fig.add_subplot(111)
-    a=plt.imshow(shm.get_data().flatten().reshape((imageSizeX,imageSizeY)), cmap='turbo')
+    a = plt.imshow(frame(), cmap='turbo')
     plt.title('press \'q\' to close')
     plt.colorbar()
     plt.tight_layout()
     plt.show()
+
+    period = 1.0 / args.rate
+    lastCnt = None
     while True:
-        data=shm.get_data().flatten().reshape((imageSizeX,imageSizeY))
-        data[0,0]=0
-        dmax=data.max()
-        a.set_data(data)
-        a.set_clim(0,dmax)
-        fig.canvas.draw()
+        cnt = shm.get_counter()
+        if cnt != lastCnt:
+            lastCnt = cnt
+            data = frame()
+            a.set_data(data)
+            a.set_clim(0, data.max())
+            fig.canvas.draw()
         fig.canvas.flush_events()
-        time.sleep(1/60.)
+        time.sleep(period)

@@ -14,7 +14,8 @@ Options:
                             search x, y, ...; default: none)
   --search N  search range of the correlation centroider: a +-N px box around each
               reference, Search on at start (default: 0, off; N is also set in the window)
-  --fps    Update rate in Hz (default: 10)
+  --fps    Update rate in Hz (default: 10, at most 50); nothing is redrawn while
+           the image, centroid, reference and window counters stay still
   --cmap   Colormap: grey (default), viridis, inferno, plasma, jet; the overlays take
            colours that stand out on it (the checkboxes in their colours are the key)
   --size   Display size in pixels (default: 600)
@@ -113,7 +114,10 @@ def make_stylesheet(light):
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description='Shack-Hartmann WFS display')
+    p = argparse.ArgumentParser(
+        description=__doc__.split('Usage:')[0].strip(),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__[__doc__.index('Overlays:'):].replace('Examples:', 'examples:'))
     p.add_argument('-i', '--shm',  default='/tmp/shIm.im.shm',          help='WFS image shm')
     p.add_argument('-c', '--cent', default='/tmp/shCentroids.im.shm',   help='Centroids shm')
     p.add_argument('-r', '--ref',  default='/tmp/shReferences.im.shm',  help='References shm')
@@ -122,7 +126,7 @@ def parse_args():
                    help='window table shm (window centroider: centre x, y, width, height, search x, y, ...)')
     p.add_argument('--search', type=int, default=0,
                    help='search range [px] around each reference (correlation centroider; default 0: none)')
-    p.add_argument('--fps',   type=float, default=10.0, help='Update rate in Hz (default: 10)')
+    p.add_argument('--fps',   type=float, default=10.0, help='Update rate in Hz (default: 10, at most 50)')
     p.add_argument('--cmap',  default='grey', choices=COLORMAPS.keys())
     p.add_argument('--size',  type=int, default=600,    help='Display size in pixels (default: 600)')
     p.add_argument('--light', action='store_true',      help='Light mode (default: dark)')
@@ -130,6 +134,11 @@ def parse_args():
 
 
 def try_shm(path, label):
+    # header check first: a missing SHM is reported at once, without the
+    # network lookup dao.shm() does for paths it cannot find
+    if dao.shm_info(path) is None:
+        print(f"{label}: NOT FOUND ({path})")
+        return None
     try:
         s = dao.shm(path)
         print(f"{label}: {path}")
@@ -371,12 +380,12 @@ def main():
         it.setVisible(search_cb.isChecked())
     search_cb.stateChanged.connect(lambda v: [it.setVisible(bool(v)) for it in (win_item, search_item)])
 
-    arrow_items = []
+    # all the arrows in one item: (reference, centroid) point pairs
+    arrow_item = pg.PlotDataItem(pen=pg.mkPen(overlay_colour(args.cmap, ARROW), width=1), connect='pairs')
+    plot.addItem(arrow_item)
 
     def clear_arrows():
-        for a in arrow_items:
-            plot.removeItem(a)
-        arrow_items.clear()
+        arrow_item.setData([], [])
 
     hline = pg.InfiniteLine(angle=0,  movable=False,
                             pen=pg.mkPen('y', width=1, style=QtCore.Qt.PenStyle.DashLine))
@@ -425,7 +434,9 @@ def main():
     int_colorbar.setImageItem(int_item, insert_in=plot_int)
 
     # --- Signals ---
-    state   = {'frozen': False}
+    # 'dirty': a control changed, redraw even if no counter moved
+    # 'key': the counters of the last redraw; 'data'/'stats': its image and statistics
+    state   = {'frozen': False, 'dirty': True, 'key': None, 'data': data0, 'stats': ''}
     t_ref   = [time.time()]
     cnt_ref = [shm_im.get_counter() if hasattr(shm_im, 'get_counter') else 0]
 
@@ -435,6 +446,7 @@ def main():
 
     def toggle_freeze(checked):
         state['frozen'] = checked
+        state['dirty'] = True
         freeze_btn.setText("Unfreeze" if checked else "Freeze")
 
     def change_cmap(name):
@@ -450,8 +462,7 @@ def main():
         grid_item.setPen(pg.mkPen(overlay_colour(name, GRID), width=1))
         win_item.setPen(pg.mkPen(overlay_colour(name, SEARCH), width=2))
         search_item.setPen(pg.mkPen(overlay_colour(name, SEARCH), width=1, style=QtCore.Qt.PenStyle.DashLine))
-        for a in arrow_items:
-            a.setPen(pg.mkPen(overlay_colour(name, ARROW), width=1))
+        arrow_item.setPen(pg.mkPen(overlay_colour(name, ARROW), width=1))
         for cb, role in ((ref_cb, REF), (cent_cb, CENT), (arrow_cb, ARROW), (grid_cb, GRID), (search_cb, SEARCH)):
             cb.setStyleSheet(label_style(overlay_colour(name, role)))
 
@@ -468,18 +479,61 @@ def main():
     arrow_cb.stateChanged.connect(lambda v: clear_arrows() if not v else None)
     intmap_btn.toggled.connect(toggle_intmap)
 
+    def mark_dirty(*_):
+        state['dirty'] = True
+    for sig in (log_cb.stateChanged, autoscale_cb.stateChanged, min_spin.valueChanged,
+                max_spin.valueChanged, ref_cb.stateChanged, cent_cb.stateChanged,
+                arrow_cb.stateChanged, search_cb.stateChanged, search_spin.valueChanged,
+                intmap_btn.toggled):
+        sig.connect(mark_dirty)
+
+    def counters():
+        """the counters of every stream drawn (cheap: no data read)"""
+        return tuple(s.get_counter() if s is not None else None
+                     for s in (shm_im, shm_cent, shm_ref, shm_win))
+
+    def show_info(freq_str):
+        data = state['data']
+        cx, cy = cursor_pos['x'], cursor_pos['y']
+        val_str = f"{data[cx, cy]:.1f}" if 0 <= cx < nx and 0 <= cy < ny else "--"
+        info_label.setText(f"x={cx:4d}  y={cy:4d}  val={val_str}    {state['stats']}    {freq_str}")
+
     # --- Update ---
     def update():
         if state['frozen']:
             return
+        try:
+            cnt2 = shm_im.get_counter()
+            t2   = time.time()
+            dt   = t2 - t_ref[0]
+            freq = (cnt2 - cnt_ref[0]) / dt if dt > 0 else 0.0
+            t_ref[0] = t2; cnt_ref[0] = cnt2
+            freq_str = f"{freq:.1f} Hz"
+        except Exception:
+            freq_str = "--"
+
+        # nothing new: only the cursor read-out (cached image) is refreshed
+        try:
+            key = counters()
+        except Exception:
+            return
+        if key == state['key'] and not state['dirty']:
+            show_info(freq_str)
+            return
+
         try:
             data = np.squeeze(shm_im.get_data()).astype(float)
         except Exception:
             return
         if data.ndim != 2:
             return
+        state['key'] = key
+        state['dirty'] = False
+        state['data'] = data
+        state['stats'] = f"max={data.max():.1f}  mean={data.mean():.2f}  std={data.std():.2f}"
 
-        disp = data.copy()
+        # data is already a private float copy: no extra copy needed
+        disp = data
         if log_cb.isChecked():
             disp = np.log10(1.0 + np.clip(disp, 0, None))   # negative values -> 0
 
@@ -520,14 +574,11 @@ def main():
             if cent_cb.isChecked():
                 cent_item.setData(x=xcur, y=ycur)
             if arrow_cb.isChecked():
-                clear_arrows()
-                for i in range(len(xref)):
-                    line = pg.PlotDataItem(
-                        x=[xref[i], xcur[i]], y=[yref[i], ycur[i]],
-                        pen=pg.mkPen(overlay_colour(cmap_combo.currentText(), ARROW), width=1)
-                    )
-                    plot.addItem(line)
-                    arrow_items.append(line)
+                # one segment per sub-aperture, reference -> centroid
+                ax = np.empty(2 * len(xref)); ay = np.empty(2 * len(xref))
+                ax[0::2], ax[1::2] = xref, xcur
+                ay[0::2], ay[1::2] = yref, ycur
+                arrow_item.setData(ax, ay)
 
         if search_cb.isChecked():
             try:
@@ -559,27 +610,12 @@ def main():
             except Exception:
                 pass
 
-        try:
-            cnt2 = shm_im.get_counter()
-            t2   = time.time()
-            dt   = t2 - t_ref[0]
-            freq = (cnt2 - cnt_ref[0]) / dt if dt > 0 else 0.0
-            t_ref[0] = t2; cnt_ref[0] = cnt2
-            freq_str = f"{freq:.1f} Hz"
-        except Exception:
-            freq_str = "--"
-
-        cx, cy = cursor_pos['x'], cursor_pos['y']
-        val_str = f"{data[cx, cy]:.1f}" if 0 <= cx < nx and 0 <= cy < ny else "--"
-
-        info_label.setText(
-            f"x={cx:4d}  y={cy:4d}  val={val_str}    "
-            f"max={data.max():.1f}  mean={data.mean():.2f}  std={data.std():.2f}    {freq_str}"
-        )
+        show_info(freq_str)
 
     timer = QtCore.QTimer()
     timer.timeout.connect(update)
-    timer.start(int(1000 / args.fps))
+    # clamp the rate: at most 50 Hz (interval >= 20 ms), whatever --fps says
+    timer.start(max(20, int(1000 / max(args.fps, 0.1))))
 
     win.adjustSize()
     win.show()

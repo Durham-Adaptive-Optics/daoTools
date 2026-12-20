@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
+"""
+daoRTDMagic.py: magicplot (pyqtgraph) real-time image display of a 2-D SHM
+
+The image is rotated by 270 degrees and pixel [0,0] is zeroed. A background
+thread polls the SHM counter at --refresh Hz (at most 50) and only sends a
+frame to the GUI when a new one was written; the display and reception rates
+are printed once per second.
+"""
 
 import os
 import daoShm
 import magicplot
 import time
-import sys
-from os.path import exists
 import numpy as np
 import argparse
 # from threading import Thread, Event
@@ -31,16 +37,27 @@ class UpdateThread(QtCore.QThread):
         self.counter = self.shm.get_counter()
         self.newCounter = 0
         self.cycles = 0
-        self.maxCycles = refresh
+        self.maxCycles = max(1, int(refresh))
+        self.lastCounter = None  # first loop sends the current frame
+        self.running = True
         self.emitUpdateSignal(self.shm.get_data())
-        
+
+    def stop(self):
+        """
+        Ask the polling loop to end and wait for it
+        """
+        self.running = False
+        self.wait()
 
     # This function is called when you say "updateThread.start()":
     def run(self):
-        while self.isRunning:
-            self.emitUpdateSignal(self.shm.get_data())
+        while self.running:
             time.sleep(self.updateTime)
-            self.newCounter= self.shm.get_counter()
+            self.newCounter = self.shm.get_counter()
+            # only read/convert/send a frame when a new one was written
+            if self.newCounter != self.lastCounter:
+                self.lastCounter = self.newCounter
+                self.emitUpdateSignal(self.shm.get_data())
             diff = self.newCounter - self.counter
             if(self.cycles >= self.maxCycles):
                 frameRate = diff/ (self.updateTime*self.cycles)
@@ -67,23 +84,31 @@ class UpdateThread(QtCore.QThread):
         self.updateSignal.emit(np.rot90(data, k=3))
  
 if __name__=="__main__":
-    parser = argparse.ArgumentParser(description='Script to shmPublisher')
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='''examples:
+  daoRTDMagic.py
+  daoRTDMagic.py -f /tmp/wfsImage.im.shm
+  daoRTDMagic.py -f /tmp/image.im.shm -r 5
+''')
     parser.add_argument('-f', '--filename',
                         dest='shm_filename',
                         default='/tmp/image.im.shm',
-                        help='Shared memory filename to be published into')  
+                        help='SHM file to display (default: %(default)s)')
     parser.add_argument('-r', '--refresh',
                         dest='refresh',
-                        default='60',
-                        help='How often to update the display in (Hz)')                      
+                        default='20',
+                        help='How often to update the display in Hz, at most 50 (default: %(default)s)')
     args = parser.parse_args()
+    args.refresh = min(max(float(args.refresh), 0.1), 50.0)
 
     shm_filename = str(args.shm_filename).strip()
     print(f"SHM_image:{shm_filename}@{args.refresh} Hz")
 
-    # check if it exists
-    if not exists(shm_filename):
-        print(f"Error: File does not exist, unable to read from.")
+    # check if it exists and is a ready dao SHM (header read, nothing opened)
+    if daoShm.shm_info(shm_filename) is None:
+        print("Error: File does not exist, unable to read from.")
         print(f"       Could not open {shm_filename}")
         exit()
 
@@ -95,12 +120,8 @@ if __name__=="__main__":
     plt = magicplot.MagicPlot()
     im = plt.getImageItem()
     plt.show()
-    t = UpdateThread(shm_filename,refresh=int(args.refresh))
+    t = UpdateThread(shm_filename, refresh=args.refresh)
     t.updateSignal.connect(im.setData)
     t.start()
     app.exec_()
-    t.exit()
-
-
-
-
+    t.stop()

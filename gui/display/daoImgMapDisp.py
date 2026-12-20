@@ -7,17 +7,23 @@ Usage: daoImgMapDisp.py <shmName> [options]
 Options:
   --pup   Pupil shm path  (default: /tmp/wfs1pup.im.shm)
   --mask  Mask shm path   (default: /tmp/wfs1Mask.im.shm)
-  --fps   Update rate in Hz (default: 10)
+  --fps   Update rate in Hz (default: 10, at most 50); the SHM counter is
+          polled at this rate and the image is only redrawn on a new frame.
+          The pupil and mask are read again only when their own counter moves.
   --cmap  Colormap: viridis|inferno|plasma|grey (default: grey)
   --size  Display size in pixels (default: 600)
   --att   Mask attenuation 0..1 (default: 0.6)
   --light Use light mode (default: dark)
+"""
 
-Examples:
+EXAMPLES = """examples:
   daoImgMapDisp.py /tmp/cblue1.im.shm
   daoImgMapDisp.py /tmp/cblue1.im.shm --pup /tmp/wfs1pup.im.shm --mask /tmp/wfs1Mask.im.shm
+  daoImgMapDisp.py /tmp/cblue1.im.shm --att 0.8 --cmap inferno
   daoImgMapDisp.py /tmp/cblue1.im.shm --light
 """
+
+FPS_MAX = 50.0  # Hz, the QTimer interval never goes below 20 ms
 
 import os
 import sys
@@ -54,16 +60,19 @@ def mask_bbox(mask):
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description='Real-time image display from shared memory')
+    p = argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('shmName',                                 help='Shared memory path')
     p.add_argument('--pup',   default='/tmp/wfs1pup.im.shm',  help='Pupil shm path')
     p.add_argument('--mask',  default='/tmp/wfs1Mask.im.shm', help='Mask shm path')
     p.add_argument('--att',   type=float, default=0.6,        help='Mask attenuation 0..1')
-    p.add_argument('--fps',   type=float, default=10.0,       help='Update rate in Hz')
+    p.add_argument('--fps',   type=float, default=10.0,       help='Update rate in Hz, at most 50')
     p.add_argument('--cmap',  default='grey', choices=COLORMAPS.keys())
     p.add_argument('--size',  type=int,   default=600,        help='Display size in pixels')
     p.add_argument('--light', action='store_true',            help='Light mode (default: dark)')
-    return p.parse_args()
+    args = p.parse_args()
+    args.fps = min(max(args.fps, 0.1), FPS_MAX)
+    return args
 
 
 def make_stylesheet(light):
@@ -120,8 +129,11 @@ def main():
     nx, ny = data0.shape
     print(f"Image: {nx}x{ny}  shm: {args.shmName}")
 
+    # optional SHMs: the header is checked first (dao.shm_info opens nothing)
     pup_shm = None
     try:
+        if dao.shm_info(args.pup) is None:
+            raise FileNotFoundError(args.pup)
         pup_shm = dao.shm(args.pup)
         print(f"Pupil: {args.pup}")
     except Exception:
@@ -130,6 +142,8 @@ def main():
     mask_shm = None
     mask_data = np.ones((nx, ny), dtype=float)
     try:
+        if dao.shm_info(args.mask) is None:
+            raise FileNotFoundError(args.mask)
         mask_shm = dao.shm(args.mask)
         m0 = np.squeeze(mask_shm.get_data()).astype(float)
         if m0.shape != (nx, ny):
@@ -285,17 +299,38 @@ def main():
             cursor_pos['y'] = int(mp.y())
             vline.setPos(mp.x())
             hline.setPos(mp.y())
+            state['dirty'] = True
 
     proxy = pg.SignalProxy(plot.scene().sigMouseMoved, rateLimit=60, slot=mouse_moved)
 
-    state = {'frozen': False}
+    # cnt: counter of the frame on screen; dirty: a UI change asks for a
+    # redraw even without a new frame
+    state = {'frozen': False, 'cnt': None, 'dirty': True}
+    # static maps (pupil, mask): {key: (cnt0, array)}, read again only when
+    # their own counter moves
+    static = {}
+
+    def mark_dirty(*_):
+        state['dirty'] = True
+
+    def static_data(key, s):
+        """(array, changed): the cached map, re-read if its counter moved."""
+        cnt = s.get_counter()
+        c = static.get(key)
+        if c is not None and c[0] == cnt:
+            return c[1], False
+        arr = np.squeeze(s.get_data()).astype(float)
+        static[key] = (cnt, arr)
+        return arr, True
 
     def toggle_autoscale(checked):
+        mark_dirty()
         min_spin.setEnabled(not checked)
         max_spin.setEnabled(not checked)
 
     def toggle_freeze(checked):
         state['frozen'] = checked
+        mark_dirty()
         freeze_btn.setText("Unfreeze" if checked else "Freeze")
 
     def change_cmap(name):
@@ -307,7 +342,7 @@ def main():
         pup_contour.setVisible(checked)
         if checked and pup_shm is not None:
             try:
-                pup_contour.setData(np.squeeze(pup_shm.get_data()).astype(float).T)
+                pup_contour.setData(static_data('pup', pup_shm)[0].T)
             except Exception:
                 pass
 
@@ -315,14 +350,14 @@ def main():
         mask_contour.setVisible(checked)
         if checked and mask_shm is not None:
             try:
-                mask_contour.setData(np.squeeze(mask_shm.get_data()).astype(float).T)
+                mask_contour.setData(static_data('mask', mask_shm)[0].T)
             except Exception:
                 pass
 
     def toggle_crop(checked):
         if checked and mask_shm is not None:
             try:
-                m = np.squeeze(mask_shm.get_data()).astype(float)
+                m = static_data('mask', mask_shm)[0]
                 x0, x1, y0, y1 = mask_bbox(m)
                 bbox.update({'x0': x0, 'x1': x1, 'y0': y0, 'y1': y1})
             except Exception:
@@ -343,10 +378,43 @@ def main():
     pup_cb.stateChanged.connect(toggle_pup)
     mask_cont_cb.stateChanged.connect(toggle_mask_cont)
     crop_btn.toggled.connect(toggle_crop)
+    mask_cb.toggled.connect(mark_dirty)
+    att_spin.valueChanged.connect(mark_dirty)
+    min_spin.valueChanged.connect(mark_dirty)
+    max_spin.valueChanged.connect(mark_dirty)
 
     def update():
         if state['frozen']:
             return
+
+        # contours: recomputed only when their map's counter moved
+        if pup_cb.isChecked() and pup_shm is not None:
+            try:
+                pup, changed = static_data('pup', pup_shm)
+                if changed:
+                    pup_contour.setData(pup.T)
+            except Exception:
+                pass
+        mask = None
+        if (mask_cb.isChecked() or mask_cont_cb.isChecked()) and mask_shm is not None:
+            try:
+                mask, changed = static_data('mask', mask_shm)
+                if changed and mask_cont_cb.isChecked():
+                    mask_contour.setData(mask.T)
+                if changed and mask_cb.isChecked():
+                    state['dirty'] = True
+            except Exception:
+                mask = None
+
+        # the frame: nothing new and no UI change -> no read, no redraw
+        try:
+            cnt = shm.get_counter()
+        except Exception:
+            return
+        if cnt == state['cnt'] and not state['dirty']:
+            return
+        state['cnt'] = cnt
+        state['dirty'] = False
         try:
             data = np.squeeze(shm.get_data()).astype(float)
         except Exception:
@@ -354,9 +422,8 @@ def main():
         if data.ndim != 2:
             return
 
-        if mask_cb.isChecked() and mask_shm is not None:
+        if mask_cb.isChecked() and mask is not None:
             try:
-                mask = np.squeeze(mask_shm.get_data()).astype(float)
                 data = apply_mask(data, mask, att_spin.value())
             except Exception:
                 pass
@@ -371,18 +438,6 @@ def main():
         img_item.setImage(data.T, levels=(vmin, vmax), autoLevels=False)
         colorbar.setLevels((vmin, vmax))
 
-        if pup_cb.isChecked() and pup_shm is not None:
-            try:
-                pup_contour.setData(np.squeeze(pup_shm.get_data()).astype(float).T)
-            except Exception:
-                pass
-
-        if mask_cont_cb.isChecked() and mask_shm is not None:
-            try:
-                mask_contour.setData(np.squeeze(mask_shm.get_data()).astype(float).T)
-            except Exception:
-                pass
-
         cx, cy = cursor_pos['x'], cursor_pos['y']
         val_str = f"{data[cx, cy]:.4f}" if 0 <= cx < nx and 0 <= cy < ny else "--"
         info_label.setText(
@@ -393,7 +448,7 @@ def main():
 
     timer = QtCore.QTimer()
     timer.timeout.connect(update)
-    timer.start(int(1000 / args.fps))
+    timer.start(max(20, int(1000 / args.fps)))
 
     win.adjustSize()
     win.show()

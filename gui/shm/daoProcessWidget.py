@@ -1,11 +1,18 @@
+#!/usr/bin/env python3
+"""Supervisor widget: one row per dao process (tmux session + command interface)
+with its state and PID, launch/kill/xterm and command menus.
+
+Run directly, it shows a demo supervisor for a daoCentroidSH.py process whose
+command interface listens on 127.0.0.1:5557 (tmux session CentroidSH).
+"""
+import argparse
 import os
 import sys
+from PyQt5.QtCore import pyqtSignal
 from PyQt5.QtWidgets import QApplication, QWidget, QHBoxLayout, QLabel, QComboBox, QVBoxLayout, QLineEdit, QPushButton
 from PyQt5.QtGui import QIcon
-import subprocess
 from daoCommandIfce import daoCommandIfce
 import daoLaunch
-import datetime
 from dataclasses import dataclass
 import threading
 import logging
@@ -26,8 +33,13 @@ class Process:
     pid:        int = 0
 
 class ProcessWidget(QWidget):
+    # emitted by check_update (possibly from a worker thread): the labels are
+    # updated in the GUI thread
+    labels_changed = pyqtSignal()
+
     def __init__(self, process, parent=None, name=__name__):
         super().__init__(parent)
+        self.labels_changed.connect(self.update_labels)
         self.log = logging.getLogger(name)
         self.process = process
         if process.machine is None:
@@ -35,8 +47,7 @@ class ProcessWidget(QWidget):
         self.connect_string = f'{self.process.machine}:{self.process.port}'
         self.commandIfce = daoCommandIfce(self.process.machine, self.process.port)
 
-        if self.process.user is None:
-            self.user_dispay = ""
+        self.user_dispay = self.process.user or ""
         self.layout = QHBoxLayout()
 
         self.label_name    = QLabel(f"{self.process.name}")
@@ -75,7 +86,7 @@ class ProcessWidget(QWidget):
         self.layout.addWidget(self.button_xterm)
         self.setLayout(self.layout)
 
-        threading.Thread(target = self.check_update).start()
+        threading.Thread(target = self.check_update, daemon=True).start()
 
     # function to see if alive and what state and to update labels accordingly.
     def check_update(self):
@@ -83,7 +94,7 @@ class ProcessWidget(QWidget):
         print(f"Checking if tmux {self.process.tmuxname} is alive")
         if(daoLaunch.check_tmux_session(tmuxname=self.process.tmuxname, user=self.process.user, machine=self.process.machine)):
             # tmux session alive send ping command to confirm
-            print(f"pining process")
+            print("pinging process")
             status, payload = self.commandIfce.Ping("")
             if(status == 0):
                 print("process alive: ")
@@ -101,7 +112,8 @@ class ProcessWidget(QWidget):
             self.process.state="Unknown"
             self.process.pid = 0
 
-        self.update_labels()
+        # Qt widgets may only be touched from the GUI thread
+        self.labels_changed.emit()
 
     def open_xterm(self):
         daoLaunch.launch_xterm(machine=self.process.machine,user=self.process.user,tmux=self.process.tmuxname)
@@ -182,7 +194,15 @@ class SupervisorWidget(QWidget):
 
 
 if __name__ == '__main__':
-    app = QApplication(sys.argv)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""examples:
+  daoProcessWidget.py              # demo supervisor (CentroidSH on port 5557)
+  python3 -c "from daoProcessWidget import Process, SupervisorWidget"   # use as a module
+""")
+    parser.parse_args()
+    app = QApplication(sys.argv[:1])
     # dao logo in the window's title bar
     logo = os.path.join(os.getenv('DAOROOT', ''), 'data', 'daoLogo.png')
     if os.path.exists(logo):

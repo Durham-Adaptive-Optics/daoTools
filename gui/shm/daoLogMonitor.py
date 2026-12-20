@@ -1,15 +1,30 @@
+#!/usr/bin/env python3
+"""Table of the dao log messages received from a log publisher (daoRecvLogs).
+
+Press Start to connect to IP:Port; the messages are shown newest first, coloured by
+level, and can be filtered by any column. At most --max-rows messages are kept.
+"""
+import argparse
 import os
 import sys
 from PyQt5.QtWidgets import QApplication, QTableWidget, QTableWidgetItem, QTextEdit, QHBoxLayout, QVBoxLayout, QWidget, QPushButton, QLineEdit, QFormLayout, QLabel, QHeaderView
 from PyQt5.QtCore import QTimer, Qt
 from PyQt5.QtGui import QColor
 from PyQt5.QtGui import QIcon
-from collections import deque
 from daoRecvLogs import network_log
 
+LEVEL_COLORS = {
+    "WARNING": (QColor(255, 165, 0), None),
+    "ERROR": (QColor(Qt.red), None),
+    "CRITICAL": (QColor(Qt.darkRed), QColor(Qt.white)),
+}
+DEFAULT_COLOR = (QColor(Qt.green), None)
+
+
 class TableWidget(QWidget):
-    def __init__(self):
+    def __init__(self, ip="127.0.0.1", port="5555", max_rows=5000):
         super().__init__()
+        self.max_rows = max(1, int(max_rows))
 
         self.log = network_log()
         self.table = QTableWidget()
@@ -38,8 +53,8 @@ class TableWidget(QWidget):
         self.button_start = QPushButton("Start")
         self.button_stop  = QPushButton("Pause")
         self.button_clear = QPushButton("Clear")
-        self.log_ip     = QLineEdit("127.0.0.1")
-        self.log_port   = QLineEdit("5555")
+        self.log_ip     = QLineEdit(str(ip))
+        self.log_port   = QLineEdit(str(port))
 
         filter_label_layout = QHBoxLayout()
         filter_label_layout.addWidget(self.filter_timestamp_label)
@@ -87,67 +102,68 @@ class TableWidget(QWidget):
         self.button_stop.clicked.connect(self.button_stop_clicked)
         self.button_clear.clicked.connect(self.button_clear_clicked)
 
+    def _filters(self):
+        """The filter texts, in column order (timestamp, machine, name, level, message)."""
+        return [self.filter_timestamp.toPlainText(), self.filter_machine.toPlainText(),
+                self.filter_name.toPlainText(), self.filter_log_level.toPlainText(),
+                self.filter_message.toPlainText()]
+
+    def _apply_filter(self, rows, filters):
+        """Hide the given rows that do not match every non-empty filter."""
+        active = [(column, text) for column, text in enumerate(filters) if text]
+        for i in rows:
+            hidden = False
+            for column, text in active:
+                item = self.table.item(i, column)
+                if item is None or text not in item.text():
+                    hidden = True
+                    break
+            if self.table.isRowHidden(i) != hidden:
+                self.table.setRowHidden(i, hidden)
+
     def filter_table(self):
-        filter_name_text = self.filter_name.toPlainText()
-        filter_timestamp_text = self.filter_timestamp.toPlainText()
-        filter_machine_text = self.filter_machine.toPlainText()
-        filter_log_level_text = self.filter_log_level.toPlainText()
-        filter_message_text = self.filter_message.toPlainText()
-
-        if all(v is None for v in [filter_name_text, filter_timestamp_text, filter_machine_text, filter_log_level_text, filter_message_text]):
-            return
-
-        for i in range(self.table.rowCount()):
-            name = self.table.item(i, 0).text()
-            timestamp = self.table.item(i, 1).text()
-            machine = self.table.item(i, 2).text()
-            log_level = self.table.item(i, 3).text()
-            message = self.table.item(i, 4).text()
-
-            if filter_name_text not in name or filter_timestamp_text not in timestamp or filter_machine_text not in machine or filter_log_level_text not in log_level or filter_message_text not in message:
-                self.table.setRowHidden(i, True)
-            else:
-                self.table.setRowHidden(i, False)
+        self._apply_filter(range(self.table.rowCount()), self._filters())
 
     def updating(self):
+        """Move the received messages to the table, all at once (once per tick)."""
+        batch = []
         while len(self.log.buffer) > 0:
             A = self.log.buffer.popleft()
-            self.add_data([(A.time_stamp, A.machine, A.component_name, self.log.level2Text(A.log_level), A.log_message)]) 
+            batch.append((A.time_stamp, A.machine, A.component_name, self.log.level2Text(A.log_level), A.log_message))
+        if batch:
+            self.add_data(batch[-self.max_rows:])
 
     def clear_table(self):
         self.table.setRowCount(0)
-                
-    def add_data(self, data):
-        """Add data to the table.
-        
-        data : List[Tuple[str, str, str, str, str]]
-            List of tuples containing timestamp, machine, name, log_level, message.
-        """
-        for i, row in enumerate(data):
-            self.table.insertRow(i)
-            for j, val in enumerate(row):
-                self.table.setItem(i, j, QTableWidgetItem(val))
 
-            if(row[3] == "WARNING"):
-                for column in range(self.table.columnCount()):
-                    self.table.item(i, column).setBackground(QColor(255, 165, 0))
-            elif(row[3] == "ERROR"):
-                for column in range(self.table.columnCount()):
-                    self.table.item(i, column).setBackground(Qt.red)
-            elif(row[3] == "CRITICAL"):
-                for column in range(self.table.columnCount()):
-                    self.table.item(i, column).setBackground(Qt.darkRed)
-                    self.table.item(i, column).setForeground(Qt.white)
-            else:
-                for column in range(self.table.columnCount()):
-                    self.table.item(i, column).setBackground(Qt.green)
-        self.table.resizeColumnToContents(0)
-        self.table.resizeColumnToContents(1)
-        self.table.resizeColumnToContents(2)
-        self.table.resizeColumnToContents(3)
-        self.table.resizeColumnToContents(4)
-        self.filter_table()
-    
+    def add_data(self, data):
+        """Add data to the table (newest first), drop the oldest rows beyond max_rows,
+        then resize the columns and filter the new rows once.
+
+        data : List[Tuple[str, str, str, str, str]]
+            List of tuples containing timestamp, machine, name, log_level, message,
+            oldest first.
+        """
+        self.table.setUpdatesEnabled(False)
+        try:
+            count = len(data)
+            for _ in range(count):
+                self.table.insertRow(0)
+            for i, row in enumerate(reversed(data)):
+                background, foreground = LEVEL_COLORS.get(row[3], DEFAULT_COLOR)
+                for j, val in enumerate(row):
+                    item = QTableWidgetItem(str(val))
+                    item.setBackground(background)
+                    if foreground is not None:
+                        item.setForeground(foreground)
+                    self.table.setItem(i, j, item)
+            if self.table.rowCount() > self.max_rows:
+                self.table.setRowCount(self.max_rows)
+            for column in range(self.table.columnCount()):
+                self.table.resizeColumnToContents(column)
+            self._apply_filter(range(count), self._filters())
+        finally:
+            self.table.setUpdatesEnabled(True)
 
     def button_start_clicked(self):
         # update text
@@ -177,14 +193,31 @@ class TableWidget(QWidget):
         # clear the screen
         self.clear_table()
 
-if __name__=="__main__":
-    app = QApplication(sys.argv)
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""examples:
+  daoLogMonitor.py                          # then press Start (127.0.0.1:5555)
+  daoLogMonitor.py --ip 192.168.1.20 --port 5555
+  daoLogMonitor.py --max-rows 20000
+""")
+    parser.add_argument("--ip", default="127.0.0.1", help="log publisher address shown in the IP box (default: 127.0.0.1)")
+    parser.add_argument("--port", default="5555", help="log publisher port shown in the Port box (default: 5555)")
+    parser.add_argument("--max-rows", type=int, default=5000, help="number of messages kept in the table (default: 5000)")
+    args = parser.parse_args()
+
+    app = QApplication(sys.argv[:1])
     # dao logo in the window's title bar
     logo = os.path.join(os.getenv('DAOROOT', ''), 'data', 'daoLogo.png')
     if os.path.exists(logo):
         app.setWindowIcon(QIcon(logo))
-    table_widget = TableWidget()
+    table_widget = TableWidget(args.ip, args.port, args.max_rows)
     table_widget.show()
-    sys.exit(app.exec_())
+    return app.exec_()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
 
     

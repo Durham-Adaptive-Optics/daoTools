@@ -7,10 +7,17 @@ Fourier Magnitude Display - Real-time display from two shared memories
 Usage:
   daoFFTDisp.py <shmRe> <shmIm> [options]
 
-Examples:
+The counters of both SHMs are polled at --fps (at most 50 Hz) and the
+magnitude is only recomputed and redrawn when one of them changed.
+"""
+
+EXAMPLES = """examples:
   daoFFTDisp.py /tmp/imgRe.im.shm /tmp/imgIm.im.shm
   daoFFTDisp.py /tmp/imgRe.im.shm /tmp/imgIm.im.shm --fps 20 --cmap inferno
+  daoFFTDisp.py /tmp/imgRe.im.shm /tmp/imgIm.im.shm --log --light
 """
+
+FPS_MAX = 50.0  # Hz, the QTimer interval never goes below 20 ms
 
 import os
 import sys
@@ -73,16 +80,19 @@ def make_stylesheet(light):
 
 def parse_args():
     p = argparse.ArgumentParser(
-        description="Real-time Fourier magnitude display from shmRe/shmIm"
+        description=__doc__, epilog=EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("shmRe", help="Shared memory path for real part")
     p.add_argument("shmIm", help="Shared memory path for imaginary part")
-    p.add_argument("--fps", type=float, default=10.0, help="Update rate in Hz")
+    p.add_argument("--fps", type=float, default=10.0, help="Update rate in Hz, at most 50 (default: 10)")
     p.add_argument("--cmap", default="grey", choices=COLORMAPS.keys())
     p.add_argument("--size", type=int, default=600, help="Display size in pixels")
     p.add_argument("--light", action="store_true", help="Light mode")
     p.add_argument("--log", action="store_true", help="Display log10(1 + magnitude)")
-    return p.parse_args()
+    args = p.parse_args()
+    args.fps = min(max(args.fps, 0.1), FPS_MAX)
+    return args
 
 
 def get_magnitude(shm_re, shm_im, use_log=False):
@@ -243,7 +253,8 @@ def main():
     plot.addItem(vline)
 
     cursor_pos = {"x": 0, "y": 0}
-    state = {"frozen": False}
+    # cnt: (Re, Im) counters of the frame on screen; dirty: the cursor moved
+    state = {"frozen": False, "cnt": None, "dirty": False}
 
     def mouse_moved(evt):
         pos = evt[0]
@@ -253,8 +264,10 @@ def main():
             cursor_pos["y"] = int(mp.y())
             vline.setPos(mp.x())
             hline.setPos(mp.y())
+            state["dirty"] = True
 
-    pg.SignalProxy(plot.scene().sigMouseMoved, rateLimit=60, slot=mouse_moved)
+    # keep a reference, a SignalProxy that is garbage collected stops working
+    state["proxy"] = pg.SignalProxy(plot.scene().sigMouseMoved, rateLimit=60, slot=mouse_moved)
 
     def toggle_autoscale(checked):
         min_spin.setEnabled(not checked)
@@ -273,9 +286,16 @@ def main():
     freeze_btn.toggled.connect(toggle_freeze)
     cmap_combo.currentTextChanged.connect(change_cmap)
 
-    def update():
+    def update(force=True):
         if state["frozen"]:
             return
+
+        # timer ticks: nothing new and no cursor move -> no read, no redraw
+        cnt = (shm_re.get_counter(), shm_im.get_counter())
+        if not force and cnt == state["cnt"] and not state["dirty"]:
+            return
+        state["cnt"] = cnt
+        state["dirty"] = False
 
         try:
             data = get_magnitude(shm_re, shm_im, log_cb.isChecked())
@@ -313,7 +333,9 @@ def main():
 
         img_item.setImage(data.T, levels=(vmin, vmax), autoLevels=False)
         colorbar.setLevels((vmin, vmax))
-        colorbar.setLabel(
+        # the vertical colour bar's label is on its axis (ColorBarItem.setLabel
+        # takes an axis name first)
+        colorbar.axis.setLabel(
             "log10(1 + magnitude)" if log_cb.isChecked() else "Magnitude"
         )
 
@@ -331,12 +353,12 @@ def main():
     log_cb.stateChanged.connect(lambda _: update())
     border_cb.stateChanged.connect(lambda _: update())
     autoscale_cb.stateChanged.connect(lambda _: update())
-    min_spin.editingFinished.connect(update)
-    max_spin.editingFinished.connect(update)
+    min_spin.editingFinished.connect(lambda: update())
+    max_spin.editingFinished.connect(lambda: update())
 
     timer = QtCore.QTimer()
-    timer.timeout.connect(update)
-    timer.start(max(1, int(1000 / args.fps)))
+    timer.timeout.connect(lambda: update(force=False))
+    timer.start(max(20, int(1000 / args.fps)))
 
     update()
     win.adjustSize()

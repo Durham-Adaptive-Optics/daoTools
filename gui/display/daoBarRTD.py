@@ -1,14 +1,25 @@
 #!/usr/bin/env python3
+"""
+daoBarRTD.py: matplotlib bar chart of a SHM (flattened)
+
+Press 'q' in the window or close it to quit.
+
+The display is light: the SHM counter (cnt0) is polled at --rate Hz and the
+figure is only redrawn when a new frame was written.
+"""
+
+import argparse
+import sys
+import time
 
 import numpy as np
 import dao
-import getopt
-import sys
-import time
 import matplotlib
 import matplotlib.pyplot as plt
 
 matplotlib.rcParams['image.interpolation'] = 'None'
+
+MAX_RATE = 50.0  # Hz, upper bound of the display refresh
 
 
 def press(event):
@@ -21,28 +32,39 @@ def press(event):
         print('terminating the program')
         sys.exit(0)
 
+
 def winClose(ha):
     '''
     handles window close event, the program is terminated
     '''
-    #print('window closed: ', ha)
     sys.stdout.flush()
     print('terminating the program')
     sys.exit(0)
 
+
+def parseArgs():
+    '''
+    Parse the command line (argparse, -h/--help exit before any SHM is opened)
+    '''
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='''examples:
+  daoBarRTD.py -s /tmp/modes.im.shm
+  daoBarRTD.py --shmimName /tmp/dmCmd.im.shm --rate 5
+''')
+    parser.add_argument('-s', '--shmimName', '--shm', dest='shmimName',
+                        default='test.im.sh', help='SHM to display (default: %(default)s)')
+    parser.add_argument('-r', '--rate', type=float, default=10.0,
+                        help='display refresh in Hz, at most 50 (default: %(default)s)')
+    args = parser.parse_args()
+    args.rate = min(max(args.rate, 0.1), MAX_RATE)
+    return args
+
+
 if __name__ == '__main__':
-    shmimName = 'test.im.sh'
-    try:
-        opts, args = getopt.getopt(sys.argv[1:],"hs:",["help", "shmimName="])
-    except getopt.GetoptError:
-      print('err, usage: daoBarRTD.py -s <shmimName> -a')
-      sys.exit(2)
-    for opt, arg in opts:
-        if opt == '-h':
-            print('daoBarRTD.py -s <shmimName>')
-            sys.exit()
-        elif opt in ("-s", "--shm"):
-            shmimName = str(arg)
+    args = parseArgs()
+    shmimName = args.shmimName
     shm = dao.shm(shmimName)
 
     plt.ion()
@@ -51,7 +73,7 @@ if __name__ == '__main__':
     fig.canvas.mpl_connect('close_event', winClose)
     ax = fig.add_subplot(111)
 
-    data = shm.get_data().flatten()  # Assuming shm.get_data() returns a 1D array
+    data = shm.get_data().flatten()
     bars = ax.bar(np.arange(len(data)), data, color='blue')
     plt.title('press \'q\' to close')
     plt.xlabel('Index')
@@ -59,10 +81,15 @@ if __name__ == '__main__':
     plt.tight_layout()
     plt.show()
 
+    period = 1.0 / args.rate
+    lastCnt = shm.get_counter()
     while True:
-        data = shm.get_data().flatten()
-        for bar, h in zip(bars, data):
-            bar.set_height(h)
-        fig.canvas.draw()
+        cnt = shm.get_counter()
+        if cnt != lastCnt:
+            lastCnt = cnt
+            data = shm.get_data().flatten()
+            for bar, h in zip(bars, data):
+                bar.set_height(h)
+            fig.canvas.draw()
         fig.canvas.flush_events()
-        time.sleep(1/60.)
+        time.sleep(period)

@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
 
 from PyQt5.uic import loadUiType
-import sys, getopt
-from PyQt5 import QtGui
+import sys
 from PyQt5 import QtCore
 from PyQt5.QtWidgets import QApplication
 from PyQt5.QtGui import QIcon
 
 import numpy as np
 import pyqtgraph as pg
-import time
 import dao
 import os
 
@@ -27,20 +25,19 @@ class Main(QMainWindow, Ui_MainWindow):
         self.shmdm2 = dao.shm('/tmp/'+name+'01.im.shm')
         self.shmdm3 = dao.shm('/tmp/'+name+'02.im.shm')
         self.shmdm4 = dao.shm('/tmp/'+name+'03.im.shm')
-        self.map = dao.shm('/tmp/'+mapName+'.im.shm')
-        self.dmMask=self.map.get_data()*0+1;
-        self.dmM = np.copy(self.dmMask).astype(np.float32)
-        self.dm1M = np.copy(self.dmMask).astype(np.float32)
-        self.dm2M = np.copy(self.dmMask).astype(np.float32)
-        self.dm3M = np.copy(self.dmMask).astype(np.float32)
-        self.dm4M = np.copy(self.dmMask).astype(np.float32)
+        # the map only gives the image shape: read its header, no need to open it
+        mapInfo = dao.shm_info('/tmp/'+mapName+'.im.shm')
+        if mapInfo is None:
+            raise SystemExit('/tmp/'+mapName+'.im.shm: missing or not a ready dao SHM')
+        self.dmMask = np.ones(mapInfo['shape'], dtype=mapInfo['dtype'])
+        self.active = self.dmMask == 1
+        # combined stream first, then channels 00..03
+        self.streams = [self.shmdm, self.shmdm1, self.shmdm2, self.shmdm3, self.shmdm4]
+        self.dm_arrays = [self.dmMask.astype(np.float32) for _ in self.streams]
+        self.dmM = self.dm_arrays[0]
         # Get first image
-        print(self.dmMask)
-        self.dmM[self.dmMask == 1] = self.shmdm.get_data()[:,0]
-        self.dm1M[self.dmMask == 1] = self.shmdm1.get_data()[:,0]
-        self.dm2M[self.dmMask == 1] = self.shmdm2.get_data()[:,0]
-        self.dm3M[self.dmMask == 1] = self.shmdm3.get_data()[:,0]
-        self.dm4M[self.dmMask == 1] = self.shmdm4.get_data()[:,0]
+        for stream, data in zip(self.streams, self.dm_arrays):
+            data[self.active] = stream.get_data()[:, 0]
 
         self.vb = pg.ViewBox()
         self.graphicsView.setCentralItem(self.vb)
@@ -72,24 +69,19 @@ class Main(QMainWindow, Ui_MainWindow):
         self.vb4.addItem(self.img4)
         self.vb4.setAspectLocked(True)
 
-        self.img.setImage(self.dmM)
-        self.img1.setImage(self.dm1M)
-        self.img2.setImage(self.dm2M)
-        self.img3.setImage(self.dm3M)
-        self.img4.setImage(self.dm4M)
+        self.images = [self.img, self.img1, self.img2, self.img3, self.img4]
+        for img, data in zip(self.images, self.dm_arrays):
+            img.setImage(data)
 
         self.pushButton.toggle()
         self.pushButton.clicked.connect(self.ResetAll)
-        # save first counter
-        self.imCnt1 = self.shmdm.get_counter()
-        # Create QT timer to update display
+        # last counter seen per stream: only streams whose counter moved are redrawn
+        self.lastCnt = [s.get_counter() for s in self.streams]
+        # Create QT timer to update display (100 ms)
         self.timer  = QtCore.QTimer(self)
-        # Throw event timeout with an interval of 50 milliseconds
-        self.timer.setInterval(100) 
+        self.timer.setInterval(100)
         # each time timer counts done call self.Update
-        self.timer.timeout.connect(self.Update) 
-        # save initial time for frequency disply purpose
-        self.t1=time.time()
+        self.timer.timeout.connect(self.Update)
 
     def Start(self):
         """ Start timer """
@@ -109,45 +101,40 @@ class Main(QMainWindow, Ui_MainWindow):
 
     @QtCore.pyqtSlot()
     def Update(self):
-        """ Update the GUI """
-        # Update the displayed image with the data of the SHM
-        self.dmM[self.dmMask == 1] = self.shmdm.get_data()[:,0]
-        self.dm1M[self.dmMask == 1] = self.shmdm1.get_data()[:,0]
-        self.dm2M[self.dmMask == 1] = self.shmdm2.get_data()[:,0]
-        self.dm3M[self.dmMask == 1] = self.shmdm3.get_data()[:,0]
-        self.dm4M[self.dmMask == 1] = self.shmdm4.get_data()[:,0]
-        self.img.setImage(self.dmM)
-        self.img1.setImage(self.dm1M)
-        self.img2.setImage(self.dm2M)
-        self.img3.setImage(self.dm3M)
-        self.img4.setImage(self.dm4M)
-        self.minLabel.setText(str(np.min(self.dmM)))
-        self.maxLabel.setText(str(np.max(self.dmM)))
+        """Redraw the streams whose counter changed since the last tick."""
+        for i, (stream, data, img) in enumerate(zip(self.streams, self.dm_arrays, self.images)):
+            cnt = stream.get_counter()
+            if cnt == self.lastCnt[i]:
+                continue
+            self.lastCnt[i] = cnt
+            data[self.active] = stream.get_data()[:, 0]
+            img.setImage(data)
+            if i == 0:
+                self.minLabel.setText(str(np.min(self.dmM)))
+                self.maxLabel.setText(str(np.max(self.dmM)))
 
-        # get the counter
-        self.imCnt2 = self.shmdm.get_counter()
-        self.t2=time.time()
-        ellapsedTime = self.t2-self.t1
-        nbImage = self.imCnt2-self.imCnt1
-        self.t1=self.t2
-        self.imCnt1=self.imCnt2
+
+def parse_args(argv=None):
+    """Parse the command line (options kept from the former getopt version)."""
+    import argparse
+    parser = argparse.ArgumentParser(
+        prog='daoDmDispNoMap.py',
+        description='Display a DM combined command and its 4 channels '
+                    '(<name>00..<name>03) without applying an actuator map '
+                    '(the map stream only gives the image shape).',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='examples:\n'
+               '  daoDmDispNoMap.py\n'
+               '  daoDmDispNoMap.py -s dmCmd -m dmMap\n'
+               '  daoDmDispNoMap.py --name dm2Cmd --map dm2Map\n')
+    parser.add_argument('-s', '--name', default='dmCmd', help='DM command stream name (default: dmCmd)')
+    parser.add_argument('-m', '--map', default='dmMap', help='map stream name, gives the shape (default: dmMap)')
+    return parser.parse_args(argv)
+
 
 if __name__ == '__main__':
-    name = 'dmCmd'
-    mapName = 'dmMap'
-    try:
-        opts, args = getopt.getopt(sys.argv[1:],"hs:m:",["help", "name=", "map="])
-    except getopt.GetoptError:
-      print('err, usage: dmDisp.py -s <name> -m <map>')
-      sys.exit(2)
-    for opt, arg in opts:
-        if opt == '-h':
-            print('dmDisp.py -s <name> -m <map>')
-            sys.exit()
-        elif opt in ("-s", "--name"):
-            name = arg
-        elif opt in ("-m", "--map"):
-            mapName = arg
+    args = parse_args()
+    name, mapName = args.name, args.map
 
     app = QApplication([])
     # dao logo in the window's title bar

@@ -10,7 +10,6 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtGui import QIcon
 import numpy as np
 import pyqtgraph as pg
-import time
 import dao
 
 COLORMAPS = {
@@ -155,11 +154,11 @@ class Main(QMainWindow):
 
         self.pushButton.clicked.connect(self.ResetAll)
 
-        self.imCnt1 = self.shmdm.get_counter()
+        # last counter seen per stream: only streams whose counter moved are redrawn
+        self.lastCnt = [None] * len(self.streams)
         self.timer  = QtCore.QTimer(self)
         self.timer.setInterval(100)
         self.timer.timeout.connect(self.Update)
-        self.t1 = time.time()
         self.Update()
 
     def Start(self):
@@ -178,7 +177,7 @@ class Main(QMainWindow):
         cm = make_colormap(name)
         for img in self.images:
             img.setColorMap(cm)
-        self.Update()
+        self.Update(force=True)
 
     def SetImage(self, imgItem, data):
         if self.cmapName in DIVERGING_CMAPS:
@@ -189,25 +188,31 @@ class Main(QMainWindow):
             imgItem.setImage(data)
 
     @QtCore.pyqtSlot()
-    def Update(self):
-        for stream, data, img in zip(self.streams, self.dm_arrays, self.images):
+    def Update(self, force=False):
+        """Redraw the streams whose counter changed since the last tick."""
+        for i, (stream, data, img) in enumerate(zip(self.streams, self.dm_arrays, self.images)):
+            cnt = stream.get_counter()
+            if not force and cnt == self.lastCnt[i]:
+                continue
+            self.lastCnt[i] = cnt
             data[self.active_actuators] = stream.get_data()[:, 0]
             self.SetImage(img, data)
-
-        self.minLabel.setText(str(np.min(self.dmM)))
-        self.maxLabel.setText(str(np.max(self.dmM)))
-
-        self.imCnt2 = self.shmdm.get_counter()
-        self.t2 = time.time()
-        self.t1 = self.t2
-        self.imCnt1 = self.imCnt2
+            if data is self.dmM:                         # the combined command
+                self.minLabel.setText(str(np.min(self.dmM)))
+                self.maxLabel.setText(str(np.max(self.dmM)))
 
 
 def parse_args(argv=None):
     import argparse
 
     parser = argparse.ArgumentParser(
-        description='Display DM channels and the combined command in a three-column grid.')
+        description='Display DM channels and the combined command in a three-column grid.',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='examples:\n'
+               '  daoDmDisp.py\n'
+               '  daoDmDisp.py -s dmCmd -m dmMap\n'
+               '  daoDmDisp.py -s dmCmd -n 6 -l Flat,Loop,Turbulence,Pokes,Offload,Spare\n'
+               '  daoDmDisp.py --light\n')
     parser.add_argument('-s', '--name', default='dmCmd', help='DM stream name')
     parser.add_argument('-m', '--map', default='dmMap', help='actuator map stream name')
     parser.add_argument('-n', '--channels', type=int, default=4,
