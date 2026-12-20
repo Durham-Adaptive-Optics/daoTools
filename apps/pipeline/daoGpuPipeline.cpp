@@ -871,7 +871,7 @@ static int run(const char *configPath, int cpu, int onlyStage, bool stageTimesta
 static void help(const char *argv0)
 {
     printf("usage: %s -c <config.yaml> [-s <stage>] [-C <cpu>] [-T] [-W] [-d <level>] -L\n"
-           "  -h  display this message and exit\n"
+           "  -h, --help  display this message and exit\n"
            "  -c  pipeline configuration (see the header of daoGpuPipeline.cpp)\n"
            "  -s  run only this stage (0 = first), triggered by its input SHM\n"
            "  -C  pin the loop to this CPU core\n"
@@ -880,8 +880,13 @@ static void help(const char *argv0)
            "  -W  wait for the trigger by polling its cnt0, not on a semaphore: about 5 us sooner,\n"
            "      for a CPU core busy all the time (also trigger: {..., wait: spin})\n"
            "  -d  log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n"
-           "  -L  run\n",
-        argv0);
+           "  -L  run\n"
+           "\n"
+           "examples:\n"
+           "  %s -c loop.yaml -L                    # the whole chain, semaphore wait\n"
+           "  %s -c loop.yaml -C 4 -W -T -L         # pinned, spinning, stage timestamps\n"
+           "  %s -c loop.yaml -s 0 -C 5 -L          # only the first stage, in its own process\n",
+        argv0, argv0, argv0, argv0);
 }
 
 int main(int argc, char **argv)
@@ -927,7 +932,7 @@ int main(int argc, char **argv)
         else
         {
             help(argv[0]);
-            return !strcmp(opt, "-h") ? 0 : 2;
+            return daoToolsIsHelp(opt) ? 0 : 2;
         }
     }
     if (!config || !go) {

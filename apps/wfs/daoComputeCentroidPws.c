@@ -64,7 +64,7 @@ static void ShowHelp(void)
 {
     printf("%s of " __DATE__ " at " __TIME__ "\n", sArgv0);
     printf("   arguments:\n");
-    printf("   -h               display this message and exit\n");
+    printf("   -h, --help       display this message and exit\n");
     printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
     printf("   -S               list of SHM (full path separated by space) + nb pixels\n");
     printf("   -s <semNb>       a fixed semaphore to wait on (default: one of its own)\n");
@@ -72,6 +72,9 @@ static void ShowHelp(void)
     printf("   usage:\n");
     printf("   -S <input SHM> <centroid SHM> <ref SHM> <threshold SHM> <pixId SHM> <pixIdMap SHM> <flux SHM> <nbPix> [-s <semNb>] -L\n");
     printf("\n");
+    printf("examples:\n");
+    printf("  %s -S /tmp/wfsImCal.im.shm /tmp/slopes.im.shm /tmp/wfsRef.im.shm /tmp/wfsThreshold.im.shm /tmp/wfsPixId.im.shm /tmp/wfsPixIdMap.im.shm /tmp/wfsFlux.im.shm 2400 -L\n", sArgv0);
+    printf("  %s -s 2 -S /tmp/wfsImCal.im.shm /tmp/slopes.im.shm /tmp/wfsRef.im.shm /tmp/wfsThreshold.im.shm /tmp/wfsPixId.im.shm /tmp/wfsPixIdMap.im.shm /tmp/wfsFlux.im.shm 2400 -L\n", sArgv0);
 }
 
 
@@ -229,11 +232,17 @@ int main(int argc, char **argv)
      **	Fetch the arguments and do what is requested
      */
 {
+    sArgv0 = *argv;
+    if (daoToolsHelpRequested(argc, argv))
+    {                    /* -h / --help: only the help, before RT priority or SHMs */
+        ShowHelp();
+        return 0;
+    }
+
     // r = seteuid(euid_called); //This goes up to maximum privileges
     daoThreadSetRtPriority(NULL, 93); //any number from 0-99; falls back + warns if not permitted
     // r = seteuid(euid_real);//Go back to normal privileges
 
-    sArgv0 = *argv;
     if (argc < 2)
     {                    /* nothing to do: say how */
         ShowHelp();

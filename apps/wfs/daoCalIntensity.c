@@ -67,12 +67,15 @@
      printf("%s of " __DATE__ " at " __TIME__ "\n", sArgv0);
      printf("   Calibrate (bg/ff) + extract + normalize intensity in one pass.\n");
      printf("   arguments:\n");
-     printf("   -h               display this message and exit\n");
+     printf("   -h, --help       display this message and exit\n");
      printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
      printf("   [-s <semNb>]     semaphore on raw SHM (default: one of its own)\n");
      printf("   -S <raw> <ff> <bg> <ref> <validPix> <illumPix> <intensity>\n");
      printf("   -L               start the real-time loop (after the other options)\n");
      printf("\n");
+     printf("examples:\n");
+     printf("  %s -S /tmp/wfsIm.im.shm /tmp/wfsFf.im.shm /tmp/wfsBg.im.shm /tmp/wfsRef.im.shm /tmp/wfsValidPix.im.shm /tmp/wfsIllumPix.im.shm /tmp/wfsSignal.im.shm -L\n", sArgv0);
+     printf("  %s -s 2 -S /tmp/wfsIm.im.shm /tmp/wfsFf.im.shm /tmp/wfsBg.im.shm /tmp/wfsRef.im.shm /tmp/wfsValidPix.im.shm /tmp/wfsIllumPix.im.shm /tmp/wfsSignal.im.shm -L\n", sArgv0);
  }
  
  /*--------------------------------------------------------------------------*/
@@ -256,9 +259,15 @@
  /*==========================================================================*/
  int main(int argc, char **argv)
  {
+     sArgv0 = *argv;
+     if (daoToolsHelpRequested(argc, argv))
+     {                    /* -h / --help: only the help, before RT priority or SHMs */
+         ShowHelp();
+         return 0;
+     }
+
      daoThreadSetRtPriority(NULL, 93);
 
-     sArgv0 = *argv;
      if (argc < 2)
      {                    /* nothing to do: say how */
          ShowHelp();

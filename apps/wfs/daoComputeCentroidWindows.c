@@ -60,7 +60,7 @@ static void ShowHelp(void)
 {
     printf("%s of " __DATE__ " at " __TIME__ "\n", sArgv0);
     printf("   arguments:\n");
-    printf("   -h               display this message and exit\n");
+    printf("   -h, --help       display this message and exit\n");
     printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
     printf("   -m <method>      correlation (default) | correlationNormalized | cog\n");
     printf("   -p <estimator>   max | parabola (correlation default) | barycenter | barycenterThreshold\n");
@@ -84,6 +84,10 @@ static void ShowHelp(void)
     printf("   the top-left corner of rows k*height..; '-' for cog. out: slope x, slope y, flux\n");
     printf("   (3 x windows). correlationNormalized: zero-mean normalised, for an extended object.\n");
     printf("\n");
+    printf("examples:\n");
+    printf("  %s -S /tmp/shImCal.im.shm /tmp/slopes.im.shm /tmp/shWindows.im.shm /tmp/shRefIm.im.shm /tmp/shThreshold.im.shm -L\n", sArgv0);
+    printf("  %s -m correlationNormalized -p parabola -S /tmp/shImCal.im.shm /tmp/slopes.im.shm /tmp/shWindows.im.shm /tmp/shRefIm.im.shm /tmp/shThreshold.im.shm -L\n", sArgv0);
+    printf("  %s -m cog -p barycenterThresholdFraction -t /tmp/shPeakThr.im.shm -S /tmp/shImCal.im.shm /tmp/slopes.im.shm /tmp/shWindows.im.shm - /tmp/shThreshold.im.shm -L\n", sArgv0);
 }
 
 static int realTimeLoop(void)
@@ -244,8 +248,14 @@ static void DecodeArgs(int argc, char **argv)
 /*==========================================================================*/
 int main(int argc, char **argv)
 {
-    daoThreadSetRtPriority(NULL, 93);                       /* falls back + warns if not permitted */
     sArgv0 = *argv;
+    if (daoToolsHelpRequested(argc, argv))
+    {                    /* -h / --help: only the help, before RT priority or SHMs */
+        ShowHelp();
+        return 0;
+    }
+
+    daoThreadSetRtPriority(NULL, 93);                       /* falls back + warns if not permitted */
     if (argc < 2) {
         ShowHelp();
         return 1;

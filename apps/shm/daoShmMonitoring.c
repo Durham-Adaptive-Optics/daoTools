@@ -51,7 +51,9 @@ uid_t suid;
 struct timespec tnow;
 double tlastupdatedouble;
 
-IMAGE *shm;
+/* the display is not real time: at most this many refreshes per second */
+#define MAX_DISPLAY_HZ 20.0
+
 char shmName[DAO_SHM_NAME_LEN];
 float frequency;
 
@@ -75,50 +77,125 @@ static void ShowHelp(void)
 {
     printf("%s of " __DATE__ " at " __TIME__ "\n", sArgv0);
     printf("   arguments:\n");
-    printf("   -h               display this message and exit\n");
+    printf("   -h, --help       display this message and exit\n");
     printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
     printf("   -l str           display str in output\n");
-    printf("   -L <SHM> <Hz>    display the metadata of <SHM>, <Hz> times per second\n");
+    printf("   -L <SHM> <Hz>    display the metadata of <SHM>, <Hz> times per second (at most 20)\n");
+    printf("                    read from its header (daoShmInfo): the SHM is not kept open,\n");
+    printf("                    no semaphore is used; the update rate is from the cnt0 difference\n");
     printf("   usage:\n");
-    printf("   -L /tmp/cam.im.shm 25\n");
+    printf("   -L <SHM> <Hz>\n");
     printf("\n");
+    printf("examples:\n");
+    printf("  %s -L /tmp/camera.im.shm 10\n", sArgv0);
+    printf("  %s -l wfs -L /tmp/shIm.im.shm 2\n", sArgv0);
 }
 /*--------------------------------------------------------------------------*/
-void * displayRealTimeLoop(void *thread_data)
+/* Text for a daoShmInfo status other than DAO_SUCCESS */
+static const char *infoStatusText(int_fast8_t status)
 {
+    if (status == DAO_NOTREADY)
+    {
+        return "missing or not ready (being created?)";
+    }
+    return "not a dao SHM of this layout";
+}
+
+/*--------------------------------------------------------------------------*/
+/* Seconds from a to b */
+static double elapsedSeconds(const struct timespec *a, const struct timespec *b)
+{
+    return (double)(b->tv_sec - a->tv_sec) + 1e-9 * (double)(b->tv_nsec - a->tv_nsec);
+}
+
+/*--------------------------------------------------------------------------*/
+/*
+ * Display loop: reads the SHM header with daoShmInfo at each tick (no mapping,
+ * no semaphore taken from the writer or the readers), and shows the update rate
+ * from the cnt0 difference over at least one second.
+ */
+static void *displayRealTimeLoop(void *thread_data)
+{
+    DAO_SHM_INFO info;
+    int_fast8_t status;
+    struct timespec tRef;
+    struct timespec tNow;
+    uint64_t cnt0Ref = 0;
+    int haveRef = 0;
+    double rate = -1.0;   /* Hz, < 0: not known yet */
+    double dt;
+    long long ns;
+
     daoInfo("ThreadId=%p\n", thread_data);
-    // MAIN LOOP
     daoInfo("ENTERING LOOP\n");
     fflush(stdout);
-    struct timespec t[2];
-    clock_gettime(CLOCK_REALTIME, &t[1]);
-    // the display rate (-L); the ~50 us left for drawing
-    useconds_t pauseTime = (useconds_t)(1e6 / frequency > 50.0 ? 1e6 / frequency - 50.0 : 0.0);
-    // timing emulation there is a small offset of about 50 us...
-    // probalby due to the usleep function... not very accurate.
-    WINDOW * mainwin;
+    // the display rate (-L, at most MAX_DISPLAY_HZ)
+    useconds_t pauseTime = (useconds_t)(1e6 / frequency);
+    WINDOW *mainwin;
     mainwin = initscr();
     /*  Initialize ncurses  */
-    if ( mainwin  == NULL ) 
+    if (mainwin == NULL)
     {
-	    daoError("Error initialising ncurses.\n");
+        daoError("Error initialising ncurses.\n");
         return (void *)DAO_ERROR;
     }
-    while (end==0) 
+    while (end == 0)
     {
         usleep(pauseTime);
-        mvprintw(0, 0, "Shared Memory monitoring: %s/%s.im.shm\n", SHAREDMEMDIR, shm[0].md[0].name);
-        printw("-------------------------------------------------------------------\n"); 
-        //printw("pointer     %p\n", shm[0].array); 
-        printw("naxis       %d\n", shm[0].md[0].naxis); 
-        printw("size        %d, %d, %d\n", shm[0].md[0].size[0], shm[0].md[0].size[1], shm[0].md[0].size[2]); 
-        printw("nelement    %ld\n", shm[0].md[0].nelement); 
-        printw("atype       %d\n", shm[0].md[0].atype); 
-        printw("cnt0        %ld\n", shm[0].md[0].cnt0); 
-        printw("cnt1        %ld\n", shm[0].md[0].cnt1); 
-        printw("cnt2        %ld\n", shm[0].md[0].cnt2);
-        printw("timestamp   %ld.%09ld\n", (long)shm[0].md[0].atime.ts.tv_sec, (long)shm[0].md[0].atime.ts.tv_nsec);
-        printw("-------------------------------------------------------------------\n"); 
+        status = daoShmInfo(shmName, &info);
+        clock_gettime(CLOCK_MONOTONIC, &tNow);
+        mvprintw(0, 0, "Shared Memory monitoring: %s\n", shmName);
+        printw("-------------------------------------------------------------------\n");
+        if (status != DAO_SUCCESS)
+        {
+            printw("%s\n", infoStatusText(status));
+            clrtobot();
+            refresh();
+            haveRef = 0;
+            rate = -1.0;
+            continue;
+        }
+        if (!haveRef || info.cnt0 < cnt0Ref)
+        {
+            /* first read, or the SHM was recreated: start counting again */
+            cnt0Ref = info.cnt0;
+            tRef = tNow;
+            haveRef = 1;
+            rate = -1.0;
+        }
+        else
+        {
+            dt = elapsedSeconds(&tRef, &tNow);
+            if (dt >= 1.0)
+            {
+                rate = (double)(info.cnt0 - cnt0Ref) / dt;
+                cnt0Ref = info.cnt0;
+                tRef = tNow;
+            }
+        }
+        ns = (long long)info.atime_ns;
+        printw("name        %s\n", info.name);
+        printw("naxis       %d\n", info.naxis);
+        printw("size        %u, %u, %u\n", info.size[0], info.size[1], info.size[2]);
+        printw("nelement    %llu\n", (unsigned long long)info.nelement);
+        printw("atype       %d\n", info.atype);
+        printw("fifo        %u (newest %u)\n", info.fifo_size, info.fifo_last_written);
+        printw("gpu         %s\n", info.gpu ? "yes" : "no");
+        printw("semaphores  %u\n", info.nsem);
+        printw("cnt0        %llu\n", (unsigned long long)info.cnt0);
+        printw("cnt1        %llu\n", (unsigned long long)info.cnt1);
+        printw("cnt2        %llu\n", (unsigned long long)info.cnt2);
+        printw("timestamp   %lld.%09lld\n", ns / 1000000000LL, ns % 1000000000LL);
+        if (rate < 0.0)
+        {
+            printw("rate        (measuring)\n");
+        }
+        else
+        {
+            printw("rate        %.1f Hz\n", rate);
+        }
+        printw("-------------------------------------------------------------------\n");
+        clrtobot();
         refresh();
     }
     endwin();
@@ -128,27 +205,12 @@ void * displayRealTimeLoop(void *thread_data)
 
     return DAO_SUCCESS;
 }
-    
+
 /*--------------------------------------------------------------------------*/
 static int realTimeLoop()
 {
-    int status;
     // register interrupt signal to terminate the main loop
     daoToolsOnExitSignals(endme);   // Ctrl+C, kill, tmux kill-session
-
-    shm = (IMAGE*) malloc(sizeof(IMAGE));
-    daoToolsShmOpen(shmName, &shm[0]);
-
-    clock_t launch, done;
-    double diff;
-    launch=clock();
-    status=1; 
-    usleep(1000);
-    done=clock();
-    diff = (double)(done - launch) / CLOCKS_PER_SEC;
-    daoInfo("\n%ld, %ld, %ld\n",done, launch, CLOCKS_PER_SEC);
-    daoInfo("SHM monitoring init status = %d, init time=%.3f\n", status, diff);
-    fflush(stdout);
 
     int camThreadVal=0;
     camThreadVal = daoThreadCreate(&controllerThread, NULL, displayRealTimeLoop, (void *)&threadIdCtrl);
@@ -158,7 +220,6 @@ static int realTimeLoop()
         return DAO_ERROR;
     }
     daoThreadJoin(controllerThread, NULL);
-    daoToolsShmRelease(&shm);
     return DAO_SUCCESS;
 }
 
@@ -207,6 +268,11 @@ static void DecodeArgs(int argc, char **argv)
                             daoError("-L: the display rate must be positive\n");
                             exit(2);
                         }
+                        if (frequency > MAX_DISPLAY_HZ)
+                        {
+                            daoWarning("-L: %g Hz, displaying at %g Hz (the most)\n", frequency, MAX_DISPLAY_HZ);
+                            frequency = MAX_DISPLAY_HZ;
+                        }
                         daoInfo("%s \n", shmName);
                         daoInfo("%f \n", frequency);
                         if (realTimeLoop() != 0)         /* could not start, or failed (see above) */
@@ -229,11 +295,15 @@ int main(int argc, char **argv)
      **	Fetch the arguments and do what is requested
      */
 {
-    // r = seteuid(euid_called); //This goes up to maximum privileges
-    daoThreadSetRtPriority(NULL, 93); //any number from 0-99; falls back + warns if not permitted
-    // r = seteuid(euid_real);//Go back to normal privileges
-
     sArgv0 = *argv;
+    if (daoToolsHelpRequested(argc, argv))
+    {                    /* -h / --help: only the help, before RT priority or SHMs */
+        ShowHelp();
+        return 0;
+    }
+
+    // not real time: a display, normal priority (no RT priority taken from the loop)
+
     if (argc < 2)
     {                    /* nothing to do: say how */
         ShowHelp();

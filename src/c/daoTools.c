@@ -183,9 +183,46 @@ void daoToolsShmOpen(const char* name, IMAGE* image) {
         exit(EXIT_FAILURE);
     }
     if (daoShmOpen(name, image) != DAO_SUCCESS) {
-        daoError("Cannot open SHM %s\n", name);
+        DAO_SHM_INFO info;
+        int_fast8_t why = daoShmInfo(name, &info);
+        if (why == DAO_NOTREADY)
+        {
+            daoError("Cannot open SHM %s: the file is missing or not ready (still being created?)\n", name);
+        }
+        else if (why == DAO_ERROR)
+        {
+            daoError("Cannot open SHM %s: not a dao SHM of this layout (made by another dao version?)\n", name);
+        }
+        else
+        {
+            daoError("Cannot open SHM %s\n", name);
+        }
         exit(EXIT_FAILURE);
     }
+}
+
+/* 1 if arg is "-h" or "--help" */
+int daoToolsIsHelp(const char* arg)
+{
+    if (arg == NULL)
+    {
+        return 0;
+    }
+    return strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0;
+}
+
+/* 1 if any argument after the program name is "-h" or "--help" */
+int daoToolsHelpRequested(int argc, char** argv)
+{
+    int i;
+    for (i = 1; i < argc; i++)
+    {
+        if (daoToolsIsHelp(argv[i]))
+        {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 const char* daoToolsArgValue(int* argc, char*** argv, const char* opt)

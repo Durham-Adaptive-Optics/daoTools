@@ -70,6 +70,17 @@ void daoToolsArgName(char* dst, size_t size, const char* arg);
  */
 void daoToolsShmOpen(const char* name, IMAGE* image);
 
+/**
+ * @brief 1 if arg asks for the help ("-h" or "--help"), 0 otherwise (NULL included).
+ */
+int daoToolsIsHelp(const char *arg);
+
+/**
+ * @brief 1 if any of argv[1..argc-1] is "-h" or "--help": main checks it first, so
+ * `prog -h` prints the help and exits before any RT priority, SHM or semaphore.
+ */
+int daoToolsHelpRequested(int argc, char **argv);
+
 /*
  * Command line of the apps. In DecodeArgs, `while (argc-- > 0) { str = *argv++; ...`,
  * an option takes its values with these: each takes the next argument, or exits

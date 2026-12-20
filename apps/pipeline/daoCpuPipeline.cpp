@@ -1210,7 +1210,7 @@ static int run(const char *configPath, int cpu, bool spin, int blasThreads, bool
 static void help(const char *argv0)
 {
     printf("usage: %s -c <config.yaml> [-C <cpu>] [-W] [-w <cpus>] [-N <n>] [-p] [-d <level>] -L\n"
-           "  -h  display this message and exit\n"
+           "  -h, --help  display this message and exit\n"
            "  -c  pipeline configuration (see the header of daoCpuPipeline.cpp);\n"
            "      plugins: CPU stage plugins (daoCpuStages.h)\n"
            "  -C  pin the loop thread to this CPU core\n"
@@ -1222,8 +1222,14 @@ static void help(const char *argv0)
            "      (its threads are real time too and spin between calls: give them cores of their own)\n"
            "  -p  print the time of each stage every second\n"
            "  -d  log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n"
-           "  -L  run\n",
-        argv0);
+           "  -L  run\n"
+           "\n"
+           "examples:\n"
+           "  %s -c loop.yaml -L                    # semaphore wait\n"
+           "  %s -c loop.yaml -C 4 -W -L            # pinned, spinning on the trigger's cnt0\n"
+           "  %s -c loop.yaml -C 2 -W -w 4,6,8,10 -L  # also workers on 4 cores\n"
+           "  %s -c loop.yaml -p -d 1 -L            # also the time of each stage, every second\n",
+        argv0, argv0, argv0, argv0, argv0);
 }
 
 int main(int argc, char **argv)
@@ -1273,7 +1279,7 @@ int main(int argc, char **argv)
         else
         {
             help(argv[0]);
-            return !strcmp(opt, "-h") ? 0 : 2;
+            return daoToolsIsHelp(opt) ? 0 : 2;
         }
     }
     if (!config || !go) {

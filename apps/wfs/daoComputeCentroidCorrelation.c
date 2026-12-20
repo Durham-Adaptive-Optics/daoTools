@@ -74,7 +74,7 @@ static void ShowHelp(void)
 {
     printf("%s of " __DATE__ " at " __TIME__ "\n", sArgv0);
     printf("   arguments:\n");
-    printf("   -h               display this message and exit\n");
+    printf("   -h, --help       display this message and exit\n");
     printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
     printf("   -S               list of SHM (full path separated by space)\n");
     printf("   -s <semNb>       a fixed semaphore to wait on (default: one of its own)\n");
@@ -100,9 +100,11 @@ static void ShowHelp(void)
     printf("   This runs strictly after the centroid SHM is published, off the\n");
     printf("   critical path, and mirrors the updated reference back into the ref\n");
     printf("   image SHM. Disabled (alpha=0) by default: known to be less stable\n");
-    printf("   than the plain reference in bad seeing with high loop gain -- see\n");
-    printf("   pcpbStart's notes on daoComputeCentroidCorrelation(FFT) stability.\n");
+    printf("   than the plain reference in bad seeing with high loop gain.\n");
     printf("\n");
+    printf("examples:\n");
+    printf("  %s -S /tmp/shImCal.im.shm /tmp/slopes.im.shm /tmp/shCentres.im.shm /tmp/shRefIm.im.shm /tmp/shThreshold.im.shm 16 64 3 -L\n", sArgv0);
+    printf("  %s -a 0.01 -f /tmp/shMinFlux.im.shm -S /tmp/shImCal.im.shm /tmp/slopes.im.shm /tmp/shCentres.im.shm /tmp/shRefIm.im.shm /tmp/shThreshold.im.shm 16 64 3 -L\n", sArgv0);
 }
 
 
@@ -299,11 +301,17 @@ int main(int argc, char **argv)
      **	Fetch the arguments and do what is requested
      */
 {
+    sArgv0 = *argv;
+    if (daoToolsHelpRequested(argc, argv))
+    {                    /* -h / --help: only the help, before RT priority or SHMs */
+        ShowHelp();
+        return 0;
+    }
+
     // r = seteuid(euid_called); //This goes up to maximum privileges
     daoThreadSetRtPriority(NULL, 93); //any number from 0-99; falls back + warns if not permitted
     // r = seteuid(euid_real);//Go back to normal privileges
 
-    sArgv0 = *argv;
     if (argc < 2)
     {                    /* nothing to do: say how */
         ShowHelp();

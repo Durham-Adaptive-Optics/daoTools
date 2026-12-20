@@ -2,7 +2,7 @@
   DAO project
   s.cetre
 
-  daoShmConcatenate2.c
+  daoShmConcatenate.c
   Concatenate 2 input SHMs into one output SHM:
       out = [in1][in2]  (flat concatenate)
 
@@ -12,9 +12,9 @@
     - -m 2: finalize only when in2 updates
 
   Usage:
-    daoShmConcatenate2 -S <outShm> <in1Shm> <in2Shm> -L
-    daoShmConcatenate2 -m 1 -S <outShm> <in1Shm> <in2Shm> -L
-    daoShmConcatenate2 -m 2 -S <outShm> <in1Shm> <in2Shm> -L
+    daoShmConcatenate -S <outShm> <in1Shm> <in2Shm> -L
+    daoShmConcatenate -m 1 -S <outShm> <in1Shm> <in2Shm> -L
+    daoShmConcatenate -m 2 -S <outShm> <in1Shm> <in2Shm> -L
  *****************************************************************************/
 
 /*==========================================================================*/
@@ -82,7 +82,7 @@ static void ShowHelp(void)
 {
     printf("%s of " __DATE__ " at " __TIME__ "\n", sArgv0);
     printf("arguments:\n");
-    printf("   -h               display this message and exit\n");
+    printf("   -h, --help       display this message and exit\n");
     printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
     printf("  -m <1|2>         master channel: finalize only when shm1 or shm2 updates\n");
     printf("                   if not provided: finalize on ANY input update\n");
@@ -90,9 +90,9 @@ static void ShowHelp(void)
     printf("   -L               start the real-time loop (after the other options)\n");
     printf("\n");
     printf("examples:\n");
-    printf("  %s -S /tmp/out.im.shm /tmp/in1.im.shm /tmp/in2.im.shm -L\n", sArgv0);
+    printf("  %s -S /tmp/slopes.im.shm /tmp/slopesX.im.shm /tmp/slopesY.im.shm -L\n", sArgv0);
     printf("  %s -m 1 -S /tmp/out.im.shm /tmp/in1.im.shm /tmp/in2.im.shm -L\n", sArgv0);
-    printf("  %s -m 2 -S /tmp/out.im.shm /tmp/in1.im.shm /tmp/in2.im.shm -L\n", sArgv0);
+    printf("  %s -d 1 -m 2 -S /tmp/out.im.shm /tmp/in1.im.shm /tmp/in2.im.shm -L\n", sArgv0);
 }
 
 /*==========================================================================*/
@@ -304,7 +304,7 @@ static void DecodeArgs(int argc, char **argv)
                 break;
 
             case 'L':
-                daoInfo("SHM Concatenate2 real-time loop\n");
+                daoInfo("SHM Concatenate real-time loop\n");
                 if (prepRealTime() == DAO_ERROR)
                     exit(2);
                 break;
@@ -321,6 +321,11 @@ static void DecodeArgs(int argc, char **argv)
 int main(int argc, char **argv)
 {
     sArgv0 = (argc > 0) ? argv[0] : (char *)"program";
+    if (daoToolsHelpRequested(argc, argv))
+    {                    /* -h / --help: only the help, before RT priority or SHMs */
+        ShowHelp();
+        return 0;
+    }
     if (argc < 2)
     {                    /* nothing to do: say how */
         ShowHelp();
