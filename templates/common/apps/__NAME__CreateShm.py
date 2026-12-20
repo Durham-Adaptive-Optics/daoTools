@@ -26,8 +26,14 @@ from __NAME__Paths import load_config, shm
 NB_DM_CHANNELS = 4
 
 
+EXAMPLES = """examples:
+  __NAME__CreateShm.py                  every SHM on the host
+  CUDA_VISIBLE_DEVICES=0 __NAME__CreateShm.py --gpu 0   the real-time SHMs on the GPU
+"""
+
+
 def main():
-    ap = argparse.ArgumentParser(description=__doc__,
+    ap = argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--gpu', type=int, default=None,
                     help='create the stage-to-stage SHMs on this CUDA device')

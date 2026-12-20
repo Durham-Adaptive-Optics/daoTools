@@ -25,8 +25,15 @@ from __NAME__Paths import calib, load_config, shm
 PATH = calib('ValidSuba')
 
 
+EXAMPLES = """examples:
+  __NAME__ValidPix.py --show            print the mask, save nothing
+  __NAME__ValidPix.py --threshold 0.3   more sub-apertures (saved, next __NAME__Start)
+  __NAME__ValidPix.py --reset           back to the configuration's circular pupil
+"""
+
+
 def main():
-    ap = argparse.ArgumentParser(description=__doc__,
+    ap = argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('-n', '--nframes', type=int, default=100)
     ap.add_argument('--threshold', type=float, default=0.5,

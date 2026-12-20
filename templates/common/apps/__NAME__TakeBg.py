@@ -5,7 +5,7 @@ __NAME__TakeBg.py {wfs|sci} [nframes] — average N frames into the background S
 Writes the running progress (0-100) into __NAME__WfsBgPercent / __NAME__SciBgPercent
 so a GUI can show it.
 """
-import sys
+import argparse
 
 import dao
 import numpy as np
@@ -17,10 +17,19 @@ TARGETS = {
             '/tmp/__NAME__SciBgPercent.im.shm'),
 }
 
+EXAMPLES = """examples:
+  __NAME__TakeBg.py                  the WFS background, 100 frames (light off first)
+  __NAME__TakeBg.py sci 500          the science camera's, 500 frames
+"""
+
 
 def main():
-    which = sys.argv[1] if len(sys.argv) > 1 else 'wfs'
-    n = int(sys.argv[2]) if len(sys.argv) > 2 else 100
+    ap = argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('which', nargs='?', choices=tuple(TARGETS), default='wfs', help='the camera (default wfs)')
+    ap.add_argument('nframes', nargs='?', type=int, default=100, help='frames averaged (default 100)')
+    args = ap.parse_args()
+    which, n = args.which, args.nframes
     src_p, dst_p, prog_p = TARGETS[which]
     src, dst, prog = dao.shm(src_p), dao.shm(dst_p), dao.shm(prog_p)
 

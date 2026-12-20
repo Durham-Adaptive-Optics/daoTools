@@ -6,6 +6,7 @@ It does not shell the calibration out to a terminal / tmux: "Run Calibration" ca
 __NAME__Calibrate.py's calibrate() directly in a worker thread and shows
 progress here. "Compute CM" and, for a pyramid, "Modulate" run the small generic apps.
 """
+import argparse
 import os
 import signal
 import subprocess
@@ -189,7 +190,16 @@ class CalibrateCtrl(QMainWindow):
         self.mod_proc = None
 
 
+EXAMPLES = """examples:
+  __NAME__CalibrateCtrl.py        the calibration panel (the pipeline and a WFS source
+                                  running: __NAME__Start)
+  __NAME__Calibrate.py --amp 0.05 the same measurement from the command line
+"""
+
+
 def main():
+    argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
+                            formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     app = QApplication(sys.argv)
     from daoAoWidgets import set_dao_icon
     set_dao_icon(app)

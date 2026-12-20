@@ -20,8 +20,15 @@ from __NAME__Calibrate import write_cm
 from __NAME__Paths import load_npy, shm
 
 
+EXAMPLES = """examples:
+  __NAME__ComputeCM.py                  the saved interaction matrix inverted again
+  __NAME__ComputeCM.py --svd 1e-2       another cut-off
+  __NAME__ComputeCM.py -n 50            only the first 50 modes
+"""
+
+
 def main():
-    ap = argparse.ArgumentParser(description=__doc__,
+    ap = argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--svd', type=float, default=1e-3, help='pinv cut-off (relative)')
     ap.add_argument('-n', '--nmodes', type=int, help='keep only the first N modes')

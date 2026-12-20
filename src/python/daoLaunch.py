@@ -128,11 +128,19 @@ def send_commands(commands, user=None, machine=None, timeout=0.1):
             log.debug(command)
             process.stdin.write(command.encode() + b'\n')
             process.stdin.flush()
-            start = time.time()
-            while process.poll() is None and time.time() - start < timeout:
-                r, w, x = select.select([process.stdout], [], [], 0)
+            # wait in select (no busy loop) for output, until the process ends or the
+            # timeout runs out
+            deadline = time.monotonic() + timeout
+            while process.poll() is None:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                r, w, x = select.select([process.stdout], [], [], left)
                 if r:
-                    output += process.stdout.readline().decode()
+                    line = process.stdout.readline()
+                    if not line:                      # end of file: the process is ending
+                        break
+                    output += line.decode()
 
         process.stdin.close()
         process.stdout.close()

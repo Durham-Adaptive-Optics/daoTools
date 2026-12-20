@@ -6,6 +6,10 @@
 #   (none)   the launchpad, detached from this terminal (it stays when the terminal closes)
 #   -f       in the foreground: its messages in this terminal
 #   -h       this help
+#
+# examples:
+#   __NAME__        open the launchpad and give the terminal back
+#   __NAME__ -f     the launchpad with its messages here (Ctrl-C closes it)
 
 case "${1:-}" in
     -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
