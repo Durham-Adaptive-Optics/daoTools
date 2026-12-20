@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
+"""Turbulence simulator: writes Kolmogorov phase screens, moved by the wind
+and projected on the valid DM actuators, into a DM command SHM every dt
+seconds. The actuator map is read from /tmp/dm241Map.im.shm (1 = valid). The
+sequence of <period> seconds is replayed in a loop; Ctrl-C zeroes the DM SHM
+and exits. Runs with nice 10.
 
-import sys, getopt
+examples:
+  daoTurbulenceSimulator.py
+  daoTurbulenceSimulator.py -f /tmp/dm.im.shm -d 10 -r 0.15 -s 15 -o 30
+  daoTurbulenceSimulator.py --fileShm /tmp/dmTurb.im.shm --timeDelta 0.01 --period 60
+"""
+
+import argparse
+import sys
 import numpy as np
-import astropy.io.fits as pf
 import time
-import datetime
-from scipy import signal 
-import matplotlib.pyplot as plt
 from math import gamma
-
-import dao
-
-import os
-os.nice(10)
 
 # Function to provide simulated turbulence to apply to the
 # DM.  Output is in the form of DM commands.
@@ -55,7 +58,9 @@ def applyTub(shm, shmMap, nAct, D, r0, wS, wD, dt, T):
 
     Z_DM = np.zeros([nAct,nAct])
     pup = pupil(nAct)==1
-    
+    # valid actuators of the DM map, computed once
+    mapMask = shmMap.get_data().flatten() == 1
+
     #plt.ion()
     for n in range(0,nTimes):
         # Shift due to wind
@@ -72,7 +77,7 @@ def applyTub(shm, shmMap, nAct, D, r0, wS, wD, dt, T):
         # purposes, remove for live use)
         Z_DM[pup] = Z_coefs 
 
-        shm.set_data(Z_DM.astype(np.float32).flatten()[shmMap.get_data().flatten()==1])
+        shm.set_data(Z_DM.astype(np.float32).flatten()[mapMask])
         time.sleep(dt)
 
         #plt.imshow(Z_DM)
@@ -186,50 +191,49 @@ def pupil(N):
 
 
 
-if __name__ == '__main__':
+def main(argv=None):
+    """Parse the command line and run the simulator until Ctrl-C."""
+    parser = argparse.ArgumentParser(
+        description=__doc__[:__doc__.index("examples:")].strip(),
+        epilog=__doc__[__doc__.index("examples:"):],
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("-f", "--fileShm", default="/tmp/dm.im.shm",
+                        help="DM command SHM to write (default: %(default)s)")
+    parser.add_argument("-d", "--diameter", type=float, default=10,
+                        help="telescope diameter in m (default: %(default)s)")
+    parser.add_argument("-r", "--r0", type=float, default=0.1,
+                        help="Fried parameter at 500 nm in m (default: %(default)s)")
+    parser.add_argument("-s", "--speed", type=float, default=10,
+                        help="wind speed in m/s (default: %(default)s)")
+    parser.add_argument("-o", "--orientation", type=float, default=-45,
+                        help="wind direction in deg, 0 = x (default: %(default)s)")
+    parser.add_argument("-t", "--timeDelta", type=float, default=0.005,
+                        help="time step between DM updates in s (default: %(default)s)")
+    parser.add_argument("-p", "--period", type=float, default=100,
+                        help="duration of the sequence before it restarts in s "
+                             "(default: %(default)s)")
+    args = parser.parse_args(argv)
+
+    import os
+    import dao
+    os.nice(10)
     print('Turbulence Simulator Tool')
-    
-    shmName = '/tmp/dm.im.shm'
+
     shmMapName = '/tmp/dm241Map.im.shm'
-    diameter = 10 # m
-    r0 = 0.1 # m
-    wSpeed = 10 # m/s
-    wDirection = -45 # deg
-    dt = 0.005 # s
-    period = 100 # total time period
 
-    try:
-        opts, args = getopt.getopt(sys.argv[1:],"hf:d:r:s:o:t:p",["help", "fileShm=", "diameter=", "r0=", "speed=", "orientation=", "timeDelta=", "period="])
-    except getopt.GetoptError:
-      print('err, usage: daoTurbulenceSimulator.py -f <file Shm> -d <diameter> -r <r0> -s <speed> -o <orientation> -t <dt> -p <period>')
-      sys.exit(2)
-    for opt, arg in opts:
-        if opt == '-h':
-            print('daoTurbulenceSimulator.py -f <file Shm> -d <diameter> -r <r0> -s <speed> -o <orientation> -t <dt> -p <period>')
-            sys.exit()
-        elif opt in ("-f", "--fileShm"):
-            shmName = str(arg)
-        elif opt in ("-d", "--diameter"):
-            diameter = float(arg)
-        elif opt in ("-r", "--r0"):
-            r0 = float(arg)
-        elif opt in ("-s", "--speed"):
-            wSpeed = float(arg)
-        elif opt in ("-o", "--orientation"):
-            wDirection = float(arg)
-        elif opt in ("-t", "--timeDelta"):
-            dt = float(arg)
-        elif opt in ("-p", "--period"):
-            period = float(arg)
-
-    shm = dao.shm(shmName)       
-    shmMap = dao.shm(shmMapName)       
+    shm = dao.shm(args.fileShm)
+    shmMap = dao.shm(shmMapName)
     # Get number of actuator
     nAct = shmMap.get_data().shape[0]
 
     try:
         while 1:
-            applyTub(shm, shmMap, nAct, diameter, r0, wSpeed, wDirection, dt, period)
+            applyTub(shm, shmMap, nAct, args.diameter, args.r0, args.speed,
+                     args.orientation, args.timeDelta, args.period)
     except KeyboardInterrupt:
         shm.set_data(0*shm.get_data())
+    return 0
 
+
+if __name__ == '__main__':
+    sys.exit(main())

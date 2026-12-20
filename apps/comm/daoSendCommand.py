@@ -1,10 +1,24 @@
 #!/usr/bin/env python3
+"""Send a command to a DAO component (daoComponent) over its ZeroMQ command
+interface and log the reply.
 
-import sys
-import time
-from daoLog import daoLog
+commands:
+  EXEC           state change: Init, Stop, Enable, Disable, Run, Idle, Recover
+  SETUP, UPDATE  not implemented
+  PING           return the PID if alive
+  STATE          return the state
+  SET_LOG_LEVEL  TRACE, DEBUG, INFO, WARNING, ERROR, FATAL
+  QUERY          query the value of a variable
+  DUMP           call the component user_dump
+  OTHER          call the component user_process_other(string)
+
+examples:
+  daoSendCommand.py -p 5555 -c PING
+  daoSendCommand.py -i 192.168.1.10 -p 5555 -c EXEC -a Run
+  daoSendCommand.py -p 5555 -c SET_LOG_LEVEL -a DEBUG
+  daoSendCommand.py -p 5555 -c QUERY -a input_file
+"""
 import logging
-from daoCommandIfce import daoCommandIfce
 import argparse
 
 
@@ -20,33 +34,34 @@ import argparse
 # OTHER - calls def user_process_other(self, string): to be overloaded if required
 
 if __name__=="__main__":
-    logger = daoLog(__name__)
-    log = logging.getLogger(__name__)
-    log.setLevel(logging.TRACE)
-
-    parser = argparse.ArgumentParser(description='daoSendCommand')
-    # ip = sys.argv[1]
-    # port = int(sys.argv[2])
-    # Command = sys.argv[3]
-    # payload = sys.argv[4]
+    parser = argparse.ArgumentParser(
+        description=__doc__[:__doc__.index("examples:")].strip(),
+        epilog=__doc__[__doc__.index("examples:"):],
+        formatter_class=argparse.RawDescriptionHelpFormatter)
 
     parser.add_argument('-i', '--ip',
                         dest='ip',
                         default='127.0.0.1',
-                        help='the ip to send command') 
+                        help='IP address of the component (default: %(default)s)') 
     parser.add_argument('-p', '--port',
                         dest='port',
                         default='5555',
-                        help='Port to listen on')
+                        help='command port of the component (default: %(default)s)')
     parser.add_argument('-c', '--command',
                         dest='command',
                         default='PING',
-                        help='Command to send')
+                        help='command to send (default: %(default)s)')
     parser.add_argument('-a','--args',  dest = 'args', help='Additional arguments')
 
     # Parse the arguments
     args = parser.parse_args()
-    
+
+    from daoLog import daoLog
+    from daoCommandIfce import daoCommandIfce
+    logger = daoLog(__name__)
+    log = logging.getLogger(__name__)
+    log.setLevel(logging.TRACE)
+
     # Access the argument values
     ip = args.ip
     port = args.port

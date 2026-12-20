@@ -1,45 +1,53 @@
 #!/usr/bin/env python3
+"""Build the look-up table used by daoComputeCentroidsSlow.py: the square
+image of the image SHM is split into nbSuba x nbSuba sub-apertures of
+floor(size/nbSuba) pixels; row k of the LUT holds the flat pixel indexes of
+sub-aperture k. The LUT SHM (uint32, nbSuba^2 x subaSize^2) is created.
 
-import numpy as np
-import daoShm
-import getopt
+examples:
+  daoPrepCentroidLut.py -i /tmp/cam.im.shm -n 10 -l /tmp/lut.im.shm
+  daoPrepCentroidLut.py --imShm /tmp/shwfs.im.shm --nbSuba 20 --lutShm /tmp/shLut.im.shm
+"""
+
+import argparse
 import sys
-import time
 
 
-if __name__ == '__main__':
-    imShmName = '/tmp/image.im.sh'
-    imShmName = '/tmp/lut.im.sh'
-    nbSuba = 1
-    try:
-        opts, args = getopt.getopt(sys.argv[1:],"hi:n:l:",["help", "imShm=", "nbSuba=", "lutShm"])
-    except getopt.GetoptError:
-      print('err, usage: daoPrepCentroidLut.py -i <imShm> -n <nbSuba> -l <lutShm>')
-      sys.exit(2)
-    for opt, arg in opts:
-        if opt == '-h':
-            print('daoPrepCentroidLut.py -i <imShm> -n <nbSuba> -l <lutShm>')
-            sys.exit()
-        elif opt in ("-i", "--imShm"):
-            imShmName = str(arg)
-        elif opt in ("-n", "--nbSuba"):
-            nbSuba = int(arg)
-        elif opt in ("-l", "--lutShm"):
-            lutShmName = str(arg)
+def main(argv=None):
+    """Parse the command line and create the LUT SHM."""
+    parser = argparse.ArgumentParser(
+        description=__doc__[:__doc__.index("examples:")].strip(),
+        epilog=__doc__[__doc__.index("examples:"):],
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("-i", "--imShm", default="/tmp/image.im.sh",
+                        help="image SHM giving the detector size (default: %(default)s)")
+    parser.add_argument("-n", "--nbSuba", type=int, default=1,
+                        help="number of sub-apertures across (default: %(default)s)")
+    parser.add_argument("-l", "--lutShm", default="/tmp/lut.im.sh",
+                        help="LUT SHM to create (default: %(default)s)")
+    args = parser.parse_args(argv)
 
-    imShm = daoShm.shm(imShmName)
+    import numpy as np
+    import daoShm
+
+    nbSuba = args.nbSuba
+    imShm = daoShm.shm(args.imShm)
 
     detSize = imShm.get_data().shape[0]
     maxSubaSize = int(np.floor(detSize/nbSuba))
 
-    lut = np.linspace(0, detSize**2-1, detSize**2).reshape((detSize,detSize))
+    lut = np.linspace(0, detSize**2-1, detSize**2).reshape((detSize, detSize))
     lutMat = np.zeros((nbSuba**2, maxSubaSize**2)).astype(np.uint32)
 
-    k=1
-    for i in np.linspace(0,detSize-maxSubaSize, nbSuba).astype(np.int32):
-        for j in np.linspace(0,detSize-maxSubaSize, nbSuba).astype(np.int32):
-            #print("suba %d = [%d:%d, %d:%d]" %(k, i,i+maxSubaSize,j,j+maxSubaSize))
-            lutMat[k-1,:] = lut[i:i+maxSubaSize, j:j+maxSubaSize].flatten().astype(np.uint32)
-            k+=1
-    
-    lutShm = daoShm.shm(lutShmName, lutMat)
+    k = 1
+    for i in np.linspace(0, detSize-maxSubaSize, nbSuba).astype(np.int32):
+        for j in np.linspace(0, detSize-maxSubaSize, nbSuba).astype(np.int32):
+            lutMat[k-1, :] = lut[i:i+maxSubaSize, j:j+maxSubaSize].flatten().astype(np.uint32)
+            k += 1
+
+    daoShm.shm(args.lutShm, lutMat)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,4 +1,14 @@
 #!/usr/bin/env python3
+"""Serve the SHMs of a directory (/tmp) to remote clients over ZeroMQ
+(daoRemoteShmFileClient): clients can list the *.im.shm files and open one;
+the server then publishes every update of that SHM on a dedicated port
+(5600, 5601, ...) and applies the client writes received on another port
+(5800, 5801, ...). Runs until Ctrl-C.
+
+examples:
+  daoRemoteShmFileServer.py
+  daoRemoteShmFileServer.py --port 5565
+"""
 
 import zmq
 import os
@@ -41,7 +51,9 @@ class daoRemoteShmFileServer:
             if not file_path.endswith('.im.shm'):
                 file_path += '.im.shm'
                 
-            if not os.path.exists(file_path):
+            # header-only check: missing, half-created or non-dao files
+            # are reported as not found without mapping them
+            if dao.shm_info(file_path) is None:
                 response.status = FileResponse.FILE_NOT_FOUND
                 return response
 
@@ -143,7 +155,10 @@ class daoRemoteShmFileServer:
 
 if __name__ == "__main__":
     # Add command line arguments for port
-    parser = argparse.ArgumentParser(description='DAO Shared Memory File Server')
+    parser = argparse.ArgumentParser(
+        description=__doc__[:__doc__.index("examples:")].strip(),
+        epilog=__doc__[__doc__.index("examples:"):],
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--port', type=int, default=5555, help='Port to listen on (default: 5555)')
     args = parser.parse_args()
     

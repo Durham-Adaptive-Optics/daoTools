@@ -1,5 +1,14 @@
 #!/usr/bin/env python
+"""Mirror a numpy array stored in Redis into a DAO SHM: the array under <key>
+is loaded at start, then reloaded each time a message is published on the
+Redis channel '<key>:message' (polled every 0.1 s). The Redis 'uid' metadata
+is written as the SHM counter. Logs go to /tmp/redisCheck_<key>.log.
 
+examples:
+  daoRedisCheck.py /tmp/rec.im.shm 127.0.0.1 6379 test
+  daoRedisCheck.py /tmp/dm1Flat.im.shm 192.168.1.10 6379 dm1Flat
+"""
+import argparse
 from daoComponent import daoComponent
 import daoShm
 from daoLog import daoLog
@@ -83,14 +92,24 @@ class redisCheck(daoComponent):
             
         return
 
-if __name__=="__main__":
-    scriptName = sys.argv[0]
-    shmName = sys.argv[1]
-    redisIp = sys.argv[2]
-    redisPort = int(sys.argv[3])
-    key = sys.argv[4]
+def main(argv=None):
+    """Parse the command line and run the Redis to SHM mirror until Ctrl-C."""
+    parser = argparse.ArgumentParser(
+        description=__doc__[:__doc__.index("examples:")].strip(),
+        epilog=__doc__[__doc__.index("examples:"):],
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("shmName", help="SHM file to write (must exist)")
+    parser.add_argument("redisIp", help="Redis server IP address")
+    parser.add_argument("redisPort", type=int, help="Redis server port")
+    parser.add_argument("key", help="Redis key of the array")
+    args = parser.parse_args(argv)
+    shmName = args.shmName
+    redisIp = args.redisIp
+    redisPort = args.redisPort
+    key = args.key
     topicName = f'redisCheck_{key}'
-    logger = daoLog(name=topicName, filename=f"/tmp/redisCheck_{key}.log")
+    # configures the logging handlers (file + screen) of topicName
+    daoLog(name=topicName, filename=f"/tmp/redisCheck_{key}.log")
 
     A = redisCheck(topicName, redisIp=redisIp, redisPort=redisPort, input_file=shmName, key=key)
 
@@ -101,3 +120,8 @@ if __name__=="__main__":
             print('interrupted!')
             A.stop()
             break
+    return 0
+
+
+if __name__=="__main__":
+    sys.exit(main())

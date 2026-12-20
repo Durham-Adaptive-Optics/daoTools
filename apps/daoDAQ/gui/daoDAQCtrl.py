@@ -27,7 +27,7 @@ Options:
                      (default: $DAOROOT/config/daq)
   --light            light mode (default: dark)
 
-Examples:
+examples:
   daoDAQCtrl.py
   daoDAQCtrl.py --config ~/daq/wfs_10k.yaml
   daoDAQCtrl.py --host rtc01 --port 62000
@@ -54,6 +54,7 @@ from PyQt5.QtGui import QIcon
 
 import daoDAQExtractor as X
 from daoDAQClient import DAQClient, DAQState
+from daoShm import shm_info   # header-only SHM check: no mapping, no semaphore
 
 _UI_DIR = os.getenv("DAOROOT", ".") + "/data/"
 Ui_MainWindow, QMainWindow = loadUiType(os.path.join(_UI_DIR, "daoDAQCtrl.ui"))
@@ -64,6 +65,8 @@ POLL_TIMEOUT_S = 0.3        # a state query must answer quickly
 PROBE_TIMEOUT_S = 0.05      # TCP check of the port while disconnected
 CMD_TIMEOUT_S = 5.0         # transitions open/close SHMs and join threads
 SHM_REFRESH_MS = 2000       # rescan of the available SHMs
+SESSION_SCAN_S = 3.0        # rescan of the session directory (FITS count/size)
+COMPLEX_ATYPES = (11, 12)   # complex float/double SHMs, not supported by daoDAQ
 
 DEFAULT_ROOT_STORAGE = "${DAOROOT}/telemetry"   # where daoDAQ writes, for New configurations
 SHM_DIR = "/tmp"            # where SHMs live (same convention as daoShmViewer)
@@ -259,9 +262,14 @@ def validate_config(text, local):
                 errors.append(f"{uri}: file does not exist (START would put daoDAQ in Error)")
                 status = "file missing"
         elif scheme == "smem" and local and status == "ok":
-            if not os.path.exists(location):
-                errors.append(f"{uri}: SHM does not exist (Apply would put daoDAQ in Error)")
+            info = shm_info(location)
+            if info is None:
+                errors.append(f"{uri}: SHM does not exist or is not ready "
+                              "(Apply would put daoDAQ in Error)")
                 status = "SHM missing"
+            elif info.get("atype") in COMPLEX_ATYPES:
+                errors.append(f"{uri}: complex SHMs are not supported")
+                status = "complex SHM"
 
         for key, value in src.items():
             if key not in SOURCE_KEYS:
@@ -349,6 +357,8 @@ class Main(QMainWindow, Ui_MainWindow):
         self.session_t0 = None      # time the current/last acquisition started
         self.session_dir = None
         self.session_end = None
+        self._session_scan = None    # (dir, time, n_files, n_bytes) of the last os.walk
+        self._shm_status = {}        # SHM list: name -> None (ok) or why it can't be recorded
 
         self.sourcesTable.setColumnCount(len(SOURCE_COLUMNS))
         self.sourcesTable.setHorizontalHeaderLabels(SOURCE_COLUMNS)
@@ -855,9 +865,20 @@ class Main(QMainWindow, Ui_MainWindow):
     # ------------------------------------------------------------------
     # available SHMs (same convention as daoShmViewer: /tmp/*.im.shm)
     def _refresh_shm_list(self):
-        names = sorted(os.path.basename(p) for p in glob.glob(os.path.join(SHM_DIR, "*.im.shm")))
+        status = {}
+        for path in glob.glob(os.path.join(SHM_DIR, "*.im.shm")):
+            # header only: never maps the SHM nor touches its semaphores/GPU
+            info = shm_info(path)
+            if info is None:
+                status[os.path.basename(path)] = "not ready (being created, or not a dao SHM)"
+            elif info.get("atype") in COMPLEX_ATYPES:
+                status[os.path.basename(path)] = "complex data, not supported by daoDAQ"
+            else:
+                status[os.path.basename(path)] = None
+        names = sorted(status)
         current = [self.shmList.item(i).text() for i in range(self.shmList.count())]
-        if names != current:
+        if names != current or status != self._shm_status:
+            self._shm_status = status
             selected = {item.text() for item in self.shmList.selectedItems()}
             self.shmList.clear()
             for name in names:
@@ -883,6 +904,15 @@ class Main(QMainWindow, Ui_MainWindow):
             font = item.font()
             font.setBold(on)
             item.setFont(font)
+            problem = self._shm_status.get(item.text())
+            if problem is not None:
+                # greyed out and not selectable: cannot be added
+                item.setFlags(item.flags() & ~Qt.ItemIsEnabled)
+                item.setToolTip(problem)
+                if on:
+                    item.setForeground(QColor("#4caf50"))
+                continue
+            item.setFlags(item.flags() | Qt.ItemIsEnabled)
             item.setForeground(QColor("#4caf50") if on else self.shmList.palette().text().color())
             item.setToolTip("recorded (double-click in the right table to remove)" if on
                             else "double-click to record")
@@ -984,15 +1014,24 @@ class Main(QMainWindow, Ui_MainWindow):
                 self.session_dir = max(candidates, key=os.path.getmtime)
 
         if self.session_dir:
-            n_files, n_bytes = 0, 0
-            for dirpath, _, files in os.walk(self.session_dir):
-                for name in files:
-                    if name.endswith(".fits"):
-                        n_files += 1
-                        try:
-                            n_bytes += os.path.getsize(os.path.join(dirpath, name))
-                        except OSError:
-                            pass
+            # walking a large session directory costs disk I/O: every
+            # SESSION_SCAN_S only (the elapsed time is still updated each poll)
+            now = time.time()
+            scan = self._session_scan
+            if (scan is None or scan[0] != self.session_dir or now - scan[1] >= SESSION_SCAN_S
+                    or (not running and scan[1] < self.session_end)):
+                n_files, n_bytes = 0, 0
+                for dirpath, _, files in os.walk(self.session_dir):
+                    for name in files:
+                        if name.endswith(".fits"):
+                            n_files += 1
+                            try:
+                                n_bytes += os.path.getsize(os.path.join(dirpath, name))
+                            except OSError:
+                                pass
+                self._session_scan = (self.session_dir, now, n_files, n_bytes)
+            else:
+                n_files, n_bytes = scan[2], scan[3]
             self.sessionLabel.setText(f"Session: {self.session_dir}")
             self.progressLabel.setText(
                 f"{'running' if running else 'finished'}  {elapsed:7.1f} s   "
@@ -1283,7 +1322,10 @@ class Main(QMainWindow, Ui_MainWindow):
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description="daoDAQ control panel")
+    p = argparse.ArgumentParser(
+        description=__doc__[:__doc__.index("Usage:")].strip(),
+        epilog=__doc__[__doc__.index("examples:"):],
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--host", default="127.0.0.1", help="daoDAQ host")
     p.add_argument("--port", type=int, default=DAQClient.DEFAULT_TCP_PORT, help="daoDAQ port")
     p.add_argument("--config", help="configuration file to open at start-up")

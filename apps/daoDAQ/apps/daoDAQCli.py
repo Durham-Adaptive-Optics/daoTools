@@ -10,6 +10,17 @@
 from daoDAQClient import *
 import click
 
+CLI_HELP = """Control a daoDAQ server: check it, upload and apply a configuration,
+start, wait for and finish an acquisition session."""
+
+CLI_EPILOG = """\b
+examples:
+  daoDAQCli.py ping
+  daoDAQCli.py --host 192.168.1.10 state
+  daoDAQCli.py upload daq.yaml && daoDAQCli.py apply && daoDAQCli.py acquire --wait
+  daoDAQCli.py finish
+"""
+
 if __name__ == "__main__":
     def cli_error(msg: str):
         click.echo(
@@ -17,9 +28,12 @@ if __name__ == "__main__":
         )
         raise click.exceptions.Exit(1)
     
-    @click.group()
-    @click.option('--host', default='127.0.0.1')
-    @click.option('--port', default=DAQClient.DEFAULT_TCP_PORT, type=int)
+    @click.group(help=CLI_HELP, epilog=CLI_EPILOG,
+                 context_settings={"help_option_names": ["-h", "--help"]})
+    @click.option('--host', default='127.0.0.1', show_default=True,
+                  help='DAQ server host')
+    @click.option('--port', default=DAQClient.DEFAULT_TCP_PORT, type=int,
+                  show_default=True, help='DAQ server TCP port')
     @click.pass_context
     def cli(ctx, host, port):
         ctx.ensure_object(dict)
