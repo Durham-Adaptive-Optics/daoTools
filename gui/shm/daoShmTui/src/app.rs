@@ -419,11 +419,7 @@ impl App {
             self.last_info = Instant::now();
         }
         if !f.readable {
-            self.notice = Some(if f.gpu {
-                "GPU SHM without a host copy (DAO_GPU_MIRROR): its data cannot be read from the file".into()
-            } else {
-                "this SHM cannot be read".into()
-            });
+            self.notice = Some("this SHM cannot be read (unknown type, or its shape does not match its size)".into());
             return;
         }
         if self.paused && !self.force {

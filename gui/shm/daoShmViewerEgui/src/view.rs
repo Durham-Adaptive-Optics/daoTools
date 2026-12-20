@@ -22,7 +22,7 @@ const IDLE: Duration = Duration::from_millis(250); // the longest one (tabs, rec
 const SCAN: Duration = Duration::from_secs(1); // rescan of the directories
 const HIST_LEN: usize = 600; // trend points
 const FPS_STEPS: [f64; 6] = [2.0, 5.0, 10.0, 20.0, 30.0, 60.0];
-const LIST_WIDTH: f32 = 240.0;
+const LIST_WIDTH: f32 = 360.0; // the name, then shape, type, rate and GPU columns
 const WRITE_HINT: &str = "allow changes (as --write): set, randomise, edit, load and create SHMs; latency \
 measurements, snapshots, DAQ and tmux actions";
 const TABLE_ROWS: usize = 32; // the table window
@@ -231,6 +231,9 @@ pub struct Viewer {
     xy_cuts: bool,                // the row and column profiles beside the image
     hover: Option<(usize, usize)>, // source (row, col)
     pub cursor: Option<(usize, usize)>, // source (row, col), picked by a click
+    edit_cell: Option<(usize, usize)>,  // the table cell being edited (double-click)
+    edit_text: String,
+    edit_focus: bool, // give the cell's field the keyboard focus (once, when it opens)
     last_scan: Instant,
     // tabs and tools (tools_ui.rs)
     pub tab: Tab,
@@ -350,6 +353,9 @@ impl Viewer {
             xy_cuts: false,
             hover: None,
             cursor: None,
+            edit_cell: None,
+            edit_text: String::new(),
+            edit_focus: false,
             last_scan: Instant::now(),
             tab: Tab::Meta,
             message: String::new(),
@@ -445,11 +451,7 @@ impl Viewer {
             self.last_info = Instant::now();
         }
         if !f.readable {
-            self.notice = Some(if f.gpu {
-                "GPU SHM without a host copy (DAO_GPU_MIRROR): its data cannot be read from the file".into()
-            } else {
-                "this SHM cannot be read".into()
-            });
+            self.notice = Some("this SHM cannot be read (unknown type, or its shape does not match its size)".into());
             return;
         }
         if (self.paused && !self.force) || (!self.force && self.last_read.elapsed().as_secs_f64() < 1.0 / self.fps) {
@@ -807,9 +809,10 @@ impl Viewer {
             for p in &visible {
                 let Some(f) = self.reg.get(p) else { continue };
                 let shape = f.shape.iter().map(|s| s.to_string()).collect::<Vec<_>>().join("x");
-                let rate = if f.rate > 0.0 { format!(" {:.0}Hz", f.rate) } else { String::new() };
+                let dtype = f.dtype.map(|d| d.name()).unwrap_or("?");
+                let rate = format!("{:.0} Hz", f.rate);
                 let sel = self.selected.as_ref() == Some(&f.path);
-                // one row: the name (clipped) on the left, the shape and rate on the right
+                // one row: the name (clipped) on the left, then columns: shape, type, rate, GPU
                 let (row, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), Sense::click());
                 let v = ui.visuals();
                 if sel {
@@ -818,8 +821,18 @@ impl Viewer {
                     ui.painter().rect_filled(row, 2.0, v.widgets.hovered.weak_bg_fill);
                 }
                 let font = FontId::proportional(11.0);
-                let info = ui.painter().text(row.right_center() - egui::vec2(4.0, 0.0), Align2::RIGHT_CENTER, format!("{shape}{rate}"), font.clone(), v.weak_text_color());
-                let name_clip = Rect::from_min_max(row.min, Pos2::new(info.left() - 6.0, row.max.y));
+                let weak = v.weak_text_color();
+                let right = row.right() - 4.0;
+                let y = row.center().y;
+                if f.gpu {
+                    ui.painter().text(Pos2::new(right, y), Align2::RIGHT_CENTER, "GPU", font.clone(), weak);
+                }
+                ui.painter().text(Pos2::new(right - LIST_GPU_W, y), Align2::RIGHT_CENTER, rate, font.clone(), weak);
+                let type_x = right - LIST_GPU_W - LIST_RATE_W - LIST_TYPE_W;
+                ui.painter().text(Pos2::new(type_x, y), Align2::LEFT_CENTER, dtype, font.clone(), weak);
+                let shape_right = type_x - 6.0;
+                ui.painter().text(Pos2::new(shape_right, y), Align2::RIGHT_CENTER, shape, font.clone(), weak);
+                let name_clip = Rect::from_min_max(row.min, Pos2::new(shape_right - LIST_SHAPE_W - 4.0, row.max.y));
                 let color = if sel { v.selection.stroke.color } else { v.text_color() };
                 ui.painter().with_clip_rect(name_clip).text(row.left_center() + egui::vec2(4.0, 0.0), Align2::LEFT_CENTER, base(&f.path), font, color);
                 let r = r.on_hover_text(f.path.display().to_string());
@@ -1104,6 +1117,9 @@ impl Viewer {
             self.table_off = (mv(self.table_off.0, dr, TABLE_ROWS, rows), mv(self.table_off.1, dc, TABLE_COLS, cols));
         }
         let mut pick = None;
+        let mut edit = None; // double-clicked cell
+        let mut commit = None; // (cell, text) to write
+        let mut cancel = false;
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
             egui::Grid::new("table").min_col_width(72.0).spacing([4.0, 0.0]).show(ui, |ui| {
                 ui.label("");
@@ -1114,8 +1130,38 @@ impl Viewer {
                 for r in r0..r1 {
                     ui.label(RichText::new(r.to_string()).small().color(muted));
                     for c in c0..c1 {
+                        if self.edit_cell == Some((r, c)) {
+                            // the cell being edited: Enter writes the value, Escape cancels
+                            let te = ui.add(egui::TextEdit::singleline(&mut self.edit_text).desired_width(68.0).font(egui::TextStyle::Monospace));
+                            if self.edit_focus {
+                                // focused, the value selected: typing replaces it
+                                te.request_focus();
+                                if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), te.id) {
+                                    let n = self.edit_text.chars().count();
+                                    st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                        egui::text::CCursor::new(0),
+                                        egui::text::CCursor::new(n),
+                                    )));
+                                    st.store(ui.ctx(), te.id);
+                                }
+                                self.edit_focus = false;
+                            }
+                            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                cancel = true;
+                            } else if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                commit = Some(((r, c), self.edit_text.clone()));
+                            } else if te.lost_focus() {
+                                cancel = true;
+                            }
+                            continue;
+                        }
                         let v = self.view[r * cols + c];
-                        if ui.selectable_label(self.cursor == Some((r, c)), RichText::new(fmt_value(v)).small().monospace()).clicked() {
+                        let cell = ui
+                            .selectable_label(self.cursor == Some((r, c)), RichText::new(fmt_value(v)).small().monospace())
+                            .on_hover_text("double-click: edit (with \"write\" ticked)");
+                        if cell.double_clicked() {
+                            edit = Some((r, c));
+                        } else if cell.clicked() {
                             pick = Some((r, c));
                         }
                     }
@@ -1125,6 +1171,29 @@ impl Viewer {
         });
         if pick.is_some() {
             self.cursor = pick;
+        }
+        if cancel {
+            self.edit_cell = None;
+        }
+        if let Some((r, c)) = edit {
+            self.cursor = Some((r, c));
+            if !self.write {
+                self.say("read-only: tick \"write\" (toolbar) to edit a value");
+            } else {
+                // the value as in the SHM (not averaged, no reference subtracted)
+                let raw = self.frame.as_ref().and_then(|f| f.data.get(r * f.cols + c).copied());
+                self.edit_text = raw.map(|v| format!("{v}")).unwrap_or_default();
+                self.edit_cell = Some((r, c));
+                self.edit_focus = true;
+            }
+        }
+        if let Some(((r, c), text)) = commit {
+            self.edit_cell = None;
+            self.cursor = Some((r, c));
+            self.w_value = text;
+            if let Err(e) = self.write_values("edit") {
+                self.say(e);
+            }
         }
     }
 
@@ -1323,3 +1392,9 @@ pub fn fmt_value(v: f64) -> String {
         format!("{v:.5}")
     }
 }
+
+/// The SHM list's columns, right of the name (px): shape, type, rate, GPU
+const LIST_SHAPE_W: f32 = 58.0;
+const LIST_TYPE_W: f32 = 50.0;
+const LIST_RATE_W: f32 = 50.0;
+const LIST_GPU_W: f32 = 26.0;

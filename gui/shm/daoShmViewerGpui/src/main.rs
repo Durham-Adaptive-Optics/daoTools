@@ -51,7 +51,7 @@ The DAO shared memories of DIR (default /tmp), live.
   NAME              select the first SHM whose path contains NAME
 
 Image: wheel to zoom, drag to pan, double-click to fit, click to pick a pixel (edited by
-the Write tab). Without --write (or the \"write\" box): read-only, the files are mapped read-only.";
+the Write tab). Without --write (or the \"write\" box): read-only, nothing is written.";
 
 fn args() -> Result<Option<Args>, String> {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());

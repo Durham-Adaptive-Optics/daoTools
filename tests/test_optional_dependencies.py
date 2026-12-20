@@ -93,6 +93,7 @@ class OptionalDependencyTests(unittest.TestCase):
             # not under test here
             'gpui_missing': lambda conf: 'not checked by this test',
             'rustup_missing': lambda conf, name, var: 'not checked by this test',
+            'dao_rust_missing': lambda conf: 'not checked by this test',
             'GPUI_RUST_MIN': (1, 100),
         }
         exec(compile(ast.Module(body=[configure], type_ignores=[]), 'wscript', 'exec'), namespace)

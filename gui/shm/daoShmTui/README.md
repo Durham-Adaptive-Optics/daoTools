@@ -9,11 +9,11 @@ daoShmTui -d /tmp -d /dev/shm/loop shIm
 daoShmTui --fps 30 --cmap inferno
 ```
 
-**Read-only by default.** The SHM files are mapped read-only: no semaphore is taken, nothing is
-written to them, a GPU SHM is never attached (its `/tmp` host copy is read when it keeps one,
-`DAO_GPU_MIRROR`). A frame is read when `cnt0` changes, at most `--fps` times a second (20 by
-default). No libdao is needed to view: the metadata layout (`IMAGE_METADATA`, dao.h) is mirrored
-and checked by `cargo test` in `../daoShmCore`.
+**Read-only by default.** The SHMs go through libdao, with daoBase's Rust client (crate `dao`,
+installed by daoBase in `$DAOROOT/rust/dao`), as every DAO program. The list (shape, type,
+rate) comes from each file's header (`daoShmInfo`: no SHM opened, no semaphore, no GPU
+attach); only the SHM shown is opened (`daoShmOpen`) to read its frames. No semaphore is taken,
+nothing is written, a GPU SHM is read through the host copy libdao refreshes. A frame is read when `cnt0` changes, at most `--fps` times a second (20 by default).
 
 **`--write`** allows changes: SHMs (set every element, random values, edit the cursor's value,
 load a `.npy`, create an SHM), published through libdao (`daoShmSetData`: cnt0, timestamp,
@@ -25,9 +25,19 @@ to an SHM asks for a confirmation.
 
 `waf configure build install` (daoTools) builds and installs it when `cargo` and `rustc` >= 1.75
 are found (`waf configure --without-rust`: never). A failed cargo build (offline, crates never
-fetched) only warns: the rest of daoTools still builds. By hand:
+fetched) only warns: the rest of daoTools still builds.
+
+**daoBase's Rust client.** The SHMs go through libdao, with daoBase's Rust client (crate
+`dao`): daoBase's `waf install` puts it in `$DAOROOT/rust/dao` when it finds cargo and
+libclang, and `waf configure` (daoTools) links `gui/shm/daoBase-rust` to it. Its bindgen needs
+libclang here too (`apt install libclang-dev`, `dnf install clang-devel`, `brew install llvm`).
+By hand, make the link first: `ln -sfn $DAOROOT/rust/dao gui/shm/daoBase-rust`. The binary
+finds `$DAOROOT/lib/libdao` at run time by itself (an rpath, `build.rs`).
+
+By hand:
 
 ```
+ln -sfn $DAOROOT/rust/dao gui/shm/daoBase-rust              # once
 cd gui/shm/daoShmTui
 cargo build --release --locked                             # target/release/daoShmTui
 cargo install --path . --root $DAOROOT --locked            # $DAOROOT/bin/daoShmTui
@@ -81,10 +91,10 @@ The tabs (`1`–`8`), as daoShmViewer's:
 | `src/ui.rs` | drawing |
 | `src/tabs.rs` | the tabs, prompts, confirmations, the writes |
 | `src/main.rs` | arguments, terminal, event loop, tmux attach |
-| `../daoShmCore/src/shm.rs` | SHM files: read-only map, metadata, newest frame (torn reads retried), directory scan, semaphore users (open-file-description locks + `/proc`), `.npy` |
+| `../daoShmCore/src/shm.rs` | SHM files through libdao (daoBase's Rust client): the list and metadata from the headers (daoShmInfo), the newest frame of the SHM shown (opened then; torn reads retried), semaphore users and their commands, `.npy` |
 | `../daoShmCore/src/cmap.rs` | colour maps, scales |
 | `../daoShmCore/src/tools.rs` | record, latency, snapshots, tmux, DAQ (YAML, daoDAQCli.py), value conversions, `.npy` / `.npz` |
-| `../daoShmCore/src/dao.rs` | libdao, loaded at run time for `--write` |
+| `../daoShmCore/src/dao.rs` | the writes (`--write`), through libdao |
 | `../daoShmCore/src/sysinfo.rs` | libdaoSysInfo (cores, threads, GPUs), loaded at run time for the System tab |
 
 `../daoShmCore` (library `dao_shm`) is the code the three Rust viewers share: daoShmTui,

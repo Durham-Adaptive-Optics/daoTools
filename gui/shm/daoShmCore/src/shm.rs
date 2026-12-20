@@ -1,49 +1,17 @@
-//! DAO SHM files, read-only: the metadata (dao.h IMAGE_METADATA, Linux layout) and the newest
-//! frame, through a read-only memory map of the /tmp file. Nothing is written, no semaphore is
-//! taken, and a GPU SHM is never attached (its /tmp host copy is read when it keeps one).
+//! DAO SHM files, through libdao (the daoBase Rust client, crate `dao`). The list, the
+//! metadata and the update rates come from each file's header (daoShmInfo: no SHM opened, no
+//! semaphore, no GPU attach); an SHM is opened (daoShmOpen) only to read its frames or its
+//! semaphores' readers, e.g. the one shown. A GPU SHM is read through the host copy libdao
+//! refreshes.
 
-#[cfg(target_os = "linux")]
-use std::collections::HashMap;
-use std::fs::File;
-use std::os::unix::fs::MetadataExt;
-#[cfg(target_os = "linux")]
-use std::os::unix::io::AsRawFd;
+use std::cell::{RefCell, RefMut};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use memmap2::Mmap;
+use daobase::Shm;
 
-/* IMAGE_METADATA field offsets (dao.h, DAO_SHM_LAYOUT_VERSION 2, without DATA_PACKED, Linux:
- * no semCounter). Checked against a #[repr(C)] mirror of the struct in the tests below. */
-pub const MD_SIZE: usize = 16632;
-const OFF_MAGIC: usize = 0;
-const OFF_LAYOUT: usize = 4;
-const OFF_NAME: usize = 8;
-const NAME_LEN: usize = 256;
-const OFF_NAXIS: usize = 264;
-const OFF_SIZE: usize = 268;
-const OFF_NELEMENT: usize = 280;
-const OFF_ATYPE: usize = 288;
-const OFF_CREATION: usize = 296;
-const OFF_ATIME: usize = 312;
-const OFF_SEM: usize = 332;
-const OFF_CNT0: usize = 336;
-const OFF_CNT1: usize = 344;
-const OFF_CNT2: usize = 352;
-const OFF_WRITE: usize = 360;
-const OFF_NBKW: usize = 362;
-const OFF_FIFO_SIZE: usize = 16576;
-const OFF_FIFO_LAST: usize = 16580;
-const OFF_GPU_MAGIC: usize = 16584;
-const OFF_GPU_DEVICE: usize = 16588;
-const OFF_GPU_FLAGS: usize = 16608;
-const OFF_GPU_SIZE: usize = 16616;
-
-pub const DAO_SHM_MAGIC: u32 = 0x4D48_5344;
-const DAO_GPU_MAGIC: u32 = 0x5550_4744;
+/// DAO_GPU_MIRROR (dao.h): the writer keeps the host copy of a GPU SHM current
 const DAO_GPU_MIRROR: u32 = 0x1;
-#[cfg(target_os = "linux")]
-const SEM_LOCK_BASE: i64 = 1 << 62;
 
 /// dao atype
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -174,13 +142,12 @@ pub struct Frame {
     pub slice: usize,
 }
 
+/// One SHM: described from its header (daoShmInfo), opened (daoShmOpen) when its frames
+/// or semaphores are read.
 pub struct ShmFile {
     pub path: PathBuf,
-    mm: Mmap,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))] // sem_users: Linux only
-    file: File,
-    ino: u64,
-    dev: u64,
+    shm: RefCell<Option<Shm>>,
+    creation_time: f64,
     fsize: u64,
     pub naxis: usize,
     pub shape: Vec<usize>,
@@ -191,7 +158,6 @@ pub struct ShmFile {
     pub gpu: bool,
     pub mirror: bool,
     pub readable: bool,
-    data_off: usize,
     seg_bytes: usize,
     // update rate, measured by the scan
     pub rate: f64,
@@ -207,94 +173,68 @@ fn rd<const N: usize>(b: &[u8], off: usize) -> [u8; N] {
 
 impl ShmFile {
     pub fn open(path: &Path) -> Result<ShmFile, String> {
-        let file = File::open(path).map_err(|e| e.to_string())?;
-        let meta = file.metadata().map_err(|e| e.to_string())?;
-        if (meta.len() as usize) < MD_SIZE {
-            return Err("too small for an SHM".into());
-        }
-        // SAFETY: read-only map of a file other processes write; values are copied out
-        // before use and a torn frame is retried (read_frame)
-        let mm = unsafe { Mmap::map(&file) }.map_err(|e| e.to_string())?;
-        let b = &mm[..];
-        if u32::from_le_bytes(rd(b, OFF_MAGIC)) != DAO_SHM_MAGIC {
-            return Err("not a dao SHM (or an older layout)".into());
-        }
-        let naxis = (b[OFF_NAXIS] as usize).clamp(1, 3);
-        let shape: Vec<usize> =
-            (0..naxis).map(|i| u32::from_le_bytes(rd(b, OFF_SIZE + 4 * i)) as usize).collect();
-        let nelement = u64::from_le_bytes(rd(b, OFF_NELEMENT)) as usize;
-        let dtype = DType::from_atype(b[OFF_ATYPE]);
-        let fifo = (u32::from_le_bytes(rd(b, OFF_FIFO_SIZE)) as usize).max(1);
-        let nsem = u16::from_le_bytes(rd(b, OFF_SEM)) as usize;
-        let gpu = u32::from_le_bytes(rd(b, OFF_GPU_MAGIC)) == DAO_GPU_MAGIC;
-        let mirror = u32::from_le_bytes(rd(b, OFF_GPU_FLAGS)) & DAO_GPU_MIRROR != 0;
-        let esize = dtype.map(|d| d.size()).unwrap_or(1);
-        let data_off = fifo * MD_SIZE;
-        let seg_bytes = nelement * esize;
-        let readable = (!gpu || mirror)
-            && dtype.is_some()
-            && data_off + fifo * seg_bytes <= meta.len() as usize
-            && shape.iter().product::<usize>() == nelement;
-        let mut f = ShmFile {
+        let i = daobase::info(&path.to_string_lossy()).map_err(|e| {
+            if e as i32 == daobase::sys::DAO_NOTREADY { "being created, or truncated".to_string() } else { "not a dao SHM (or another layout)".to_string() }
+        })?;
+        let naxis = (i.naxis as usize).clamp(1, 3);
+        let shape: Vec<usize> = i.size[..naxis].iter().map(|&n| n as usize).collect();
+        let nelement = i.nelement as usize;
+        let dtype = DType::from_atype(i.atype);
+        let seg_bytes = nelement * dtype.map(|d| d.size()).unwrap_or(1);
+        let readable = dtype.is_some() && shape.iter().product::<usize>() == nelement;
+        Ok(ShmFile {
             path: path.to_path_buf(),
-            mm,
-            file,
-            ino: meta.ino(),
-            dev: meta.dev(),
-            fsize: meta.len(),
+            shm: RefCell::new(None),
+            creation_time: i.creation_time,
+            fsize: i.file_size,
             naxis,
             shape,
             nelement,
             dtype,
-            fifo,
-            nsem,
-            gpu,
-            mirror,
+            fifo: (i.fifo_size as usize).max(1),
+            nsem: i.nsem as usize,
+            gpu: i.gpu,
+            mirror: i.gpu_flags & DAO_GPU_MIRROR != 0,
             readable,
-            data_off,
             seg_bytes,
             rate: 0.0,
-            rate_cnt: 0,
+            rate_cnt: i.cnt0,
             rate_t: Instant::now(),
-        };
-        f.rate_cnt = f.cnt0();
-        Ok(f)
+        })
     }
 
-    fn base(&self) -> *const u8 {
-        self.mm.as_ptr()
+    /// The header now (daoShmInfo: nothing opened)
+    fn info(&self) -> Option<daobase::Info> {
+        daobase::info(&self.path.to_string_lossy()).ok()
     }
 
-    /// a field another process may change, read once from the shared memory
-    fn vol<T: Copy>(&self, off: usize) -> T {
-        // SAFETY: off + size_of::<T>() is within the map (checked at open: MD_SIZE * fifo)
-        unsafe { std::ptr::read_volatile(self.base().add(off) as *const T) }
-    }
-
-    fn last(&self) -> usize {
-        let l = self.vol::<u32>(OFF_FIFO_LAST) as usize;
-        if l < self.fifo {
-            l
-        } else {
-            0
+    /// The libdao handle, opened at the first need (frames, semaphores)
+    fn handle(&self) -> Option<RefMut<'_, Shm>> {
+        let mut h = self.shm.borrow_mut();
+        if h.is_none() {
+            *h = Some(Shm::open(&self.path.to_string_lossy()).ok()?);
         }
+        Some(RefMut::map(h, |o| o.as_mut().unwrap()))
     }
 
     pub fn cnt0(&self) -> u64 {
-        self.vol::<u64>(self.last() * MD_SIZE + OFF_CNT0)
+        if let Some(s) = self.shm.borrow_mut().as_mut() {
+            return s.counter();
+        }
+        self.info().map_or(0, |i| i.cnt0)
     }
 
-    fn ts_of(&self, seg: usize) -> f64 {
-        let sec = self.vol::<i64>(seg * MD_SIZE + OFF_ATIME);
-        let nsec = self.vol::<i64>(seg * MD_SIZE + OFF_ATIME + 8);
-        sec as f64 + nsec as f64 * 1e-9
-    }
-
-    /// file removed or recreated (new inode or size)
+    /// file removed or recreated: daoShmIsStale once opened, else its header changed
     pub fn stale(&self) -> bool {
-        match std::fs::metadata(&self.path) {
-            Ok(m) => m.ino() != self.ino || m.dev() != self.dev || m.len() != self.fsize,
-            Err(_) => true,
+        if !self.path.exists() {
+            return true;
+        }
+        if let Some(s) = self.shm.borrow_mut().as_mut() {
+            return s.is_stale();
+        }
+        match self.info() {
+            Some(i) => i.creation_time != self.creation_time || i.file_size != self.fsize,
+            None => true,
         }
     }
 
@@ -309,25 +249,29 @@ impl ShmFile {
         }
     }
 
-    /// The newest frame (slice `slice` of a cube, `part` of complex values), copied out and
-    /// retried when a write was going on during the copy.
+    /// The newest frame (slice `slice` of a cube, `part` of complex values), copied out
+    /// (daoShmGetData) and retried when a write was going on during the copy.
     pub fn read_frame(&self, slice: usize, part: Part) -> Option<Frame> {
         let dtype = self.dtype?;
         if !self.readable {
             return None;
         }
+        let mut shm = self.handle()?;
         let mut raw = vec![0u8; self.seg_bytes];
-        let mut seg = 0;
+        let mut m = shm.metadata(None);
         for _ in 0..4 {
-            seg = self.last();
-            let c = self.vol::<u64>(seg * MD_SIZE + OFF_CNT0);
-            let off = self.data_off + seg * self.seg_bytes;
-            raw.copy_from_slice(&self.mm[off..off + self.seg_bytes]);
-            let c2 = self.vol::<u64>(seg * MD_SIZE + OFF_CNT0);
-            if c == c2 && self.last() == seg && self.vol::<u8>(OFF_WRITE) == 0 {
+            m = shm.metadata(None);
+            let b = shm.get_bytes().ok()?;
+            if b.len() != raw.len() {
+                return None;
+            }
+            raw.copy_from_slice(b);
+            let m2 = shm.metadata(None);
+            if m.cnt0 == m2.cnt0 && !m2.write {
                 break;
             }
         }
+        drop(shm);
         let (depth, rows, cols) = match self.shape.len() {
             1 => (0, 1, self.shape[0]),
             2 if self.shape[1] == 1 => (0, 1, self.shape[0]), // (n, 1): a vector
@@ -365,128 +309,68 @@ impl ShmFile {
             data,
             raw,
             dtype,
-            cnt0: self.vol::<u64>(seg * MD_SIZE + OFF_CNT0),
-            cnt1: self.vol::<u64>(seg * MD_SIZE + OFF_CNT1),
-            cnt2: self.vol::<u64>(seg * MD_SIZE + OFF_CNT2),
-            ts: self.ts_of(seg),
+            cnt0: m.cnt0,
+            cnt1: m.cnt1,
+            cnt2: m.cnt2,
+            ts: m.atime_ns as f64 * 1e-9,
             depth,
             slice,
         })
     }
 
-    /// Every metadata field worth showing, as (name, value)
+    /// Every metadata field worth showing, as (name, value), from the header (daoShmInfo)
     pub fn meta(&self) -> Vec<(String, String)> {
-        let b = &self.mm[..];
-        let seg = self.last();
-        let name_raw = &b[OFF_NAME..OFF_NAME + NAME_LEN];
-        let name = String::from_utf8_lossy(name_raw.split(|&c| c == 0).next().unwrap_or(&[])).into_owned();
+        let m = match self.info() {
+            Some(m) => m,
+            None => return vec![("path".into(), self.path.display().to_string()), ("state".into(), "gone".into())],
+        };
         let shape = self.shape.iter().map(|s| s.to_string()).collect::<Vec<_>>().join("x");
         let mut v = vec![
             ("path".into(), self.path.display().to_string()),
-            ("name".into(), name),
+            ("name".into(), m.name.clone()),
             ("shape".into(), format!("{} (naxis {})", shape, self.naxis)),
-            ("type".into(), format!("{} (atype {})", self.dtype.map(|d| d.name()).unwrap_or("?"), b[OFF_ATYPE])),
+            ("type".into(), format!("{} (atype {})", self.dtype.map(|d| d.name()).unwrap_or("?"), m.atype)),
             ("elements".into(), self.nelement.to_string()),
-            ("bytes".into(), format!("{} per frame, file {}", self.seg_bytes, self.fsize)),
-            ("cnt0".into(), self.vol::<u64>(seg * MD_SIZE + OFF_CNT0).to_string()),
-            ("cnt1".into(), self.vol::<u64>(seg * MD_SIZE + OFF_CNT1).to_string()),
-            ("cnt2".into(), self.vol::<u64>(seg * MD_SIZE + OFF_CNT2).to_string()),
+            ("bytes".into(), format!("{} per frame, file {}", self.seg_bytes, m.file_size)),
+            ("cnt0".into(), m.cnt0.to_string()),
+            ("cnt1".into(), m.cnt1.to_string()),
+            ("cnt2".into(), m.cnt2.to_string()),
             ("rate".into(), format!("{:.1} Hz", self.rate)),
-            ("written".into(), fmt_time(self.ts_of(seg))),
-            ("created".into(), fmt_time(f64::from_le_bytes(rd(b, OFF_CREATION)))),
+            ("written".into(), fmt_time(m.atime_ns as f64 * 1e-9)),
+            ("created".into(), fmt_time(m.creation_time)),
             ("semaphores".into(), self.nsem.to_string()),
             (
                 "FIFO".into(),
-                if self.fifo > 1 { format!("{} frames, last {}", self.fifo, seg) } else { "no".into() },
+                if self.fifo > 1 { format!("{} frames, last {}", self.fifo, m.fifo_last_written) } else { "no".into() },
             ),
-            ("write flag".into(), self.vol::<u8>(OFF_WRITE).to_string()),
-            ("keywords".into(), u16::from_le_bytes(rd(b, OFF_NBKW)).to_string()),
-            ("layout".into(), u32::from_le_bytes(rd(b, OFF_LAYOUT)).to_string()),
+            ("write flag".into(), (m.write as u8).to_string()),
+            ("keywords".into(), m.nbkw.to_string()),
+            ("layout".into(), m.layout.to_string()),
         ];
         if self.gpu {
             v.push((
                 "GPU".into(),
                 format!(
                     "device {}, {} bytes, {}",
-                    i32::from_le_bytes(rd(b, OFF_GPU_DEVICE)),
-                    u64::from_le_bytes(rd(b, OFF_GPU_SIZE)),
-                    if self.mirror { "host copy kept current" } else { "no host copy" }
+                    m.gpu_device,
+                    m.gpu_size,
+                    if self.mirror { "host copy kept current" } else { "host copy refreshed by libdao" }
                 ),
             ));
         }
         v
     }
 
-    /// The semaphores a reader holds: sem -> PIDs (empty: taken, process not visible).
-    /// None when this system has no open-file-description locks (all but Linux).
-    #[cfg(not(target_os = "linux"))]
+    /// The semaphores a reader holds: sem -> PIDs and their commands (empty: taken, process
+    /// not visible; the PIDs are found on Linux). libdao: daoShmSemInUse.
     pub fn sem_users(&self) -> Option<Vec<(usize, Vec<(i32, String)>)>> {
-        None
-    }
-
-    /// The semaphores a reader holds: sem -> PIDs (empty: taken, process not visible).
-    /// None when this system has no open-file-description locks.
-    #[cfg(target_os = "linux")]
-    pub fn sem_users(&self) -> Option<Vec<(usize, Vec<(i32, String)>)>> {
-        let fd = self.file.as_raw_fd();
-        let mut used: Vec<(usize, Vec<(i32, String)>)> = Vec::new();
-        for s in 0..self.nsem {
-            // SAFETY: plain struct for fcntl
-            let mut fl: libc::flock = unsafe { std::mem::zeroed() };
-            fl.l_type = libc::F_WRLCK as libc::c_short;
-            fl.l_whence = libc::SEEK_SET as libc::c_short;
-            fl.l_start = (SEM_LOCK_BASE + s as i64) as libc::off_t;
-            fl.l_len = 1;
-            // F_OFD_GETLK (36): does any open file description hold this byte?
-            let r = unsafe { libc::fcntl(fd, 36, &mut fl as *mut libc::flock) };
-            if r != 0 {
-                return None;
-            }
-            if fl.l_type != libc::F_UNLCK as libc::c_short {
-                used.push((s, Vec::new()));
-            }
-        }
-        if used.is_empty() {
-            return Some(used);
-        }
-        let dev = format!("{:02x}:{:02x}:{}", libc::major(self.dev), libc::minor(self.dev), self.ino);
-        let mut found: HashMap<usize, Vec<(i32, String)>> = HashMap::new();
-        if let Ok(procs) = std::fs::read_dir("/proc") {
-            for p in procs.flatten() {
-                let pid: i32 = match p.file_name().to_string_lossy().parse() {
-                    Ok(v) => v,
-                    Err(_) => continue,
-                };
-                let fds = match std::fs::read_dir(p.path().join("fdinfo")) {
-                    Ok(d) => d,
-                    Err(_) => continue,
-                };
-                for fdi in fds.flatten() {
-                    let txt = match std::fs::read_to_string(fdi.path()) {
-                        Ok(t) => t,
-                        Err(_) => continue,
-                    };
-                    for line in txt.lines() {
-                        if line.starts_with("lock:") && line.contains("OFDLCK") && line.contains(&format!(" {} ", dev)) {
-                            let start: i64 = line.split_whitespace().rev().nth(1).and_then(|x| x.parse().ok()).unwrap_or(-1);
-                            let s = start - SEM_LOCK_BASE;
-                            if s >= 0 {
-                                let e = found.entry(s as usize).or_default();
-                                if !e.iter().any(|(q, _)| *q == pid) {
-                                    e.push((pid, process_command(pid)));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        for (s, users) in used.iter_mut() {
-            if let Some(v) = found.remove(s) {
-                *users = v;
-            }
-        }
-        Some(used)
+        let users = self.handle()?.sem_users();
+        Some(
+            users
+                .into_iter()
+                .map(|(s, pids)| (s as usize, pids.into_iter().map(|p| (p, process_command(p))).collect()))
+                .collect(),
+        )
     }
 }
 
@@ -608,74 +492,37 @@ pub fn npy_bytes(f: &Frame) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::mem::{size_of, MaybeUninit};
-    use std::ptr::addr_of;
-
-    /// dao.h IMAGE_METADATA (Linux, not packed), to check the offsets above
-    #[repr(C)]
-    #[allow(dead_code)]
-    struct Md {
-        magic: u32,
-        layout: u32,
-        name: [u8; 256],
-        naxis: u8,
-        size: [u32; 3],
-        nelement: u64,
-        atype: u8,
-        creation_time: f64,
-        last_access: f64,
-        atime: [i64; 2],
-        shared: u8,
-        status: u8,
-        logflag: u8,
-        sem: u16,
-        cnt0: u64,
-        cnt1: u64,
-        cnt2: u64,
-        write: u8,
-        nbkw: u16,
-        last_pos: u32,
-        last_nb: u32,
-        packet_nb: u32,
-        packet_total: u32,
-        last_nb_array: [u64; 2024],
-        fifo_size: u32,
-        fifo_last_written: u32,
-        gpu_magic: u32,
-        gpu_device: i32,
-        gpu_uuid: [u8; 16],
-        gpu_flags: u32,
-        gpu_size: u64,
-        gpu_id: u64,
-    }
 
     #[test]
-    fn layout_matches_dao_h() {
-        let m = MaybeUninit::<Md>::uninit();
-        let p = m.as_ptr();
-        let off = |q: *const u8| q as usize - p as usize;
-        unsafe {
-            assert_eq!(size_of::<Md>(), MD_SIZE);
-            assert_eq!(off(addr_of!((*p).layout) as *const u8), OFF_LAYOUT);
-            assert_eq!(off(addr_of!((*p).name) as *const u8), OFF_NAME);
-            assert_eq!(off(addr_of!((*p).naxis) as *const u8), OFF_NAXIS);
-            assert_eq!(off(addr_of!((*p).size) as *const u8), OFF_SIZE);
-            assert_eq!(off(addr_of!((*p).nelement) as *const u8), OFF_NELEMENT);
-            assert_eq!(off(addr_of!((*p).atype) as *const u8), OFF_ATYPE);
-            assert_eq!(off(addr_of!((*p).creation_time) as *const u8), OFF_CREATION);
-            assert_eq!(off(addr_of!((*p).atime) as *const u8), OFF_ATIME);
-            assert_eq!(off(addr_of!((*p).sem) as *const u8), OFF_SEM);
-            assert_eq!(off(addr_of!((*p).cnt0) as *const u8), OFF_CNT0);
-            assert_eq!(off(addr_of!((*p).cnt1) as *const u8), OFF_CNT1);
-            assert_eq!(off(addr_of!((*p).cnt2) as *const u8), OFF_CNT2);
-            assert_eq!(off(addr_of!((*p).write) as *const u8), OFF_WRITE);
-            assert_eq!(off(addr_of!((*p).nbkw) as *const u8), OFF_NBKW);
-            assert_eq!(off(addr_of!((*p).fifo_size) as *const u8), OFF_FIFO_SIZE);
-            assert_eq!(off(addr_of!((*p).fifo_last_written) as *const u8), OFF_FIFO_LAST);
-            assert_eq!(off(addr_of!((*p).gpu_magic) as *const u8), OFF_GPU_MAGIC);
-            assert_eq!(off(addr_of!((*p).gpu_device) as *const u8), OFF_GPU_DEVICE);
-            assert_eq!(off(addr_of!((*p).gpu_flags) as *const u8), OFF_GPU_FLAGS);
-            assert_eq!(off(addr_of!((*p).gpu_size) as *const u8), OFF_GPU_SIZE);
+    fn reads_through_libdao() {
+        let p = "/tmp/daoShmCoreTest.im.shm";
+        let _ = std::fs::remove_file(p);
+        let mut w = Shm::create::<f32>(p, &[2, 3]).unwrap();
+        w.set_data(&[1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+        let f = ShmFile::open(Path::new(p)).unwrap();
+        assert!(f.shm.borrow().is_none()); // described from its header, not opened
+        assert_eq!(f.shape, vec![2, 3]);
+        assert_eq!(f.dtype, Some(DType::F32));
+        assert!(f.readable && !f.gpu);
+        assert_eq!(f.cnt0(), 1);
+        let fr = f.read_frame(0, Part::Abs).unwrap();
+        assert_eq!((fr.rows, fr.cols), (2, 3));
+        assert_eq!(fr.data, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        assert_eq!(fr.raw.len(), 24);
+        assert!(fr.ts > 0.0);
+        assert!(f.shm.borrow().is_some()); // opened to read the frame
+        assert!(f.meta().iter().any(|(k, v)| k == "cnt0" && v == "1"));
+        assert!(!f.stale());
+        drop(w);
+        drop(f);
+        let _ = std::fs::remove_file(p);
+        let stem = "sem.daoShmCoreTest_";
+        if let Ok(rd) = std::fs::read_dir("/dev/shm") {
+            for e in rd.flatten() {
+                if e.file_name().to_string_lossy().starts_with(stem) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
         }
     }
 
