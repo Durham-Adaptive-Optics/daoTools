@@ -47,6 +47,8 @@ char validSubPixShmName[DAO_SHM_NAME_LEN];
 int semNb = DAO_SEM_AUTO;   // -s: a fixed semaphore; default: one of its own
 
 static int   		end     = 0;		           // termination flag
+static int partMode = 0;         /* -P: packet by packet (daoToolsPartRun) */
+static long long partSpinNs = 0; /* -P <spin_ns> */
 // termination function for SIGINT callback
 static void endme(int _a)
 {
@@ -65,16 +67,112 @@ static void ShowHelp(void)
     printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
     printf("   -S               list of SHM (full path separated by space)\n");
     printf("   -s <semNb>       a fixed semaphore to wait on (default: one of its own)\n");
+    daoToolsPartHelp();
     printf("   -L               start the real-time loop (after the other options)\n");
     printf("   usage:\n");
-    printf("   -S <in SHM> <intensity SHM> <valid Pix SHM> <validSubaPix> [-s <semNb>] -L\n");
+    printf("   -S <in SHM> <intensity SHM> <valid Pix SHM> <validSubaPix> [-s <semNb>] [-P <spin_ns>] -L\n");
     printf("\n");
     printf("examples:\n");
     printf("  %s -S /tmp/wfsImCal.im.shm /tmp/wfsSignal.im.shm /tmp/wfsValidPix.im.shm /tmp/wfsValidSubaPix.im.shm -L\n", sArgv0);
     printf("  %s -s 2 -S /tmp/wfsImCal.im.shm /tmp/wfsSignal.im.shm /tmp/wfsValidPix.im.shm /tmp/wfsValidSubaPix.im.shm -L\n", sArgv0);
+    printf("  %s -P 0 -S /tmp/wfsImCal.im.shm /tmp/wfsSignal.im.shm /tmp/wfsValidPix.im.shm /tmp/wfsValidSubaPix.im.shm -L\n", sArgv0);
 }
 
 /*--------------------------------------------------------------------------*/
+/* The steps of a frame, by packets or on the whole frame (the same values): the valid pixels
+ * lut[k0 .. k1-1] gathered into g, their sum (strict, in order: daoCalIntensitySum), the
+ * outputs */
+static void ipwsGather(const float *im, const int *lut, int k0, int k1, float *g)
+{
+    for (int k = k0; k < k1; k++)
+    {
+        g[k] = im[lut[k]];
+    }
+}
+
+static void ipwsOut(const float *g, const int *lut, const uint32_t *validSub, int n, float sum, float *out)
+{
+    for (int k = 0; k < n; k++)
+    {
+        out[k] = g[k] / sum * validSub[lut[k]];
+    }
+}
+
+/* -P: the valid pixels of each packet as soon as it is there, their sum in pixel order,
+ * the outputs at the end (daoToolsPartRun) */
+typedef struct
+{
+    IMAGE *im, *out, *validSub;
+    int *lut, n;
+    float *g;
+    uint32_t *lutStart, count;
+    daoToolsPartInOrder order;
+    float sum;
+} IpwsCtx;
+
+static int ipwsSetup(void *c)
+{
+    IpwsCtx *x = c;
+    free(x->lutStart);
+    x->count = x->im[0].md[0].partCount;
+    x->lutStart = malloc(sizeof(uint32_t) * (x->count + 1));
+    int i = 0;
+    for (uint32_t p = 0; p <= x->count; p++)
+    {
+        while (i < x->n && (uint32_t)x->lut[i] < x->im[0].md[0].partStart[p])
+        {
+            i++;
+        }
+        x->lutStart[p] = (uint32_t)i;
+    }
+    return DAO_SUCCESS;
+}
+
+static int ipwsFrameStart(void *c, uint64_t frame)
+{
+    IpwsCtx *x = c;
+    (void)frame;
+    daoToolsPartInOrderStart(&x->order, x->im);
+    x->sum = 0.0f;
+    return DAO_SUCCESS;
+}
+
+static void ipwsPacket(void *c, uint64_t frame, uint16_t id, uint32_t pos, uint32_t nb, const void *in)
+{
+    IpwsCtx *x = c;
+    uint32_t from, to;
+    (void)frame; (void)pos; (void)nb;
+    if (id >= x->count)
+    {
+        return;
+    }
+    ipwsGather((const float *)in, x->lut, (int)x->lutStart[id], (int)x->lutStart[id + 1], x->g);
+    daoToolsPartInOrderAdd(&x->order, id, &from, &to);
+    for (uint32_t p = from; p < to; p++)
+    {
+        x->sum = daoCalIntensitySum(x->g, x->lut, x->validSub[0].array.UI32, (int)x->lutStart[p],
+                                    (int)x->lutStart[p + 1], x->sum);
+    }
+}
+
+static void ipwsFrameEnd(void *c, uint64_t frame)
+{
+    IpwsCtx *x = c;
+    x->out[0].md[0].cnt2 = frame;                   /* frame ID: the input's frame number */
+    ipwsOut(x->g, x->lut, x->validSub[0].array.UI32, x->n, x->sum, (float *)daoShmWriteFrame(x->out));
+    daoShmSetDataPartFinalize(&x->out[0]);
+}
+
+static void ipwsWhole(void *c)
+{
+    IpwsCtx *x = c;
+    x->out[0].md[0].cnt2 = x->im[0].md[0].cnt2;
+    ipwsGather(x->im[0].array.F, x->lut, 0, x->n, x->g);
+    x->sum = daoCalIntensitySum(x->g, x->lut, x->validSub[0].array.UI32, 0, x->n, 0.0f);
+    ipwsOut(x->g, x->lut, x->validSub[0].array.UI32, x->n, x->sum, x->out[0].array.F);
+    daoShmSetDataPartFinalize(&x->out[0]);
+}
+
 static int realTimeLoop()
 {
     // register interrupt signal to terminate the main loop
@@ -117,40 +215,16 @@ static int realTimeLoop()
     }
     float sum = 0;
 
-    daoToolsLoopStatus status;
-    daoToolsLoopStatusInit(&status);
-    while (end ==0)
-    {
-        if (daoToolsWait(imShm, semNb, 1.0) == DAO_SUCCESS)
-        {
-            daoToolsLoopStatusStart(&status);
-            // New image, insert something here
-            intensityShm[0].md[0].cnt2 = imShm[0].md[0].cnt2;
+    IpwsCtx ictx = { .im = imShm, .out = intensityShm, .validSub = validSubPixShm, .lut = lut, .n = validPixSum };
+    ictx.g = malloc(sizeof(float) * (validPixSum > 0 ? validPixSum : 1));
+    daoToolsPartStage st = { .in = imShm, .semNb = semNb, .part = partMode, .spinNs = partSpinNs, .ctx = &ictx,
+                             .setup = ipwsSetup, .frameStart = ipwsFrameStart, .packet = ipwsPacket,
+                             .frameEnd = ipwsFrameEnd, .whole = ipwsWhole };
+    (void)sum;
+    daoToolsPartRun(&st, &end);
+    free(ictx.lutStart);
+    free(ictx.g);
 
-            sum=0;
-            for (k=0; k<validPixSum; k++)
-            {
-                //sum += imShm[0].array.F[lut[k]];
-                if (validSubPixShm[0].array.UI32[lut[k]] == 1)
-                {
-                    sum += imShm[0].array.F[lut[k]];
-                }
-            }
-
-            for (k=0; k<validPixSum; k++)
-            {
-                intensityShm[0].array.F[k] =  imShm[0].array.F[lut[k]]/sum * validSubPixShm[0].array.UI32[lut[k]];
-            }
-
-            daoShmSetDataPartFinalize(&intensityShm[0]);
-
-            daoToolsLoopStatusEnd(&status, NULL);
-        }
-        else
-        {
-            daoToolsLoopStatusWait(&status);
-        }
-    }
     printf("\n");
 
 
@@ -216,6 +290,11 @@ static void DecodeArgs(int argc, char **argv)
             case 's':
                 semNb = daoToolsArgInt(&argc, &argv, str);
                 daoInfo("inputShm sem       = %d \n", semNb);
+                break;
+            case 'P':
+                partMode = 1;
+                partSpinNs = daoToolsArgInt(&argc, &argv, str);
+                daoInfo("packet by packet: spin %lld ns\n", partSpinNs);
                 break;
             case 'L':
                 if (realTimeLoop() != 0)         /* could not start, or failed (see above) */

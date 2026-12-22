@@ -58,6 +58,8 @@ static void endme(int _a)
 /*--------------------------------------------------------------------------*/
 /* Real-time tuning knobs - same pattern already used/validated in daoMvM.c */
 static int rtCpu = -1;           /* CPU core to pin the RT thread to (-1 = do not pin) */
+static int partMode = 0;         /* -P: packet by packet (daoToolsPartRun) */
+static long long partSpinNs = 0; /* -P <spin_ns> */
 
 static void calSetRtAffinity(int cpu)
 {
@@ -100,16 +102,71 @@ static void ShowHelp(void)
     printf("   -S               list of SHM (full path separated by space)\n");
     printf("   -s <semNb>       a fixed semaphore to wait on (default: one of its own)\n");
     printf("   -C <cpu>         pin the real-time thread to CPU core <cpu>\n");
+    daoToolsPartHelp();
     printf("   -L               start the real-time loop (after the other options)\n");
     printf("   usage (options must precede -L):\n");
-    printf("   -S <input SHM> <flatfield SHM> <background SHM> <output SHM> [-s <semNb>] [-C <cpu>] -L\n");
+    printf("   -S <input SHM> <flatfield SHM> <background SHM> <output SHM> [-s <semNb>] [-C <cpu>] [-P <spin_ns>] -L\n");
     printf("\n");
     printf("examples:\n");
     printf("  %s -S /tmp/shIm.im.shm /tmp/shFf.im.shm /tmp/shBg.im.shm /tmp/shImCal.im.shm -L\n", sArgv0);
     printf("  %s -C 3 -S /tmp/camera_raw.im.shm /tmp/wfsFf.im.shm /tmp/wfsBg.im.shm /tmp/camera_cal.im.shm -L\n", sArgv0);
+    printf("  %s -P 50000 -C 3 -S /tmp/camera_raw.im.shm /tmp/wfsFf.im.shm /tmp/wfsBg.im.shm /tmp/camera_cal.im.shm -L\n", sArgv0);
 }
 
 /*--------------------------------------------------------------------------*/
+/* -P: calibration packet by packet, the output with the input's packets (daoToolsPartRun) */
+typedef struct
+{
+    IMAGE *in, *ff, *bg, *cal;
+} CalCtx;
+
+static int calSetup(void *c)
+{
+    CalCtx *x = c;
+    if (x->cal[0].md[0].nelement != x->in[0].md[0].nelement)
+    {
+        return DAO_ERROR;
+    }
+    daoToolsPartCopyLayout(x->cal, x->in);           /* readers of the output see its packets */
+    return DAO_SUCCESS;
+}
+
+static int calFrameStart(void *c, uint64_t frame)
+{
+    CalCtx *x = c;
+    (void)frame;
+    daoToolsPartCopyLayout(x->cal, x->in);           /* the output has the input's packets */
+    return DAO_SUCCESS;
+}
+
+static void calPacket(void *c, uint64_t frame, uint16_t id, uint32_t pos, uint32_t nb, const void *in)
+{
+    CalCtx *x = c;
+    daoToolsCalibrateRange(in, x->in[0].md[0].atype, x->ff, x->bg, daoShmWriteFrame(x->cal), x->cal[0].md[0].atype,
+                           pos, nb);
+    daoShmAnnouncePart(x->cal, id, frame);
+}
+
+static void calFrameEnd(void *c, uint64_t frame)
+{
+    CalCtx *x = c;
+    x->cal[0].md[0].cnt2 = frame;                   /* frame ID: the input's frame number */
+    daoShmSetDataPartFinalize(&x->cal[0]);
+}
+
+static void calWhole(void *c)
+{
+    CalCtx *x = c;
+    if (x->cal[0].md[0].atype == _DATATYPE_FLOAT)
+    {
+        daoToolsShmCalibrate(x->in, x->ff, x->bg, x->cal);
+    }
+    else
+    {
+        daoToolsShmCalibrate64(x->in, x->ff, x->bg, x->cal);
+    }
+}
+
 static int realTimeLoop()
 {
     // register interrupt signal to terminate the main loop
@@ -146,29 +203,12 @@ static int realTimeLoop()
     faultIn(calShm);
 
 
-    daoToolsLoopStatus status;
-    daoToolsLoopStatusInit(&status);
-    while (end ==0)
-    {
-        if (daoToolsWait(inShm, semNb, 1.0) == DAO_SUCCESS)
-        {
-            daoToolsLoopStatusStart(&status);
-            if (calShm[0].md[0].atype == _DATATYPE_FLOAT)
-            {
-                daoToolsShmCalibrate(inShm, ffShm, bgShm, calShm);
-            }
-            else
-            {
-                daoToolsShmCalibrate64(inShm, ffShm, bgShm, calShm);
-            }
+    CalCtx ctx = { .in = inShm, .ff = ffShm, .bg = bgShm, .cal = calShm };
+    daoToolsPartStage st = { .in = inShm, .semNb = semNb, .part = partMode, .spinNs = partSpinNs, .ctx = &ctx,
+                             .setup = calSetup, .frameStart = calFrameStart, .packet = calPacket,
+                             .frameEnd = calFrameEnd, .whole = calWhole };
+    daoToolsPartRun(&st, &end);
 
-            daoToolsLoopStatusEnd(&status, NULL);
-        }
-        else
-        {
-            daoToolsLoopStatusWait(&status);
-        }
-    }
     printf("\n");
 
 
@@ -234,6 +274,11 @@ static void DecodeArgs(int argc, char **argv)
             case 'C':
                 rtCpu = daoToolsArgInt(&argc, &argv, str);
                 daoInfo("RT thread CPU    : %d \n", rtCpu);
+                break;
+            case 'P':
+                partMode = 1;
+                partSpinNs = daoToolsArgInt(&argc, &argv, str);
+                daoInfo("packet by packet : spin %lld ns\n", partSpinNs);
                 break;
             case 'L':
                         daoInfo("Apply Falt and Background from SHM real time control\n");

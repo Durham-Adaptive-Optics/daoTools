@@ -217,6 +217,19 @@ static int windowGeometry(const float *row, int imageSizeX, int imageSizeY, int 
     return *x0 - *rx >= 0 && *y0 - *ry >= 0 && *x0 + *w - 1 + *rx < imageSizeX && *y0 + *h - 1 + *ry < imageSizeY;
 }
 
+void daoCentroidWindowsLastPixel(const float *table, int nWin, int imageSizeX, int imageSizeY, int refW,
+                                 int refH, int method, uint64_t *last)
+{
+    for (int k = 0; k < nWin; ++k) {
+        int x0, y0, w, h, rx, ry;
+        if (!windowGeometry(table + (size_t)k * DAO_WINDOW_COLS, imageSizeX, imageSizeY, refW, refH, method,
+                            &x0, &y0, &w, &h, &rx, &ry))
+            last[k] = 0;                                  /* not computed (zeros): with the first packet */
+        else
+            last[k] = (uint64_t)(y0 + h - 1 + ry) * (uint64_t)imageSizeX + (uint64_t)(x0 + w - 1 + rx);
+    }
+}
+
 int_fast8_t daoCentroidWindowsCheck(const float *table, int nWin, int imageSizeX, int imageSizeY,
                                     int refW, int refH, int method, int peak)
 {
@@ -254,10 +267,10 @@ int_fast8_t daoCentroidWindowsCheck(const float *table, int nWin, int imageSizeX
     return DAO_SUCCESS;
 }
 
-int_fast8_t daoCentroidWindows(const float *image, int imageSizeX, int imageSizeY,
+static int_fast8_t daoCentroidWindows_impl(const float *image, int imageSizeX, int imageSizeY,
                                const float *table, int nWin, const float *refImages, int refW, int refH,
                                int method, int peak, float threshold, const float *peakThreshold,
-                               float minFlux, float *out)
+                               float minFlux, float *out, const int *list_, int nList_)
 {
     daoTrace("\n");
     if (peak == DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION && peakThreshold == NULL) {
@@ -269,7 +282,8 @@ int_fast8_t daoCentroidWindows(const float *image, int imageSizeX, int imageSize
     float val[DAO_WINDOW_MAX_PIXELS], px[DAO_WINDOW_MAX_PIXELS], py[DAO_WINDOW_MAX_PIXELS];
     float scratch[DAO_WINDOW_MAX_PIXELS];
 
-    for (int k = 0; k < nWin; ++k) {
+    for (int i_ = 0; i_ < (list_ ? nList_ : nWin); ++i_) {
+        const int k = list_ ? list_[i_] : i_;
         const float *row = table + (size_t)k * DAO_WINDOW_COLS;
         int x0, y0, w, h, rx, ry;
         sxOut[k] = syOut[k] = fluxOut[k] = 0.0f;
@@ -386,3 +400,21 @@ int_fast8_t daoCentroidWindows(const float *image, int imageSizeX, int imageSize
     }
     return DAO_SUCCESS;
 }
+
+int_fast8_t daoCentroidWindows(const float *image, int imageSizeX, int imageSizeY,
+                               const float *table, int nWin, const float *refImages, int refW, int refH,
+                               int method, int peak, float threshold, const float *peakThreshold,
+                               float minFlux, float *out)
+{
+    return daoCentroidWindows_impl(image, imageSizeX, imageSizeY, table, nWin, refImages, refW, refH, method, peak, threshold, peakThreshold, minFlux, out, NULL, 0);
+}
+
+/* daoCentroidWindows for the subapertures of list only (n of them): the others are left as they are */
+int_fast8_t daoCentroidWindowsList(const float *image, int imageSizeX, int imageSizeY,
+                               const float *table, int nWin, const float *refImages, int refW, int refH,
+                               int method, int peak, float threshold, const float *peakThreshold,
+                               float minFlux, float *out, const int *list, int n)
+{
+    return daoCentroidWindows_impl(image, imageSizeX, imageSizeY, table, nWin, refImages, refW, refH, method, peak, threshold, peakThreshold, minFlux, out, list, n);
+}
+

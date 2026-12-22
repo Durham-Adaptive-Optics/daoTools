@@ -49,6 +49,8 @@ char calShmName[DAO_SHM_NAME_LEN];
 char fluxShmName[DAO_SHM_NAME_LEN];
 
 static int   		end     = 0;		           // termination flag
+static int partMode = 0;         /* -P: packet by packet (daoToolsPartRun) */
+static long long partSpinNs = 0; /* -P <spin_ns> */
 // termination function for SIGINT callback
 static void endme(int _a)
 {
@@ -67,16 +69,64 @@ static void ShowHelp(void)
     printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
     printf("   -S               list of SHM (full path separated by space)\n");
     printf("   -s <semNb>       a fixed semaphore to wait on (default: one of its own)\n");
+    daoToolsPartHelp();
     printf("   -L               start the real-time loop (after the other options)\n");
     printf("   usage:\n");
-    printf("   -S <input SHM> <flatfield SHM> <background SHM> <mask SHM> <cal SHM> <flux SHM> [-s <semNb>] -L\n");
+    printf("   -S <input SHM> <flatfield SHM> <background SHM> <mask SHM> <cal SHM> <flux SHM> [-s <semNb>] [-P <spin_ns>] -L\n");
     printf("\n");
     printf("examples:\n");
     printf("  %s -S /tmp/wfsIm.im.shm /tmp/wfsFf.im.shm /tmp/wfsBg.im.shm /tmp/wfsPup.im.shm /tmp/wfsImCal.im.shm /tmp/wfsFlux.im.shm -L\n", sArgv0);
     printf("  %s -s 2 -S /tmp/wfsIm.im.shm /tmp/wfsFf.im.shm /tmp/wfsBg.im.shm /tmp/wfsPup.im.shm /tmp/wfsImCal.im.shm /tmp/wfsFlux.im.shm -L\n", sArgv0);
+    printf("  %s -P 0 -S /tmp/wfsIm.im.shm /tmp/wfsFf.im.shm /tmp/wfsBg.im.shm /tmp/wfsPup.im.shm /tmp/wfsImCal.im.shm /tmp/wfsFlux.im.shm -L\n", sArgv0);
 }
 
 /*--------------------------------------------------------------------------*/
+/* -P: calibration packet by packet, the flux added in element order (daoToolsPartRun) */
+typedef struct
+{
+    IMAGE *in, *ff, *bg, *mask, *cal, *flux;
+    daoToolsPartInOrder order;
+} CalPwsCtx;
+
+static int calPwsFrameStart(void *c, uint64_t frame)
+{
+    CalPwsCtx *x = c;
+    (void)frame;
+    daoToolsPartInOrderStart(&x->order, x->in);
+    return DAO_SUCCESS;
+}
+
+static void calPwsPacket(void *c, uint64_t frame, uint16_t id, uint32_t pos, uint32_t nb, const void *in)
+{
+    CalPwsCtx *x = c;
+    uint32_t from, to, p, ppos, pnb;
+    (void)frame;
+    float *cal = (float *)daoShmWriteFrame(x->cal);
+    daoToolsCalibratePwsRange(in, x->in[0].md[0].atype, x->ff[0].array.F, x->bg[0].array.F, x->mask[0].array.SI32,
+                              cal, pos, nb);
+    daoToolsPartInOrderAdd(&x->order, id, &from, &to);
+    for (p = from; p < to; p++)
+    {
+        if (daoShmGetPartRange(x->in, (uint16_t)p, &ppos, &pnb) == DAO_SUCCESS)
+        {
+            daoToolsCalibratePwsFlux(cal, x->mask[0].array.SI32, ppos, pnb, &x->flux[0].array.F[0]);
+        }
+    }
+}
+
+static void calPwsFrameEnd(void *c, uint64_t frame)
+{
+    CalPwsCtx *x = c;
+    x->cal[0].md[0].cnt2 = frame;                   /* frame ID: the input's frame number */
+    daoShmSetDataPartFinalize(&x->cal[0]);
+}
+
+static void calPwsWhole(void *c)
+{
+    CalPwsCtx *x = c;
+    daoToolsShmCalibratePws(x->in, x->ff, x->bg, x->mask, x->cal, x->flux);
+}
+
 static int realTimeLoop()
 {
     // register interrupt signal to terminate the main loop
@@ -98,22 +148,12 @@ static int realTimeLoop()
     daoInfo("Starting loop, %s/%s \n",inShmName, calShmName);
     fflush(stdout);
     usleep(2000000);
-    daoToolsLoopStatus status;
-    daoToolsLoopStatusInit(&status);
-    while (end ==0)
-    {
-        if (daoToolsWait(inShm, semNb, 1.0) == DAO_SUCCESS)
-        {
-            daoToolsLoopStatusStart(&status);
-            daoToolsShmCalibratePws(inShm, ffShm, bgShm, maskShm, calShm, fluxShm);
+    CalPwsCtx ctx = { .in = inShm, .ff = ffShm, .bg = bgShm, .mask = maskShm, .cal = calShm, .flux = fluxShm };
+    daoToolsPartStage st = { .in = inShm, .semNb = semNb, .part = partMode, .spinNs = partSpinNs, .ctx = &ctx,
+                             .frameStart = calPwsFrameStart, .packet = calPwsPacket, .frameEnd = calPwsFrameEnd,
+                             .whole = calPwsWhole };
+    daoToolsPartRun(&st, &end);
 
-            daoToolsLoopStatusEnd(&status, NULL);
-        }
-        else
-        {
-            daoToolsLoopStatusWait(&status);
-        }
-    }
     printf("\n");
 
 
@@ -181,6 +221,11 @@ static void DecodeArgs(int argc, char **argv)
             case 's':
                 semNb = daoToolsArgInt(&argc, &argv, str);
                 daoInfo("inputShm sem     : %d \n", semNb);
+                break;
+            case 'P':
+                partMode = 1;
+                partSpinNs = daoToolsArgInt(&argc, &argv, str);
+                daoInfo("packet by packet: spin %lld ns\n", partSpinNs);
                 break;
             case 'L':
                         daoInfo("Apply Falt and Background from SHM of PWFS real time control\n");

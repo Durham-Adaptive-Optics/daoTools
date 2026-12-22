@@ -7,6 +7,79 @@ Source: ``apps/``
 
 Each real-time loop waits for new data on a semaphore of its own, picked by daoBase: no two readers of an SHM share one, so no number to choose. ``-s <semNb>`` still forces a given semaphore, for older scripts.
 
+.. _apps-part:
+
+Processing during the readout (``-P``)
+--------------------------------------
+
+The real-time programs below can work on a frame while it is still being written, packet by packet, instead of waiting
+for the whole frame: ``-P <spin_ns>``. The camera writes its frames in parts (``daoShmSetDataPart``) and describes its
+packets in the SHM header (``daoShmSetPartLayout``, daoBase); each ``-P`` stage processes a packet as soon as it is there
+and publishes its output at the end of the frame.
+
+.. code-block:: bash
+
+    daoPixelCalibrate  -P 50000 -S /tmp/cam.im.shm /tmp/ff.im.shm /tmp/bg.im.shm /tmp/cal.im.shm -L
+    daoComputeCentroid -P 50000 -S /tmp/cal.im.shm /tmp/cent.im.shm /tmp/ref.im.shm /tmp/thr.im.shm 8 900 -L
+    daoMvM             -P 50000 -S /tmp/cent.im.shm /tmp/CM.im.shm /tmp/modes.im.shm -L
+
+.. list-table::
+   :header-rows: 1
+
+   * - Program
+     - Per packet
+     - At the end of the frame
+     - Output packets (a ``-P`` stage after it works by packets too)
+   * - ``daoPixelCalibrate``, ``daoPixelExtract``, ``daoPixelSubstractExtract``
+     - its pixels
+     - publication
+     - yes (the input's packets; extracted: their elements)
+   * - ``daoPixelCalibratePws``
+     - its pixels; the flux added in pixel order
+     - publication
+     - no (the calibrated pixels are scattered by the mask)
+   * - ``daoPixelSubstractExtractNorm(Image)`` (float frames), ``daoCalIntensity(Norm)``, ``daoComputeIntensityPws``
+     - its pixels; the sum in pixel order
+     - the normalization
+     - no
+   * - ``daoComputeCentroid``, ``…Relative``, ``…RelativeRef``, ``…Correlation``, ``…CorrelationFFT``,
+       ``…Windows``
+     - each subaperture (window) whose box, search margin included, is complete
+     - publication; the reference update (``-a``)
+     - yes, by groups of subapertures (x, y, flux...: one packet each)
+   * - ``daoComputeCentroidPws``
+     - the quadrant differences of the pupil pixels whose 4 pixels are there
+     - the slopes, with the flux
+     - no
+   * - ``daoDescrambleOcam2``
+     - each output pixel whose raw sample is there
+     - publication
+     - no (scattered)
+   * - ``daoMvM``
+     - ``y += M[:, packet] x[packet]``
+     - publication
+     - no
+   * - ``daoCpuPipeline -P``
+     - its first stages that can (see :doc:`cpu_pipeline`)
+     - the other stages
+     -
+
+- The results are those without ``-P``: bit for bit, as both run the same code on the same elements in the same order
+  (the sums are made in pixel order whatever the order the packets arrive in); only the MVM (and what follows it) differs
+  by the order of its sums, by column blocks.
+- Packets are taken in the order they arrive. ``spin_ns``: ``0`` sleeps while waiting (futex, a few us to wake up, no
+  CPU), ``-1`` spins (lowest latency, one core), ``N`` spins up to ``N`` ns then sleeps.
+- Without ``-P``, nothing changes. With ``-P`` and an input without a packet table, the stage reads whole frames and
+  switches to packets once the input has a table (the stage before it may start later), and back if it is removed; its
+  log (``-d 1``) says when it works packet by packet.
+- The outputs are published as whole frames too (counters, semaphores, ``cnt2`` = the frame number), so a reader of whole
+  frames (viewer, DAQ, a stage without ``-P``) sees no difference. A frame a stage was too late for (``DAO_OVERWRITE``)
+  is not published; the status line counts them (``lost=``).
+
+Measured on a 240 x 240 Shack-Hartmann frame (30 x 30 subapertures, 30 packets of 8 lines, 500 modes, no RT priority),
+from the last camera packet to the MVM output (``daoPixelCalibrate``, ``daoComputeCentroid``, ``daoMvM``): 327 us by whole
+frames, 27 us with ``-P 0``, 16 us with ``-P -1`` (median).
+
 
 Wavefront Sensing & Centroiding
 --------------------------------
@@ -18,8 +91,10 @@ Core Shack-Hartmann centroid computation. Reads frames from an input SHM, comput
 
 .. code-block:: bash
 
-    daoComputeCentroid -v <camera_shm> -o <slopes_shm> \
-                       -r <subap_ref_shm> -t <threshold_shm>
+    daoComputeCentroid -S <in_shm> <centroid_shm> <ref_shm> <threshold_shm> <subaSize> <nbSuba> \
+                       [-s <semNb>] [-f <minFlux_shm>] [-P <spin_ns>] -L
+
+``-P <spin_ns>``: each subaperture as soon as its pixels are there (see `Processing during the readout (-P)`_).
 
 Variants:
 
@@ -78,7 +153,9 @@ High-performance matrix-vector multiply reconstructor. Multiplies the control ma
 
 .. code-block:: bash
 
-    daoMvM -m <CM_shm> -v <slopes_shm> -o <dm_shm>
+    daoMvM -S <input_shm> <matrix_shm> <output_shm> [-s <semNb>] [-C <cpu>] [-N <blasThreads>] [-P <spin_ns>] -L
+
+``-P <spin_ns>``: ``y`` accumulated on the input's packets as they come (see `Processing during the readout (-P)`_).
 
 - ``daoMvM.py`` — Python reference implementation (slower, for debugging)
 - ``daoMvMGPU.c`` — GPU-accelerated MVM via CUDA (requires CUDA build). GPU SHMs
@@ -99,9 +176,9 @@ Applies flat-field and background correction to a raw camera stream:
 
 .. code-block:: bash
 
-    daoPixelCalibrate -S <raw_shm> <flat_shm> <background_shm> <output_shm> [-s <semNb>] [-C <cpu>] -L
+    daoPixelCalibrate -S <raw_shm> <flat_shm> <background_shm> <output_shm> [-s <semNb>] [-C <cpu>] [-P <spin_ns>] -L
 
-``-C <cpu>`` pins the real-time thread to a CPU core. The loop also locks memory (``mlockall``), pre-warms the calibration buffers before entering the loop, and throttles its telemetry print to once every 2000 frames — all to keep page-fault and I/O jitter off the real-time path.
+``-P <spin_ns>`` calibrates each packet as soon as it is written (see `Processing during the readout (-P)`_). ``-C <cpu>`` pins the real-time thread to a CPU core. The loop also locks memory (``mlockall``), pre-warms the calibration buffers before entering the loop, and throttles its telemetry print to once every 2000 frames — all to keep page-fault and I/O jitter off the real-time path.
 
 - ``daoPixelCalibratePws.c`` — Pyramid WFS variant with additional corrections
 

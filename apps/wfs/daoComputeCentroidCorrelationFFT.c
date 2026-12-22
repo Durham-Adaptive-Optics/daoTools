@@ -61,6 +61,8 @@ int semNb = DAO_SEM_AUTO;   // -s: a fixed semaphore; default: one of its own
 double refAlpha = 0.0;   /* running-average reference update rate; 0 = disabled (default) */
 
 static int   		end     = 0;		           // termination flag
+static int partMode = 0;         /* -P: packet by packet (daoToolsPartRun) */
+static long long partSpinNs = 0; /* -P <spin_ns> */
 // termination function for SIGINT callback
 static void endme(int _a)
 {
@@ -82,9 +84,10 @@ static void ShowHelp(void)
     printf("   -a <alpha>       running-average reference update rate in (0,1], 0=disabled (default)\n");
     printf("   -f <shm>         minimum flux SHM (1 value): a subaperture with less light (the sum\n");
     printf("                    of its raw pixels) gets slopes (0, 0), no noise; without -f: no minimum\n");
+    daoToolsPartHelp();
     printf("   -L               start the real-time loop (after the other options)\n");
     printf("   usage:\n");
-    printf("   -S <in SHM> <centroid SHM> <subAp Centres SHM> <ref image SHM> <threshold SHM> <subaSize> <nbSuba> [-s <semNb>] [-a <alpha>] -L\n");
+    printf("   -S <in SHM> <centroid SHM> <subAp Centres SHM> <ref image SHM> <threshold SHM> <subaSize> <nbSuba> [-s <semNb>] [-a <alpha>] [-P <spin_ns>] -L\n");
     printf("\n");
     printf("   FFT correlation centroider: same idea as daoComputeCentroidCorrelation,\n");
     printf("   but computes the full periodic correlation surface for each subaperture\n");
@@ -108,11 +111,132 @@ static void ShowHelp(void)
     printf("examples:\n");
     printf("  %s -S /tmp/shImCal.im.shm /tmp/slopes.im.shm /tmp/shCentres.im.shm /tmp/shRefIm.im.shm /tmp/shThreshold.im.shm 16 64 -L\n", sArgv0);
     printf("  %s -a 0.01 -f /tmp/shMinFlux.im.shm -S /tmp/shImCal.im.shm /tmp/slopes.im.shm /tmp/shCentres.im.shm /tmp/shRefIm.im.shm /tmp/shThreshold.im.shm 16 64 -L\n", sArgv0);
+    printf("  %s -P 0 -S /tmp/shImCal.im.shm /tmp/slopes.im.shm /tmp/shCentres.im.shm /tmp/shRefImage.im.shm /tmp/shThreshold.im.shm 8 400 -L\n", sArgv0);
 }
 
 
 
 /*--------------------------------------------------------------------------*/
+/* -P: each subaperture as soon as the packets holding its box are there, the output
+ * announced by groups of subapertures (daoToolsPartRun, daoToolsPartSubaPlan) */
+typedef struct
+{
+    IMAGE *in, *out, *boxes;        /* boxes: the positions the boxes are around */
+    IMAGE *refImage, *threshold, *minFlux;
+    int isFloat;
+    daoCentroidCorrFFTCtx *ctx;
+    daoCentroidCorrFFTDoubleCtx *ctxD;
+    daoToolsPartSubaPlan plan;
+    uint64_t boxesCnt0;
+    const void *frame;
+} fftCtx;
+
+static int fftSetup(void *c)
+{
+    fftCtx *x = c;
+    daoToolsPartSubaPlanFree(&x->plan);
+    x->boxesCnt0 = x->boxes[0].md[0].cnt0;
+    const long stride = (long)x->in[0].md[0].size[1];
+    const float *pos = x->boxes[0].array.F;
+    (void)pos;
+    uint64_t *last = malloc(sizeof(uint64_t) * nbSuba);
+    for (int k = 0; k < nbSuba; k++)
+    {
+        /* the box's last pixel (bottom right), and the margin the method reads beyond it */
+        long x2 = (long)roundf((x->isFloat ? x->boxes[0].array.F[k] : (float)x->boxes[0].array.D[k])) + subaSize / 2 + (0);
+        long y2 = (long)roundf((x->isFloat ? x->boxes[0].array.F[nbSuba + k] : (float)x->boxes[0].array.D[nbSuba + k])) + subaSize / 2 + (0);
+        last[k] = (uint64_t)(y2 < 0 ? 0 : y2) * (uint64_t)stride + (uint64_t)(x2 < 0 ? 0 : x2);
+    }
+    int r = daoToolsPartSubaPlanInit(&x->plan, x->in, last, nbSuba, 3);
+    free(last);
+    return r == DAO_SUCCESS ? daoToolsPartSubaLayout(&x->plan, x->out) : r;
+}
+
+static int fftFrameStart(void *c, uint64_t frame)
+{
+    fftCtx *x = c;
+    (void)frame;
+    return x->boxes[0].md[0].cnt0 == x->boxesCnt0 ? DAO_SUCCESS : DAO_ERROR;   /* moved boxes: plan again */
+}
+
+static void fftPacket(void *c, uint64_t frame, uint16_t id, uint32_t pos, uint32_t nb, const void *in)
+{
+    fftCtx *x = c;
+    (void)pos; (void)nb;
+    if (id >= x->plan.nIn)
+    {
+        return;
+    }
+    x->frame = (const void *)in;
+    const int *list = x->plan.suba + x->plan.subaStart[id];
+    const int n = (int)(x->plan.subaStart[id + 1] - x->plan.subaStart[id]);
+    void *outFrame = daoShmWriteFrame(x->out);
+    if (n > 0)
+    {
+        if (x->isFloat)
+            daoCentroidSpotsCorrelationFFTList(x->ctx, (const float *)x->frame, x->in[0].md[0].size[1],
+                                               x->in[0].md[0].size[0], x->boxes[0].array.F,
+                                               x->threshold[0].array.F[0], (float)daoMinFlux(x->minFlux),
+                                               (float *)outFrame, list, n);
+        else
+            daoCentroidSpotsCorrelationFFTDoubleList(x->ctxD, (const double *)x->frame, x->in[0].md[0].size[1],
+                                                     x->in[0].md[0].size[0], x->boxes[0].array.D,
+                                                     x->threshold[0].array.D[0], daoMinFlux(x->minFlux),
+                                                     (double *)outFrame, list, n);
+    }
+    daoToolsPartSubaAnnounce(&x->plan, x->out, id, frame);
+}
+
+static void fftFrameEnd(void *c, uint64_t frame)
+{
+    fftCtx *x = c;
+    x->out[0].md[0].cnt2 = frame;                   /* frame ID: the input's frame number */
+    daoShmSetDataPartFinalize(&x->out[0]);
+    if (refAlpha > 0.0)
+    {
+        /* the reference updated after the centroids are published, as without -P */
+        if (x->isFloat)
+            daoCentroidSpotsCorrelationFFTUpdateRef(x->ctx, (const float *)x->frame, x->in[0].md[0].size[1], x->in[0].md[0].size[0],
+                                                    x->boxes[0].array.F, x->out[0].array.F, 0.0f, (float)refAlpha,
+                                                    (float)daoMinFlux(x->minFlux), x->refImage[0].array.F);
+        else
+            daoCentroidSpotsCorrelationFFTUpdateRefDouble(x->ctxD, (const double *)x->frame, x->in[0].md[0].size[1],
+                                                          x->in[0].md[0].size[0], x->boxes[0].array.D,
+                                                          x->out[0].array.D, 0.0, refAlpha, daoMinFlux(x->minFlux),
+                                                          x->refImage[0].array.D);
+        daoShmSetDataPartFinalize(&x->refImage[0]);
+    }
+}
+
+static void fftWhole(void *c)
+{
+    fftCtx *x = c;
+    x->out[0].md[0].cnt2 = x->in[0].md[0].cnt2;
+    if (x->isFloat)
+        daoCentroidSpotsCorrelationFFT(x->ctx, x->in[0].array.F, x->in[0].md[0].size[1], x->in[0].md[0].size[0],
+                                       x->boxes[0].array.F, x->threshold[0].array.F[0],
+                                       (float)daoMinFlux(x->minFlux), x->out[0].array.F);
+    else
+        daoCentroidSpotsCorrelationFFTDouble(x->ctxD, x->in[0].array.D, x->in[0].md[0].size[1],
+                                             x->in[0].md[0].size[0], x->boxes[0].array.D,
+                                             x->threshold[0].array.D[0], daoMinFlux(x->minFlux), x->out[0].array.D);
+    daoShmSetDataPartFinalize(&x->out[0]);
+    if (refAlpha > 0.0)
+    {
+        /* the reference updated after the centroids are published, as without -P */
+        if (x->isFloat)
+            daoCentroidSpotsCorrelationFFTUpdateRef(x->ctx, x->in[0].array.F, x->in[0].md[0].size[1], x->in[0].md[0].size[0],
+                                                    x->boxes[0].array.F, x->out[0].array.F, 0.0f, (float)refAlpha,
+                                                    (float)daoMinFlux(x->minFlux), x->refImage[0].array.F);
+        else
+            daoCentroidSpotsCorrelationFFTUpdateRefDouble(x->ctxD, x->in[0].array.D, x->in[0].md[0].size[1],
+                                                          x->in[0].md[0].size[0], x->boxes[0].array.D,
+                                                          x->out[0].array.D, 0.0, refAlpha, daoMinFlux(x->minFlux),
+                                                          x->refImage[0].array.D);
+        daoShmSetDataPartFinalize(&x->refImage[0]);
+    }
+}
+
 static int realTimeLoop()
 {
     // register interrupt signal to terminate the main loop
@@ -177,80 +301,13 @@ static int realTimeLoop()
     }
 
     usleep(2000000);
-    daoToolsLoopStatus status;
-    daoToolsLoopStatusInit(&status);
-    while (end ==0)
-    {
-        if (daoToolsWait(inShm, semNb, 1.0) == DAO_SUCCESS)
-        {
-            daoToolsLoopStatusStart(&status);
-            // New image, insert something here
-            centroidShm[0].md[0].cnt2 = inShm[0].md[0].cnt2;
+    fftCtx partCtx = { .in = inShm, .out = centroidShm, .boxes = subApCentreShm, .refImage = refImageShm, .threshold = thresholdShm, .minFlux = minFluxShm, .isFloat = gIsFloat, .ctx = ctx, .ctxD = ctxD };
+    daoToolsPartStage st = { .in = inShm, .semNb = semNb, .part = partMode, .spinNs = partSpinNs, .ctx = &partCtx,
+                             .setup = fftSetup, .frameStart = fftFrameStart, .packet = fftPacket,
+                             .frameEnd = fftFrameEnd, .whole = fftWhole };
+    daoToolsPartRun(&st, &end);
+    daoToolsPartSubaPlanFree(&partCtx.plan);
 
-            if (gIsFloat) {
-                daoCentroidSpotsCorrelationFFT(ctx,
-                                 inShm[0].array.F,
-                                 inShm[0].md[0].size[1],
-                                 inShm[0].md[0].size[0],
-                                 subApCentreShm[0].array.F,
-                                 thresholdShm[0].array.F[0],
-                                 (float)daoMinFlux(minFluxShm),
-                                 centroidShm[0].array.F);
-            } else {
-                daoCentroidSpotsCorrelationFFTDouble(ctxD,
-                                 inShm[0].array.D,
-                                 inShm[0].md[0].size[1],
-                                 inShm[0].md[0].size[0],
-                                 subApCentreShm[0].array.D,
-                                 thresholdShm[0].array.D[0],
-                                 daoMinFlux(minFluxShm),
-                                 centroidShm[0].array.D);
-            }
-            daoShmSetDataPartFinalize(&centroidShm[0]);
-
-            daoToolsLoopStatusEnd(&status, NULL);
-            // Off the critical path: this frame's centroids are already
-            // published above, so there is plenty of time before the next
-            // frame's semaphore wait to blend the just-observed, now-aligned
-            // spot into the reference (see daoCentroidSpotsCorrelationFFTUpdateRef).
-            // No-op when refAlpha <= 0 (the default).
-            // threshold=0 here deliberately, NOT thresholdShm's value: that
-            // threshold is tuned to suppress background for centroiding, but
-            // applying it to the reference template zero-clips real signal in
-            // the spot's low-amplitude wings. Since the reference feeds on its
-            // own thresholded output every update, that erosion compounds.
-            if (refAlpha > 0.0) {
-                if (gIsFloat) {
-                    daoCentroidSpotsCorrelationFFTUpdateRef(ctx,
-                                     inShm[0].array.F,
-                                     inShm[0].md[0].size[1],
-                                     inShm[0].md[0].size[0],
-                                     subApCentreShm[0].array.F,
-                                     centroidShm[0].array.F,
-                                     0.0f,
-                                     (float)refAlpha,
-                                     (float)daoMinFlux(minFluxShm),
-                                     refImageShm[0].array.F);
-                } else {
-                    daoCentroidSpotsCorrelationFFTUpdateRefDouble(ctxD,
-                                     inShm[0].array.D,
-                                     inShm[0].md[0].size[1],
-                                     inShm[0].md[0].size[0],
-                                     subApCentreShm[0].array.D,
-                                     centroidShm[0].array.D,
-                                     0.0,
-                                     refAlpha,
-                                     daoMinFlux(minFluxShm),
-                                     refImageShm[0].array.D);
-                }
-                daoShmSetDataPartFinalize(&refImageShm[0]);
-            }
-        }
-        else
-        {
-            daoToolsLoopStatusWait(&status);
-        }
-    }
     printf("\n");
 
     if (gIsFloat) {
@@ -337,6 +394,11 @@ static void DecodeArgs(int argc, char **argv)
             case 'a':
                 refAlpha = daoToolsArgDouble(&argc, &argv, str);
                 daoInfo("refAlpha           = %g %s\n", refAlpha, refAlpha > 0.0 ? "" : "(disabled)");
+                break;
+            case 'P':
+                partMode = 1;
+                partSpinNs = daoToolsArgInt(&argc, &argv, str);
+                daoInfo("packet by packet: spin %lld ns\n", partSpinNs);
                 break;
             case 'L':
                 if (realTimeLoop() != 0)         /* could not start, or failed (see above) */

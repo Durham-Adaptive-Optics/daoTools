@@ -68,6 +68,8 @@ static void endme(int _a)
 /* Real-time tuning knobs                                                    */
 static int rtCpu       = -1;     /* CPU core to pin the RT thread to (-1 = do not pin) */
 static int blasThreads = 0;      /* BLAS thread count (0 = leave library default)     */
+static int partMode = 0;         /* -P: packet by packet (daoToolsPartRun) */
+static long long partSpinNs = 0; /* -P <spin_ns> */
 
 /* OpenBLAS runtime thread control (no public header is pulled in here). */
 extern void openblas_set_num_threads(int num_threads);
@@ -91,16 +93,73 @@ static void ShowHelp(void)
     printf("   -s <semNb>       a fixed semaphore to wait on (default: one of its own)\n");
     printf("   -C <cpu>         pin the real-time thread to CPU core <cpu>\n");
     printf("   -N <n>           BLAS thread count (0 = library default)\n");
+    daoToolsPartHelp();
     printf("   -L               start the real-time loop (after the other options)\n");
     printf("   usage (options must precede -L):\n");
-    printf("    daoMvM -S <input SHM> <matrix SHM> <output SHM> [-s <semNb>] [-C <cpu>] [-N <n>] -L\n");
+    printf("    daoMvM -S <input SHM> <matrix SHM> <output SHM> [-s <semNb>] [-C <cpu>] [-N <n>] [-P <spin_ns>] -L\n");
     printf("\n");
     printf("examples:\n");
     printf("  %s -S /tmp/slopes.im.shm /tmp/CM.im.shm /tmp/modes.im.shm -L\n", sArgv0);
     printf("  %s -C 4 -N 1 -S /tmp/slopes.im.shm /tmp/CM.im.shm /tmp/modes.im.shm -L\n", sArgv0);
     printf("  %s -C 5 -S /tmp/modesCmd.im.shm /tmp/m2a.im.shm /tmp/dmCmd00.im.shm -L\n", sArgv0);
+    printf("  %s -P 50000 -C 4 -S /tmp/slopes.im.shm /tmp/CM.im.shm /tmp/modes.im.shm -L\n", sArgv0);
 }
 /*--------------------------------------------------------------------------*/
+/* -P: y += M[:, packet] x[packet] on the input's packets as they come, the column block
+ * (daoToolsPartRun) */
+typedef struct
+{
+    IMAGE *in, *matrix, *out;
+    int nInputs, nOutputs, isFloat;
+} MvmCtx;
+
+static int mvmFrameStart(void *c, uint64_t frame)
+{
+    MvmCtx *x = c;
+    (void)frame;
+    memset(daoShmWriteFrame(x->out), 0, (size_t)x->nOutputs * (x->isFloat ? sizeof(float) : sizeof(double)));
+    return DAO_SUCCESS;
+}
+
+static void mvmPacket(void *c, uint64_t frame, uint16_t id, uint32_t pos, uint32_t nb, const void *in)
+{
+    MvmCtx *x = c;
+    (void)frame; (void)id;
+    if (pos >= (uint32_t)x->nInputs)
+    {
+        return;                                     /* elements past the matrix (e.g. fluxes) */
+    }
+    int n = (int)(pos + nb > (uint32_t)x->nInputs ? (uint32_t)x->nInputs - pos : nb);
+    void *y = daoShmWriteFrame(x->out);
+    if (x->isFloat)
+        cblas_sgemv(CblasRowMajor, CblasNoTrans, x->nOutputs, n, 1.0f, x->matrix[0].array.F + pos, x->nInputs,
+                    (const float *)in + pos, 1, 1.0f, (float *)y, 1);
+    else
+        cblas_dgemv(CblasRowMajor, CblasNoTrans, x->nOutputs, n, 1.0, x->matrix[0].array.D + pos, x->nInputs,
+                    (const double *)in + pos, 1, 1.0, (double *)y, 1);
+}
+
+static void mvmFrameEnd(void *c, uint64_t frame)
+{
+    MvmCtx *x = c;
+    x->out[0].md[0].cnt2 = frame;                   /* frame ID: the input's frame number */
+    daoShmSetDataPartFinalize(&x->out[0]);
+}
+
+static void mvmWhole(void *c)
+{
+    MvmCtx *x = c;
+    // y = M x   with M row-major [nOutputs x nInputs], lda = nInputs
+    if (x->isFloat)
+        cblas_sgemv(CblasRowMajor, CblasNoTrans, x->nOutputs, x->nInputs, 1.0f, x->matrix[0].array.F, x->nInputs,
+                    x->in[0].array.F, 1, 0.0f, x->out[0].array.F, 1);
+    else
+        cblas_dgemv(CblasRowMajor, CblasNoTrans, x->nOutputs, x->nInputs, 1.0, x->matrix[0].array.D, x->nInputs,
+                    x->in[0].array.D, 1, 0.0, x->out[0].array.D, 1);
+    // Publish the output.
+    daoShmSetDataPartFinalize(&x->out[0]);
+}
+
 void * realTimeLoop(void *thread_data)
 {
     daoInfo("ThreadId=%p\n", thread_data);
@@ -150,31 +209,13 @@ void * realTimeLoop(void *thread_data)
                     beta_d, outputShm[0].array.D, 1);
     }
 
-    daoToolsLoopStatus status;
-    daoToolsLoopStatusInit(&status);
-    while (end == 0)
-    {
-        if (daoToolsWait(inputShm, semNb, 1.0) != DAO_SUCCESS)
-        {
-            daoToolsLoopStatusWait(&status);
-            continue;
-        }
-        daoToolsLoopStatusStart(&status);
-        // y = M x   with M row-major [nOutputs x nInputs], lda = nInputs
-        if (isFloat)
-            cblas_sgemv(CblasRowMajor, CblasNoTrans, nOutputs, nInputs, alpha_f,
-                        matrixShm[0].array.F, nInputs,
-                        inputShm[0].array.F, 1,
-                        beta_f, outputShm[0].array.F, 1);
-        else
-            cblas_dgemv(CblasRowMajor, CblasNoTrans, nOutputs, nInputs, alpha_d,
-                        matrixShm[0].array.D, nInputs,
-                        inputShm[0].array.D, 1,
-                        beta_d, outputShm[0].array.D, 1);
-        // Publish the output.
-        daoShmSetDataPartFinalize(&outputShm[0]);
-        daoToolsLoopStatusEnd(&status, NULL);
-    }
+    MvmCtx ctx = { .in = inputShm, .matrix = matrixShm, .out = outputShm, .nInputs = nInputs,
+                   .nOutputs = nOutputs, .isFloat = isFloat };
+    daoToolsPartStage st = { .in = inputShm, .semNb = semNb, .part = partMode, .spinNs = partSpinNs, .ctx = &ctx,
+                             .frameStart = mvmFrameStart, .packet = mvmPacket, .frameEnd = mvmFrameEnd,
+                             .whole = mvmWhole };
+    daoToolsPartRun(&st, &end);
+
     printf("\n");
     daoInfo("EXITING MAIN LOOP\n");
     return NULL;
@@ -284,6 +325,11 @@ static void DecodeArgs(int argc, char **argv)
             case 'N':
                 blasThreads = daoToolsArgInt(&argc, &argv, str);
                 daoInfo("BLAS threads   = %d \n", blasThreads);
+                break;
+            case 'P':
+                partMode = 1;
+                partSpinNs = daoToolsArgInt(&argc, &argv, str);
+                daoInfo("packet by packet: spin %lld ns\n", partSpinNs);
                 break;
             case 'L':
                         daoInfo("MVM real time control\n");

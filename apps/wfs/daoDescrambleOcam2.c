@@ -45,6 +45,8 @@ int semNb = DAO_SEM_AUTO;   // -s: a fixed semaphore; default: one of its own
 int binning = 1; // binning factor, default is 1 (no binning)
 
 static int   		end     = 0;		           // termination flag
+static int partMode = 0;         /* -P: packet by packet (daoToolsPartRun) */
+static long long partSpinNs = 0; /* -P <spin_ns> */
 // termination function for SIGINT callback
 static void endme(int _a)
 {
@@ -64,13 +66,15 @@ static void ShowHelp(void)
     printf("   -S               list of SHM (full path separated by space)\n");
     printf("   -s <semNb>       a fixed semaphore to wait on (default: one of its own)\n");
     printf("   -b               binning\n");
+    daoToolsPartHelp();
     printf("   -L               start the real-time loop (after the other options)\n");
     printf("   usage:\n");
-    printf("   -S <ocamRaw SHM> <ocamShm SHM> <lut SHM> [-s <semNb>] -b <binning> -L\n");
+    printf("   -S <ocamRaw SHM> <ocamShm SHM> <lut SHM> [-s <semNb>] -b <binning> [-P <spin_ns>] -L\n");
     printf("\n");
     printf("examples:\n");
     printf("  %s -S /tmp/ocamRaw.im.shm /tmp/ocam.im.shm /tmp/ocamLut.im.shm -b 1 -L\n", sArgv0);
     printf("  %s -S /tmp/ocamRaw.im.shm /tmp/ocam.im.shm /tmp/ocamLutBin2.im.shm -b 2 -s 1 -L\n", sArgv0);
+    printf("  %s -P 0 -S /tmp/ocamRaw.im.shm /tmp/ocam.im.shm /tmp/ocamLut.im.shm -b 1 -L\n", sArgv0);
 }
 #define IMG_WIDTH 1056
 #define IMG_HEIGHT_BINNED 62
@@ -78,6 +82,124 @@ static void ShowHelp(void)
 #define BATCH_SIZE (14400 / 2)      // 7200
 #define BINNING_OFFSET (57600 - 14400) // 43200
 /*--------------------------------------------------------------------------*/
+/* -P: each output pixel as soon as the packet holding its raw sample is there, the
+ * image published at the end of the frame (daoToolsPartRun, daoToolsPartSubaPlan) */
+typedef struct
+{
+    IMAGE *raw, *out, *lut;
+    int binning, n;                 /* n: output pixels (binning 2: pairs) */
+    const int *srcOffset;
+    daoToolsPartSubaPlan plan;
+} OcamCtx;
+
+static int ocamSetup(void *c)
+{
+    OcamCtx *x = c;
+    daoToolsPartSubaPlanFree(&x->plan);
+    const int32_t *lut = x->lut[0].array.SI32;
+    uint64_t *last = malloc(sizeof(uint64_t) * x->n);
+    for (int i = 0; i < x->n; i++)
+    {
+        /* the last byte of its 16-bit sample(s) */
+        if (x->binning == 2)
+        {
+            uint64_t a = (uint64_t)lut[i * 2] * 2 + 1, b = (uint64_t)lut[i * 2 + BINNING_OFFSET] * 2 + 1;
+            last[i] = a > b ? a : b;
+        }
+        else
+        {
+            last[i] = (uint64_t)x->srcOffset[i] + 1;
+        }
+    }
+    int r = daoToolsPartSubaPlanInit(&x->plan, x->raw, last, x->n, 1);
+    free(last);
+    return r;
+}
+
+static void ocamPacket(void *c, uint64_t frame, uint16_t id, uint32_t pos, uint32_t nb, const void *in)
+{
+    OcamCtx *x = c;
+    (void)frame; (void)pos; (void)nb;
+    if (id >= x->plan.nIn)
+    {
+        return;
+    }
+    const uint8_t *src = (const uint8_t *)in;
+    uint16_t *dst = (uint16_t *)daoShmWriteFrame(x->out);
+    const int *list = x->plan.suba + x->plan.subaStart[id];
+    const int n = (int)(x->plan.subaStart[id + 1] - x->plan.subaStart[id]);
+    if (x->binning == 2)
+    {
+        const int32_t *lut = x->lut[0].array.SI32;
+        for (int j = 0; j < n; j++)
+        {
+            const int i = list[j];
+            int idxA = lut[i * 2] * 2;
+            int idxB = lut[i * 2 + BINNING_OFFSET] * 2;
+            dst[i] = (src[idxA + 1] << 8) | src[idxA];
+            dst[BATCH_SIZE + i] = (src[idxB + 1] << 8) | src[idxB];
+        }
+    }
+    else
+    {
+        for (int j = 0; j < n; j++)
+        {
+            const int i = list[j];
+            int off = x->srcOffset[i];
+            dst[i] = (src[off + 1] << 8) + src[off];
+        }
+    }
+}
+
+static void ocamFrameEnd(void *c, uint64_t frame)
+{
+    OcamCtx *x = c;
+    if (x->binning == 2)
+    {
+        uint16_t *dst = (uint16_t *)daoShmWriteFrame(x->out);
+        memset(&dst[14400], 0, (240 * 240 - 14400) * sizeof(uint16_t));   /* the rest of the 240x240 image */
+    }
+    x->out[0].md[0].cnt2 = frame;                   /* frame ID: the input's frame number */
+    daoShmSetDataPartFinalize(&x->out[0]);
+}
+
+static void ocamWhole(void *c)
+{
+    OcamCtx *x = c;
+    if (x->binning == 2)
+    {
+        uint8_t  *src = x->raw[0].array.UI8;
+        uint16_t *dst = x->out[0].array.UI16;
+        int32_t *lut = x->lut[0].array.SI32;
+
+        // Gather straight from the raw bytes using the LUT-selected 16-bit sample
+        // index (2x it to get the byte pair). Only reconstructs the BATCH_SIZE*2
+        // samples actually used, instead of the whole-frame intermediate buffer.
+        for (int i = 0; i < BATCH_SIZE; i++)
+        {
+            int idxA = lut[i * 2] * 2;
+            int idxB = lut[i * 2 + BINNING_OFFSET] * 2;
+            dst[i] = (src[idxA + 1] << 8) | src[idxA];
+            dst[BATCH_SIZE + i] = (src[idxB + 1] << 8) | src[idxB];
+        }
+
+        // Zero the rest of the 240x240 image
+        memset(&dst[14400], 0, (240 * 240 - 14400) * sizeof(uint16_t));
+    }
+    else
+    {
+        // Process the scrambled image directly to unscrambled image
+        uint8_t *src = x->raw[0].array.UI8;
+        uint16_t *dst = x->out[0].array.UI16;
+        for (int i = 0; i < x->n; i++)
+        {
+            int off = x->srcOffset[i];
+            dst[i] = (src[off + 1] << 8) + src[off];
+        }
+    }
+    daoShmSetDataPartFinalize(&x->out[0]);
+}
+
 static int realTimeLoop()
 {
     // register interrupt signal to terminate the main loop
@@ -111,54 +233,14 @@ static int realTimeLoop()
         }
     }
 
-    daoToolsLoopStatus status;
-    daoToolsLoopStatusInit(&status);
-    while (end ==0)
-    {
-        if (daoToolsWait(ocamRawShm, semNb, 1.0) == DAO_SUCCESS)
-        {
-            daoToolsLoopStatusStart(&status);
-            if (binning == 2)
-            {
-                uint8_t  *src = ocamRawShm[0].array.UI8;
-                uint16_t *dst = ocamShm[0].array.UI16;
-                int32_t *lut = lutShm[0].array.SI32;
+    OcamCtx octx = { .raw = ocamRawShm, .out = ocamShm, .lut = lutShm, .binning = binning,
+                     .n = binning == 2 ? BATCH_SIZE : unscrambledSize, .srcOffset = srcOffset };
+    daoToolsPartStage st = { .in = ocamRawShm, .semNb = semNb, .part = partMode, .spinNs = partSpinNs,
+                             .ctx = &octx, .setup = ocamSetup, .packet = ocamPacket, .frameEnd = ocamFrameEnd,
+                             .whole = ocamWhole };
+    daoToolsPartRun(&st, &end);
+    daoToolsPartSubaPlanFree(&octx.plan);
 
-                // Gather straight from the raw bytes using the LUT-selected 16-bit sample
-                // index (2x it to get the byte pair). Only reconstructs the BATCH_SIZE*2
-                // samples actually used, instead of the whole-frame intermediate buffer.
-                for (int i = 0; i < BATCH_SIZE; i++)
-                {
-                    int idxA = lut[i * 2] * 2;
-                    int idxB = lut[i * 2 + BINNING_OFFSET] * 2;
-                    dst[i] = (src[idxA + 1] << 8) | src[idxA];
-                    dst[BATCH_SIZE + i] = (src[idxB + 1] << 8) | src[idxB];
-                }
-
-                // Zero the rest of the 240x240 image
-                memset(&dst[14400], 0, (240 * 240 - 14400) * sizeof(uint16_t));
-
-                daoShmSetDataPartFinalize(&ocamShm[0]);
-            }
-            else
-            {
-                // Process the scrambled image directly to unscrambled image
-                uint8_t *src = ocamRawShm[0].array.UI8;
-                uint16_t *dst = ocamShm[0].array.UI16;
-                for (int i = 0; i < unscrambledSize; i++)
-                {
-                    int off = srcOffset[i];
-                    dst[i] = (src[off + 1] << 8) + src[off];
-                }
-                daoShmSetDataPartFinalize(&ocamShm[0]);
-            }
-            daoToolsLoopStatusEnd(&status, NULL);
-        }
-        else
-        {
-            daoToolsLoopStatusWait(&status);
-        }
-    }
     printf("\n");
 
 
@@ -223,6 +305,11 @@ static void DecodeArgs(int argc, char **argv)
             case 'b':
                 binning = daoToolsArgInt(&argc, &argv, str);
                 daoInfo("binning       = %d \n", binning);
+                break;
+            case 'P':
+                partMode = 1;
+                partSpinNs = daoToolsArgInt(&argc, &argv, str);
+                daoInfo("packet by packet: spin %lld ns\n", partSpinNs);
                 break;
             case 'L':
                 if (realTimeLoop() != 0)         /* could not start, or failed (see above) */

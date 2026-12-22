@@ -29,6 +29,8 @@ int peak = -1;                                   /* -p; default: parabola, or (c
 int semNb = DAO_SEM_AUTO;                        /* -s: a fixed semaphore; default: one of its own */
 
 static int end = 0;
+static int partMode = 0;         /* -P: packet by packet (daoToolsPartRun) */
+static long long partSpinNs = 0; /* -P <spin_ns> */
 static void endme(int sig)
 {
     (void)sig;
@@ -74,9 +76,10 @@ static void ShowHelp(void)
     printf("   -f <shm>         minimum flux SHM (1 value): a window with less light (the sum of its\n");
     printf("                    raw pixels) gets slopes (0, 0); without -f: no minimum\n");
     printf("   -s <semNb>       a fixed semaphore to wait on (default: one of its own)\n");
+    daoToolsPartHelp();
     printf("   -L               start the real-time loop (after the other options)\n");
     printf("   usage:\n");
-    printf("   -S <in SHM> <out SHM> <table SHM> <reference images SHM | -> <threshold SHM> [-m ..] [-p ..] [-f ..] [-t ..] -L\n");
+    printf("   -S <in SHM> <out SHM> <table SHM> <reference images SHM | -> <threshold SHM> [-m ..] [-p ..] [-f ..] [-t ..] [-P <spin_ns>] -L\n");
     printf("\n");
     printf("   table: one row of %d floats per window: centre x, y (pixels), width, height,\n", DAO_WINDOW_COLS);
     printf("   search range x, y (<= %d), reference slope x, y (subtracted), N (the values the\n", DAO_CENTROID_CORR_MAX_SEARCH_RANGE);
@@ -88,6 +91,101 @@ static void ShowHelp(void)
     printf("  %s -S /tmp/shImCal.im.shm /tmp/slopes.im.shm /tmp/shWindows.im.shm /tmp/shRefIm.im.shm /tmp/shThreshold.im.shm -L\n", sArgv0);
     printf("  %s -m correlationNormalized -p parabola -S /tmp/shImCal.im.shm /tmp/slopes.im.shm /tmp/shWindows.im.shm /tmp/shRefIm.im.shm /tmp/shThreshold.im.shm -L\n", sArgv0);
     printf("  %s -m cog -p barycenterThresholdFraction -t /tmp/shPeakThr.im.shm -S /tmp/shImCal.im.shm /tmp/slopes.im.shm /tmp/shWindows.im.shm - /tmp/shThreshold.im.shm -L\n", sArgv0);
+    printf("  %s -P 0 -S /tmp/shImCal.im.shm /tmp/slopes.im.shm /tmp/shWindows.im.shm /tmp/shRefIm.im.shm /tmp/shThreshold.im.shm -L\n", sArgv0);
+}
+
+/* -P: each window as soon as the packets holding it (and its search margin) are there,
+ * the output announced by groups of windows (daoToolsPartRun, daoToolsPartSubaPlan) */
+typedef struct
+{
+    IMAGE *in, *out, *table, *ref, *threshold, *peakThr, *minFlux;
+    int nx, ny, nWin, refW, refH;
+    uint64_t tableCnt;
+    int fatal;                      /* the estimator does not apply: stop */
+    daoToolsPartSubaPlan plan;
+    uint64_t planCnt0;
+} WinCtx;
+
+/* New windows: say which do not fit; 0 when the estimator itself does not apply */
+static int winCheck(WinCtx *x)
+{
+    if (x->table[0].md[0].cnt0 != x->tableCnt)
+    {
+        x->tableCnt = x->table[0].md[0].cnt0;
+        if (daoCentroidWindowsCheck(x->table[0].array.F, x->nWin, x->nx, x->ny, x->refW, x->refH, method, peak)
+            != DAO_SUCCESS && method == DAO_WINDOWS_COG && peak < DAO_PEAK_BARYCENTER)
+        {
+            x->fatal = 1;
+            end = 1;
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int winSetup(void *c)
+{
+    WinCtx *x = c;
+    daoToolsPartSubaPlanFree(&x->plan);
+    if (!winCheck(x))
+    {
+        return DAO_ERROR;
+    }
+    x->planCnt0 = x->table[0].md[0].cnt0;
+    uint64_t *last = malloc(sizeof(uint64_t) * x->nWin);
+    daoCentroidWindowsLastPixel(x->table[0].array.F, x->nWin, x->nx, x->ny, x->refW, x->refH, method, last);
+    int r = daoToolsPartSubaPlanInit(&x->plan, x->in, last, x->nWin, 3);
+    free(last);
+    return r == DAO_SUCCESS ? daoToolsPartSubaLayout(&x->plan, x->out) : r;
+}
+
+static int winFrameStart(void *c, uint64_t frame)
+{
+    WinCtx *x = c;
+    (void)frame;
+    return x->table[0].md[0].cnt0 == x->planCnt0 ? DAO_SUCCESS : DAO_ERROR;   /* new windows: plan again */
+}
+
+static void winPacket(void *c, uint64_t frame, uint16_t id, uint32_t pos, uint32_t nb, const void *in)
+{
+    WinCtx *x = c;
+    (void)pos; (void)nb;
+    if (id >= x->plan.nIn)
+    {
+        return;
+    }
+    const int n = (int)(x->plan.subaStart[id + 1] - x->plan.subaStart[id]);
+    if (n > 0)
+    {
+        daoCentroidWindowsList((const float *)in, x->nx, x->ny, x->table[0].array.F, x->nWin,
+                               x->ref ? x->ref[0].array.F : NULL, x->refW, x->refH, method, peak,
+                               x->threshold[0].array.F[0], x->peakThr ? x->peakThr[0].array.F : NULL,
+                               minFluxValue(x->minFlux), (float *)daoShmWriteFrame(x->out),
+                               x->plan.suba + x->plan.subaStart[id], n);
+    }
+    daoToolsPartSubaAnnounce(&x->plan, x->out, id, frame);
+}
+
+static void winFrameEnd(void *c, uint64_t frame)
+{
+    WinCtx *x = c;
+    x->out[0].md[0].cnt2 = frame;                   /* frame ID: the input's frame number */
+    daoShmSetDataPartFinalize(&x->out[0]);
+}
+
+static void winWhole(void *c)
+{
+    WinCtx *x = c;
+    if (!winCheck(x))
+    {
+        return;
+    }
+    x->out[0].md[0].cnt2 = x->in[0].md[0].cnt2;
+    daoCentroidWindows(x->in[0].array.F, x->nx, x->ny, x->table[0].array.F, x->nWin,
+                       x->ref ? x->ref[0].array.F : NULL, x->refW, x->refH, method, peak,
+                       x->threshold[0].array.F[0], x->peakThr ? x->peakThr[0].array.F : NULL,
+                       minFluxValue(x->minFlux), x->out[0].array.F);
+    daoShmSetDataPartFinalize(&x->out[0]);
 }
 
 static int realTimeLoop(void)
@@ -143,30 +241,19 @@ static int realTimeLoop(void)
     daoToolsShmCheck(outShm, outShmName, _DATATYPE_FLOAT, 3L * nWin);   /* slope x, slope y, flux */
     daoInfo("%d windows, %s, %s, on %s -> %s\n", nWin, methods[method], peaks[peak], inShmName, outShmName);
 
-    uint64_t tableCnt = (uint64_t)-1;
-    daoToolsLoopStatus status;
-    daoToolsLoopStatusInit(&status);
-    while (end == 0) {
-        if (daoToolsWait(inShm, semNb, 1.0) == DAO_SUCCESS) {
-            daoToolsLoopStatusStart(&status);
-            if (tableShm[0].md[0].cnt0 != tableCnt) {        /* new windows: say which do not fit */
-                tableCnt = tableShm[0].md[0].cnt0;
-                if (daoCentroidWindowsCheck(tableShm[0].array.F, nWin, nx, ny, refW, refH, method, peak)
-                    != DAO_SUCCESS && method == DAO_WINDOWS_COG && peak < DAO_PEAK_BARYCENTER)
-                    return 1;                                /* the estimator itself does not apply */
-            }
-            outShm[0].md[0].cnt2 = inShm[0].md[0].cnt2;
-            daoCentroidWindows(inShm[0].array.F, nx, ny, tableShm[0].array.F, nWin,
-                               refShm ? refShm[0].array.F : NULL, refW, refH, method, peak,
-                               thresholdShm[0].array.F[0], peakThrShm ? peakThrShm[0].array.F : NULL,
-                               minFluxValue(minFluxShm), outShm[0].array.F);
-            daoShmSetDataPartFinalize(&outShm[0]);
-            daoToolsLoopStatusEnd(&status, NULL);
-        }
-        else {
-            daoToolsLoopStatusWait(&status);
-        }
+    WinCtx wctx = { .in = inShm, .out = outShm, .table = tableShm, .ref = refShm, .threshold = thresholdShm,
+                    .peakThr = peakThrShm, .minFlux = minFluxShm, .nx = nx, .ny = ny, .nWin = nWin,
+                    .refW = refW, .refH = refH, .tableCnt = (uint64_t)-1 };
+    daoToolsPartStage st = { .in = inShm, .semNb = semNb, .part = partMode, .spinNs = partSpinNs, .ctx = &wctx,
+                             .setup = winSetup, .frameStart = winFrameStart, .packet = winPacket,
+                             .frameEnd = winFrameEnd, .whole = winWhole };
+    daoToolsPartRun(&st, &end);
+    daoToolsPartSubaPlanFree(&wctx.plan);
+    if (wctx.fatal)
+    {
+        return 1;                                   /* the estimator itself does not apply */
     }
+
     printf("\n");
     daoInfo("EXITING MAIN LOOP\n");
     daoToolsShmRelease(&inShm);
@@ -228,6 +315,11 @@ static void DecodeArgs(int argc, char **argv)
                 break;
             case 's':
                 semNb = daoToolsArgInt(&argc, &argv, str);
+                break;
+            case 'P':
+                partMode = 1;
+                partSpinNs = daoToolsArgInt(&argc, &argv, str);
+                daoInfo("packet by packet: spin %lld ns\n", partSpinNs);
                 break;
             case 'L':
                 if (method == DAO_WINDOWS_COG && peak >= 0 && peak < DAO_PEAK_BARYCENTER) {

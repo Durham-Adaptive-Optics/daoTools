@@ -50,6 +50,8 @@ int nbPix;
 int semNb = DAO_SEM_AUTO;   // -s: a fixed semaphore; default: one of its own
 
 static int   		end     = 0;		           // termination flag
+static int partMode = 0;         /* -P: packet by packet (daoToolsPartRun) */
+static long long partSpinNs = 0; /* -P <spin_ns> */
 // termination function for SIGINT callback
 static void endme(int _a)
 {
@@ -68,18 +70,90 @@ static void ShowHelp(void)
     printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
     printf("   -S               list of SHM (full path separated by space) + nb pixels\n");
     printf("   -s <semNb>       a fixed semaphore to wait on (default: one of its own)\n");
+    daoToolsPartHelp();
     printf("   -L               start the real-time loop (after the other options)\n");
     printf("   usage:\n");
-    printf("   -S <input SHM> <centroid SHM> <ref SHM> <threshold SHM> <pixId SHM> <pixIdMap SHM> <flux SHM> <nbPix> [-s <semNb>] -L\n");
+    printf("   -S <input SHM> <centroid SHM> <ref SHM> <threshold SHM> <pixId SHM> <pixIdMap SHM> <flux SHM> <nbPix> [-s <semNb>] [-P <spin_ns>] -L\n");
     printf("\n");
     printf("examples:\n");
     printf("  %s -S /tmp/wfsImCal.im.shm /tmp/slopes.im.shm /tmp/wfsRef.im.shm /tmp/wfsThreshold.im.shm /tmp/wfsPixId.im.shm /tmp/wfsPixIdMap.im.shm /tmp/wfsFlux.im.shm 2400 -L\n", sArgv0);
     printf("  %s -s 2 -S /tmp/wfsImCal.im.shm /tmp/slopes.im.shm /tmp/wfsRef.im.shm /tmp/wfsThreshold.im.shm /tmp/wfsPixId.im.shm /tmp/wfsPixIdMap.im.shm /tmp/wfsFlux.im.shm 2400 -L\n", sArgv0);
+    printf("  %s -P 0 -S /tmp/wfsImCal.im.shm /tmp/slopes.im.shm /tmp/wfsRef.im.shm /tmp/wfsThreshold.im.shm /tmp/wfsPixId.im.shm /tmp/wfsPixIdMap.im.shm /tmp/wfsFlux.im.shm 2400 -L\n", sArgv0);
 }
 
 
 
 /*--------------------------------------------------------------------------*/
+/* -P: the differences of the quadrants of each pupil pixel as soon as the packets holding
+ * its 4 pixels are there, the slopes at the end of the frame, with its flux
+ * (daoToolsPartRun, daoToolsPartSubaPlan) */
+typedef struct
+{
+    IMAGE *in, *out, *ref, *pixId, *pixIdMap, *flux;
+    int imSize, pupSize;
+    float *d;
+    daoToolsPartSubaPlan plan;
+    uint64_t mapCnt0;
+} PwsCtx;
+
+static int pwsSetup(void *c)
+{
+    PwsCtx *x = c;
+    daoToolsPartSubaPlanFree(&x->plan);
+    x->mapCnt0 = x->pixIdMap[0].md[0].cnt0 + x->pixId[0].md[0].cnt0;
+    uint64_t *last = malloc(sizeof(uint64_t) * x->pupSize);
+    for (int id = 0; id < x->pupSize; id++)
+    {
+        /* the last of its 4 pixels: the 4th quadrant's */
+        last[id] = x->pixId[0].array.SI32[id] == -1 ? 0
+                 : (uint64_t)x->pixIdMap[0].array.SI32[id] + (uint64_t)x->imSize * 2 * x->imSize + x->imSize;
+    }
+    int r = daoToolsPartSubaPlanInit(&x->plan, x->in, last, x->pupSize, 1);
+    free(last);
+    return r;
+}
+
+static int pwsFrameStart(void *c, uint64_t frame)
+{
+    PwsCtx *x = c;
+    (void)frame;
+    return x->pixIdMap[0].md[0].cnt0 + x->pixId[0].md[0].cnt0 == x->mapCnt0 ? DAO_SUCCESS : DAO_ERROR;
+}
+
+static void pwsPacket(void *c, uint64_t frame, uint16_t id, uint32_t pos, uint32_t nb, const void *in)
+{
+    PwsCtx *x = c;
+    (void)frame; (void)pos; (void)nb;
+    if (id >= x->plan.nIn)
+    {
+        return;
+    }
+    const int n = (int)(x->plan.subaStart[id + 1] - x->plan.subaStart[id]);
+    if (n > 0)
+    {
+        daoCentroidPwsDiff((const float *)in, x->pixId[0].array.SI32, x->pixIdMap[0].array.SI32, x->imSize,
+                           x->pupSize, x->plan.suba + x->plan.subaStart[id], n, x->d);
+    }
+}
+
+static void pwsFrameEnd(void *c, uint64_t frame)
+{
+    PwsCtx *x = c;
+    x->out[0].md[0].cnt2 = frame;                   /* frame ID: the input's frame number */
+    daoCentroidPwsSlopes(x->d, x->pixId[0].array.SI32, x->pupSize, x->flux[0].array.F, nbPix, x->ref[0].array.F,
+                         (float *)daoShmWriteFrame(x->out));
+    daoShmSetDataPartFinalize(&x->out[0]);
+}
+
+static void pwsWhole(void *c)
+{
+    PwsCtx *x = c;
+    x->out[0].md[0].cnt2 = x->in[0].md[0].cnt2;
+    daoCentroidPws(x->in[0].array.F, x->out[0].array.F, x->ref[0].array.F, x->pixId[0].array.SI32,
+                   x->pixIdMap[0].array.SI32, x->flux[0].array.F, nbPix, x->imSize, x->pupSize);
+    daoShmSetDataPartFinalize(&x->out[0]);
+}
+
 static int realTimeLoop()
 {
     // register interrupt signal to terminate the main loop
@@ -105,35 +179,16 @@ static int realTimeLoop()
     int inSize = inShm[0].md[0].size[0]/2;
     int pupilSize = pixIdShm[0].md[0].size[0]*pixIdShm[0].md[0].size[1];
     usleep(2000000);
-    daoToolsLoopStatus status;
-    daoToolsLoopStatusInit(&status);
-    while (end ==0)
-    {
-        if (daoToolsWait(inShm, semNb, 1.0) == DAO_SUCCESS)
-        {
-            daoToolsLoopStatusStart(&status);
-            // New image, insert something here
-            centroidShm[0].md[0].cnt2 = inShm[0].md[0].cnt2;
+    PwsCtx pctx = { .in = inShm, .out = centroidShm, .ref = refShm, .pixId = pixIdShm, .pixIdMap = pixIdMapShm,
+                    .flux = fluxShm, .imSize = inSize, .pupSize = pupilSize };
+    pctx.d = calloc(2 * (size_t)pupilSize, sizeof(float));
+    daoToolsPartStage st = { .in = inShm, .semNb = semNb, .part = partMode, .spinNs = partSpinNs, .ctx = &pctx,
+                             .setup = pwsSetup, .frameStart = pwsFrameStart, .packet = pwsPacket,
+                             .frameEnd = pwsFrameEnd, .whole = pwsWhole };
+    daoToolsPartRun(&st, &end);
+    daoToolsPartSubaPlanFree(&pctx.plan);
+    free(pctx.d);
 
-            daoCentroidPws(inShm[0].array.F,
-                           centroidShm[0].array.F,
-                           refShm[0].array.F, 
-                           pixIdShm[0].array.SI32,
-                           pixIdMapShm[0].array.SI32, 
-                           fluxShm[0].array.F, 
-                           nbPix,
-                           inSize,
-                           pupilSize);
-
-            daoShmSetDataPartFinalize(&centroidShm[0]);
-
-            daoToolsLoopStatusEnd(&status, NULL);
-        }
-        else
-        {
-            daoToolsLoopStatusWait(&status);
-        }
-    }
     printf("\n");
 
 
@@ -210,6 +265,11 @@ static void DecodeArgs(int argc, char **argv)
                 semNb = daoToolsArgInt(&argc, &argv, str);
                 daoInfo("inputShm sem     : %d \n", semNb);
                 break;                        
+            case 'P':
+                partMode = 1;
+                partSpinNs = daoToolsArgInt(&argc, &argv, str);
+                daoInfo("packet by packet: spin %lld ns\n", partSpinNs);
+                break;
             case 'L':
                 if (realTimeLoop() != 0)         /* could not start, or failed (see above) */
                 {
