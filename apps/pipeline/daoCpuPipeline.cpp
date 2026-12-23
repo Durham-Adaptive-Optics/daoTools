@@ -964,6 +964,7 @@ static Stage makeStage(Pipeline &p, const std::string &type, const YAML::Node &a
                             in->array.F, 1, 0.0f, out->array.F + b, 1);
         });
         s.run = [=]() {
+            out->md[0].cnt2 = in->md[0].cnt2;        // frame ID, as the other stages
             W->run(*job, parts);
             daoShmSetDataPartFinalize(out);
             return 1;
