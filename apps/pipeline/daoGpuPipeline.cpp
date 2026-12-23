@@ -12,7 +12,16 @@
  * (the GPU clock after its stage) instead: about 10 us more per frame, for
  * measuring the latency of each stage.
  *
- * Usage: daoGpuPipeline -c <config.yaml> [-s <stage>] [-C <cpu>] [-T] [-W] [-d <level>] -L
+ * Usage: daoGpuPipeline -c <config.yaml> [-s <stage>] [-C <cpu>] [-T] [-W] [-P <spin_ns>] [-d <level>] -L
+ *
+ * -P copies the trigger SHM to the GPU packet by packet while it is written, when it
+ * has a packet table (daoShmSetPartLayout, written with daoShmSetDataPart; whole frames
+ * until it has one): each packet as soon as it is there, so that at the end of the
+ * frame only its last packet is left to copy before the graph is launched (the whole
+ * frame's copy, ~30 us for 600 KB, mostly done during the readout). For a host trigger
+ * SHM copied to the GPU (hostAccess: copy); the stages still run on the whole frame.
+ * spin_ns: how to wait for a packet, 0 sleep, -1 spin, N spin N ns then sleep (also
+ * trigger: {..., part: spin_ns}). The loop's times then count from the last packet.
  *
  * -s N runs only stage N (0 = first) of the configuration, as its own process,
  * triggered by that stage's input SHM (on a semaphore of its own): one process per
@@ -23,9 +32,12 @@
  *   device: 0                          # CUDA device (GPU SHMs must be on it)
  *   trigger: {shm: /tmp/pyrIm.im.shm}  # waits on a semaphore of its own (sem: N forces one);
  *                                      # wait: spin polls its cnt0 instead (as -W): about 5 us
- *                                      # sooner, for a CPU core busy all the time (pin it, -C)
- *   hostAccess: map                    # host SHMs: map into the GPU (zero copy, default:
- *                                      # kernels fetch only what they use) or copy
+ *                                      # sooner, for a CPU core busy all the time (pin it, -C);
+ *                                      # part: spin_ns copies it by packets (as -P spin_ns)
+ *   hostAccess: copy                   # host SHMs: copied through a GPU buffer each frame
+ *                                      # (one DMA transfer, default), or map: mapped into the
+ *                                      # GPU (zero copy: kernels fetch only what they use,
+ *                                      # faster only for a stage reading a small part)
  *   stageTimestamps: false             # true: each output timestamped when its data was
  *                                      # ready (as -T), about 10 us more per frame
  *   stages:                            # in order; each is the daoTools app of that name
@@ -164,7 +176,10 @@ struct Pipeline {
     std::string triggerName;
     int triggerSem = DAO_SEM_AUTO;                            // trigger.sem: a fixed semaphore
     bool triggerSpin = false;                                 // trigger.wait: spin (-W): poll cnt0
-    int mapHost = 1;                                          // hostAccess: map (default) | copy
+    bool part = false;                                        // -P / trigger.part: by packets
+    int64_t partSpinNs = 0;                                   // how to wait for a packet
+    daoGpuPort *partPort = nullptr;                           // -P: the trigger, copied by packets
+    int mapHost = 0;                                          // hostAccess: copy (default) | map
     int onlyStage = -1;                                       // -s: run only this stage
     std::map<std::string, IMAGE *> shms;                     // every opened SHM
     std::map<std::string, std::unique_ptr<daoGpuPort>> ports; // data SHMs
@@ -583,7 +598,8 @@ static bool enqueueFrame(Pipeline &p, cudaStream_t st)
 {
     prof.mark(st, "start");
     for (daoGpuPort *u : p.uploads)
-        daoGpuPortUpload(u, st);
+        if (u != p.partPort)                             // -P: copied by packets, outside the graph
+            daoGpuPortUpload(u, st);
     if (!p.uploads.empty())
         prof.mark(st, "upload");
     bool anySide = false;
@@ -661,7 +677,61 @@ static void publish(Pipeline &p, int64_t tEnd)
     }
 }
 
-static int run(const char *configPath, int cpu, int onlyStage, bool stageTimestamps, bool spin)
+/* -P: the trigger SHM copied to the GPU packet by packet while it is written (its
+ * packet table, daoShmSetPartLayout), each packet as soon as it is there: at the end
+ * of the frame only its last packet is left to copy before the graph is launched.
+ * The trigger's whole-frame copy is then left out of the graph, and done before the
+ * launch when the trigger has no packet table (whole frames until it has one). */
+struct PartTrigger {
+    daoToolsPartReader r;
+    bool on = false;                                 // reading by packets now
+    size_t esize = 0;
+    long frames = 0, lost = 0;
+
+    /* 1: the trigger has a packet table: read by packets (from its next frame) */
+    bool start(Pipeline &p, IMAGE *trigger)
+    {
+        if (!p.partPort || on || trigger->md[0].partCount == 0
+            || daoToolsPartReaderInit(&r, trigger, p.partSpinNs) != DAO_SUCCESS)
+            return on;
+        esize = daoToolsTypeSize(trigger->md[0].atype);
+        on = true;
+        daoInfo("%s has a packet table (%u packets): copied to the GPU packet by packet\n", trigger->name,
+                (unsigned) trigger->md[0].partCount);
+        return true;
+    }
+
+    /* A frame's packets queued on st as they arrive: DAO_SUCCESS once every packet is
+     * queued, DAO_TIMEOUT (no frame), DAO_OVERWRITE (the frame was lost) or DAO_ERROR
+     * (the table was removed or changed: back to whole frames). */
+    int frame(Pipeline &p, IMAGE *trigger, cudaStream_t st)
+    {
+        int w = daoToolsPartFrame(&r, 1.0);
+        if (w == DAO_SUCCESS) {
+            uint16_t id;
+            uint32_t pos, nb;
+            void *data;
+            while ((w = daoToolsPartNext(&r, 1.0, &id, &pos, &nb, &data)) == DAO_SUCCESS)
+                cudaMemcpyAsync((char *) p.partPort->d + pos * esize, (const char *) data + pos * esize,
+                                nb * esize, cudaMemcpyHostToDevice, st);
+            if (w == DAOTOOLS_PART_DONE) {
+                frames++;
+                return DAO_SUCCESS;
+            }
+            cudaStreamSynchronize(st);               // a lost frame: its copies done before the next
+            lost++;
+        }
+        if (w == DAO_ERROR || trigger->md[0].partCount == 0) {
+            on = false;
+            daoInfo("%s: no packet table any more: whole frames\n", trigger->name);
+            return DAO_ERROR;
+        }
+        return w;
+    }
+};
+
+static int run(const char *configPath, int cpu, int onlyStage, bool stageTimestamps, bool spin,
+               bool part, int64_t partSpinNs)
 {
     YAML::Node cfg = YAML::LoadFile(configPath);
     Pipeline p;
@@ -675,6 +745,13 @@ static int run(const char *configPath, int cpu, int onlyStage, bool stageTimesta
         if (mode != "semaphore" && mode != "spin")
             throw std::runtime_error("trigger wait: 'semaphore' or 'spin'");
         p.triggerSpin = p.triggerSpin || mode == "spin";
+    }
+    if (part) {
+        p.part = true;
+        p.partSpinNs = partSpinNs;
+    } else if (cfg["trigger"]["part"]) {
+        p.part = true;
+        p.partSpinNs = cfg["trigger"]["part"].as<int64_t>();
     }
     if (cfg["hostAccess"]) {
         std::string mode = cfg["hostAccess"].as<std::string>();
@@ -699,6 +776,15 @@ static int run(const char *configPath, int cpu, int onlyStage, bool stageTimesta
     loadPlugins(cfg);
     build(p, cfg);
     IMAGE *trigger = p.shm(p.triggerName);
+    if (p.part) {                                    // -P: only a trigger copied to the GPU
+        auto it = p.ports.find(p.triggerName);
+        for (daoGpuPort *u : p.uploads)
+            if (it != p.ports.end() && u == it->second.get())
+                p.partPort = u;
+        if (!p.partPort)
+            daoWarning("-P: %s is not copied to the GPU (a GPU SHM, hostAccess: map, or no stage reads "
+                       "it): whole frames\n", p.triggerName.c_str());
+    }
     for (auto &kv : p.ports)
         if (kv.second->onGpu && kv.second->shm->md[0].gpu_device != p.device)
             daoWarning("%s was created on GPU %d, the pipeline runs on GPU %d\n", kv.first.c_str(),
@@ -769,8 +855,22 @@ static int run(const char *configPath, int cpu, int onlyStage, bool stageTimesta
     long n = 0;
     long waits = 0;
     uint64_t lastCnt = trigger->md[trigger->md[0].fifo_last_written].cnt0;   // -W: the next frame
+    PartTrigger pt;
     while (!stop) {
-        int w = p.triggerSpin ? spinWait(trigger, &lastCnt, 1.0) : daoToolsWait(trigger, p.triggerSem, 1.0);
+        int w;
+        bool byParts = pt.start(p, trigger);
+        if (byParts) {                                   // the frame copied while it is written
+            w = pt.frame(p, trigger, st);
+            if (w == DAO_ERROR) {                        // back to whole frames: from the next one
+                while (daoToolsWait(trigger, p.triggerSem, 0.0) == DAO_SUCCESS)
+                    ;
+                lastCnt = trigger->md[trigger->md[0].fifo_last_written].cnt0;
+                continue;
+            }
+        } else
+            w = p.triggerSpin ? spinWait(trigger, &lastCnt, 1.0) : daoToolsWait(trigger, p.triggerSem, 1.0);
+        if (w == DAO_OVERWRITE)                          // -P: a frame lost (this loop was late)
+            continue;
         if (w != DAO_SUCCESS)
         {
             printf("\rwaiting for %s (%ld s)                    ", p.triggerName.c_str(), ++waits);
@@ -782,7 +882,8 @@ static int run(const char *configPath, int cpu, int onlyStage, bool stageTimesta
         }
         waits = 0;
         double t0 = nowUs();
-        {   // wake-up delay: trigger timestamp (CLOCK_REALTIME) to now, in full seconds and ns
+        if (!byParts) {   // wake-up delay: trigger timestamp (CLOCK_REALTIME) to now, in full seconds and ns
+                          // (by packets: the frame is timestamped once written, maybe not yet)
             struct timespec rt;
             clock_gettime(CLOCK_REALTIME, &rt);
             const struct timespec &ts = trigger->md[0].atime.ts;
@@ -808,6 +909,8 @@ static int run(const char *configPath, int cpu, int onlyStage, bool stageTimesta
         for (size_t k = 0; k < p.stages.size(); k++)     // outputs about to be written
             if (p.pub[k])
                 daoShmBeginWrite(daoGpuStageOutput(p.stages[k])->shm);
+        if (p.partPort && !byParts)                      // -P, whole frames: the trigger's copy
+            daoGpuPortUpload(p.partPort, st);
         if (useGraph)
             cudaGraphLaunch(exec, st);
         else
@@ -842,6 +945,8 @@ static int run(const char *configPath, int cpu, int onlyStage, bool stageTimesta
                    "publish %.1f us]      ", p.onlyStage >= 0 ? daoGpuStageName(p.stages[0]) : "pipeline",
                    acc / n, worst, n * 1e6 / (nowUs() - tPrint), accWake / n,
                    accUpd / n, accGpu / n, accPub / n);
+            if (pt.on)                                   // -P: after the last packet; frames lost
+                printf("by packets, %ld lost  ", pt.lost);
             if (prof.on)
                 printf("\n  GPU us per step:%s\n", prof.report().c_str());
             fflush(stdout);
@@ -870,7 +975,7 @@ static int run(const char *configPath, int cpu, int onlyStage, bool stageTimesta
 
 static void help(const char *argv0)
 {
-    printf("usage: %s -c <config.yaml> [-s <stage>] [-C <cpu>] [-T] [-W] [-d <level>] -L\n"
+    printf("usage: %s -c <config.yaml> [-s <stage>] [-C <cpu>] [-T] [-W] [-P <spin_ns>] [-d <level>] -L\n"
            "  -h, --help  display this message and exit\n"
            "  -c  pipeline configuration (see the header of daoGpuPipeline.cpp)\n"
            "  -s  run only this stage (0 = first), triggered by its input SHM\n"
@@ -879,21 +984,27 @@ static void help(const char *argv0)
            "      not when published (about 10 us more per frame; also stageTimestamps: true)\n"
            "  -W  wait for the trigger by polling its cnt0, not on a semaphore: about 5 us sooner,\n"
            "      for a CPU core busy all the time (also trigger: {..., wait: spin})\n"
+           "  -P <spin_ns>  copy the trigger to the GPU packet by packet while it is written, when it\n"
+           "      has a packet table (daoShmSetPartLayout; whole frames until then): at the end of the\n"
+           "      frame only its last packet is left to copy. spin_ns: 0 sleep while waiting, -1 spin,\n"
+           "      N spin N ns then sleep (also trigger: {..., part: spin_ns})\n"
            "  -d  log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n"
            "  -L  run\n"
            "\n"
            "examples:\n"
            "  %s -c loop.yaml -L                    # the whole chain, semaphore wait\n"
            "  %s -c loop.yaml -C 4 -W -T -L         # pinned, spinning, stage timestamps\n"
-           "  %s -c loop.yaml -s 0 -C 5 -L          # only the first stage, in its own process\n",
-        argv0, argv0, argv0, argv0);
+           "  %s -c loop.yaml -s 0 -C 5 -L          # only the first stage, in its own process\n"
+           "  %s -c loop.yaml -C 4 -P -1 -L         # the camera frame copied by packets, spinning\n",
+        argv0, argv0, argv0, argv0, argv0);
 }
 
 int main(int argc, char **argv)
 {
     const char *config = nullptr;
     int cpu = -1, go = 0, stage = -1;
-    bool stageTimestamps = false, spin = false;
+    bool stageTimestamps = false, spin = false, part = false;
+    int64_t partSpinNs = 0;
     // the options, from the first argument (daoToolsArg* exit with an error when a value is missing)
     int left = argc - 1;
     char **arg = argv + 1;
@@ -925,6 +1036,11 @@ int main(int argc, char **argv)
         {
             spin = true;
         }
+        else if (!strcmp(opt, "-P"))
+        {
+            part = true;
+            partSpinNs = (int64_t)daoToolsArgInt(&left, &arg, opt);
+        }
         else if (!strcmp(opt, "-L"))
         {
             go = 1;
@@ -947,7 +1063,7 @@ int main(int argc, char **argv)
     daoThreadSetRtPriority(NULL, 93);
     daoMemLock();
     try {
-        return run(config, cpu, stage, stageTimestamps, spin);
+        return run(config, cpu, stage, stageTimestamps, spin, part, partSpinNs);
     } catch (const std::exception &e) {
         daoError("%s\n", e.what());
         return 1;

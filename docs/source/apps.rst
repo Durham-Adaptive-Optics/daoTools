@@ -63,6 +63,10 @@ and publishes its output at the end of the frame.
      - its first stages that can (see :doc:`cpu_pipeline`)
      - the other stages
      -
+   * - ``daoGpuPipeline -P``
+     - the packet copied to the GPU (see :doc:`gpu_pipeline`)
+     - the whole graph
+     -
 
 - The results are those without ``-P``: bit for bit, as both run the same code on the same elements in the same order
   (the sums are made in pixel order whatever the order the packets arrive in); only the MVM (and what follows it) differs
