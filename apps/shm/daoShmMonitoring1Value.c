@@ -52,6 +52,8 @@ struct timespec tnow;
 double tlastupdatedouble;
 
 #define NB_MAX_SHM 10
+/* the display is not real time: at most this many refreshes per second */
+#define MAX_DISPLAY_HZ 20.0
 
 IMAGE shm[NB_MAX_SHM];
 char shmName[NB_MAX_SHM][DAO_SHM_NAME_LEN];
@@ -77,14 +79,17 @@ static void ShowHelp(void)
 {
     printf("%s of " __DATE__ " at " __TIME__ "\n", sArgv0);
     printf("   arguments:\n");
-    printf("   -h               display this message and exit\n");
+    printf("   -h, --help       display this message and exit\n");
     printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
     printf("   -l str           display str in output\n");
     printf("   -L <nb> <SHM1> ... <SHMnb> <Hz>  display the metadata and first value of the nb SHMs\n");
-    printf("                    (1 to 10), <Hz> times per second\n");
+    printf("                    (1 to 10), <Hz> times per second (at most 20)\n");
     printf("   usage:\n");
-    printf("   -L 2 /tmp/a.im.shm /tmp/b.im.shm 25\n");
+    printf("   -L <nb> <SHM1> ... <SHMnb> <Hz>\n");
     printf("\n");
+    printf("examples:\n");
+    printf("  %s -L 2 /tmp/dmCmd00.im.shm /tmp/dmCmd01.im.shm 10\n", sArgv0);
+    printf("  %s -l loop -L 3 /tmp/lpCmd.im.shm /tmp/g.im.shm /tmp/clock.im.shm 5\n", sArgv0);
 }
 /*--------------------------------------------------------------------------*/
 /* the first value of an SHM, whatever its data type */
@@ -266,6 +271,11 @@ static void DecodeArgs(int argc, char **argv)
                             daoError("-L: the display rate must be positive\n");
                             exit(2);
                         }
+                        if (frequency > MAX_DISPLAY_HZ)
+                        {
+                            daoWarning("-L: %g Hz, displaying at %g Hz (the most)\n", frequency, MAX_DISPLAY_HZ);
+                            frequency = MAX_DISPLAY_HZ;
+                        }
                         daoInfo("%f \n", frequency);
                         if (realTimeLoop() != 0)         /* could not start, or failed (see above) */
                         {
@@ -287,11 +297,15 @@ int main(int argc, char **argv)
      **	Fetch the arguments and do what is requested
      */
 {
-    // r = seteuid(euid_called); //This goes up to maximum privileges
-    daoThreadSetRtPriority(NULL, 93); //any number from 0-99; falls back + warns if not permitted
-    // r = seteuid(euid_real);//Go back to normal privileges
-
     sArgv0 = *argv;
+    if (daoToolsHelpRequested(argc, argv))
+    {                    /* -h / --help: only the help, before RT priority or SHMs */
+        ShowHelp();
+        return 0;
+    }
+
+    // not real time: a display, normal priority (no RT priority taken from the loop)
+
     if (argc < 2)
     {                    /* nothing to do: say how */
         ShowHelp();

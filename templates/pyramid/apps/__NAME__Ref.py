@@ -24,8 +24,16 @@ import daoToolsLib as lib
 from __NAME__Paths import load_npy, save_npy, shm
 
 
+EXAMPLES = """examples:
+  __NAME__Ref.py set                    the mean of 50 frames as the reference, saved
+  __NAME__Ref.py set -n 200             of 200 frames
+  __NAME__Ref.py reset                  zero reference
+  __NAME__Ref.py load                   the saved one
+"""
+
+
 def main():
-    ap = argparse.ArgumentParser(description=__doc__,
+    ap = argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('action', choices=('set', 'reset', 'save', 'load'), nargs='?', default='set')
     ap.add_argument('-n', '--nframes', type=int, default=50, help='frames averaged by set')

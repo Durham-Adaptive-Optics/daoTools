@@ -110,9 +110,10 @@ daoCentroidCorrFFTCtx* daoCentroidSpotsCorrelationFFTInit(int boxSize, int nSuba
     return ctx;
 }
 
-int_fast8_t daoCentroidSpotsCorrelationFFT(daoCentroidCorrFFTCtx* ctx,
+static int_fast8_t daoCentroidSpotsCorrelationFFT_impl(daoCentroidCorrFFTCtx* ctx,
     const float* image, int imageSizeX, int imageSizeY,
-    const float* ref, float threshold, float minFlux, float* cent) {
+    const float* ref, float threshold, float minFlux, float* cent, const int *list_, int nList_)
+{
     (void)imageSizeY;
     daoTrace("\n");
     if (!ctx) {
@@ -132,7 +133,8 @@ int_fast8_t daoCentroidSpotsCorrelationFFT(daoCentroidCorrFFTCtx* ctx,
     float* cyOut   = cent + nSuba;
     float* fluxOut = cent + 2 * nSuba;
 
-    for (int s = 0; s < nSuba; ++s) {
+    for (int i_ = 0; i_ < (list_ ? nList_ : nSuba); ++i_) {
+        const int s = list_ ? list_[i_] : i_;
         const int x0 = (int)roundf(refX[s]) - boxSize / 2;
         const int y0 = (int)roundf(refY[s]) - boxSize / 2;
 
@@ -222,6 +224,22 @@ int_fast8_t daoCentroidSpotsCorrelationFFT(daoCentroidCorrFFTCtx* ctx,
 
     return DAO_SUCCESS;
 }
+
+int_fast8_t daoCentroidSpotsCorrelationFFT(daoCentroidCorrFFTCtx* ctx,
+    const float* image, int imageSizeX, int imageSizeY,
+    const float* ref, float threshold, float minFlux, float* cent)
+{
+    return daoCentroidSpotsCorrelationFFT_impl(ctx, image, imageSizeX, imageSizeY, ref, threshold, minFlux, cent, NULL, 0);
+}
+
+/* daoCentroidSpotsCorrelationFFT for the subapertures of list only (n of them): the others are left as they are */
+int_fast8_t daoCentroidSpotsCorrelationFFTList(daoCentroidCorrFFTCtx* ctx,
+    const float* image, int imageSizeX, int imageSizeY,
+    const float* ref, float threshold, float minFlux, float* cent, const int *list, int n)
+{
+    return daoCentroidSpotsCorrelationFFT_impl(ctx, image, imageSizeX, imageSizeY, ref, threshold, minFlux, cent, list, n);
+}
+
 
 /**
  * @brief Blend this frame's centroid-aligned observation into the cached
@@ -365,9 +383,10 @@ daoCentroidCorrFFTDoubleCtx* daoCentroidSpotsCorrelationFFTDoubleInit(int boxSiz
     return ctx;
 }
 
-int_fast8_t daoCentroidSpotsCorrelationFFTDouble(daoCentroidCorrFFTDoubleCtx* ctx,
+static int_fast8_t daoCentroidSpotsCorrelationFFTDouble_impl(daoCentroidCorrFFTDoubleCtx* ctx,
     const double* image, int imageSizeX, int imageSizeY,
-    const double* ref, double threshold, double minFlux, double* cent) {
+    const double* ref, double threshold, double minFlux, double* cent, const int *list_, int nList_)
+{
     (void)imageSizeY;
     daoTrace("\n");
     if (!ctx) {
@@ -387,7 +406,8 @@ int_fast8_t daoCentroidSpotsCorrelationFFTDouble(daoCentroidCorrFFTDoubleCtx* ct
     double* cyOut   = cent + nSuba;
     double* fluxOut = cent + 2 * nSuba;
 
-    for (int s = 0; s < nSuba; ++s) {
+    for (int i_ = 0; i_ < (list_ ? nList_ : nSuba); ++i_) {
+        const int s = list_ ? list_[i_] : i_;
         const int x0 = (int)round(refX[s]) - boxSize / 2;
         const int y0 = (int)round(refY[s]) - boxSize / 2;
 
@@ -467,6 +487,22 @@ int_fast8_t daoCentroidSpotsCorrelationFFTDouble(daoCentroidCorrFFTDoubleCtx* ct
 
     return DAO_SUCCESS;
 }
+
+int_fast8_t daoCentroidSpotsCorrelationFFTDouble(daoCentroidCorrFFTDoubleCtx* ctx,
+    const double* image, int imageSizeX, int imageSizeY,
+    const double* ref, double threshold, double minFlux, double* cent)
+{
+    return daoCentroidSpotsCorrelationFFTDouble_impl(ctx, image, imageSizeX, imageSizeY, ref, threshold, minFlux, cent, NULL, 0);
+}
+
+/* daoCentroidSpotsCorrelationFFTDouble for the subapertures of list only (n of them): the others are left as they are */
+int_fast8_t daoCentroidSpotsCorrelationFFTDoubleList(daoCentroidCorrFFTDoubleCtx* ctx,
+    const double* image, int imageSizeX, int imageSizeY,
+    const double* ref, double threshold, double minFlux, double* cent, const int *list, int n)
+{
+    return daoCentroidSpotsCorrelationFFTDouble_impl(ctx, image, imageSizeX, imageSizeY, ref, threshold, minFlux, cent, list, n);
+}
+
 
 /** @brief Double-precision counterpart of daoCentroidSpotsCorrelationFFTUpdateRef. */
 int_fast8_t daoCentroidSpotsCorrelationFFTUpdateRefDouble(daoCentroidCorrFFTDoubleCtx* ctx,

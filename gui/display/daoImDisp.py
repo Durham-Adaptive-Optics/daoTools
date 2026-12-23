@@ -5,14 +5,19 @@ Image Display - Real-time image display from shared memory (no .ui file)
 Usage: daoImDisp.py <shmName> [options]
 
 Options:
-  --fps   Update rate in Hz (default: 10)
+  --fps   Update rate in Hz (default: 10, at most 50); the SHM counter is
+          polled at this rate and the image is only redrawn on a new frame
   --size  Display size in pixels (default: 600)
   --light Use light mode (default: dark)
+"""
 
-Examples:
+EXAMPLES = """examples:
   daoImDisp.py /tmp/ws00image.im.shm
   daoImDisp.py /tmp/ws00image.im.shm --fps 20 --light
+  daoImDisp.py /tmp/image.im.shm --size 400
 """
+
+FPS_MAX = 50.0  # Hz, the QTimer interval never goes below 20 ms
 
 import os
 import sys
@@ -59,12 +64,15 @@ def make_stylesheet(light):
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description='Real-time image display from shared memory')
+    p = argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('shmName',            help='Shared memory path')
-    p.add_argument('--fps',  type=float, default=10.0, help='Update rate in Hz (default: 10)')
+    p.add_argument('--fps',  type=float, default=10.0, help='Update rate in Hz, at most 50 (default: 10)')
     p.add_argument('--size', type=int,   default=600,  help='Display size in pixels (default: 600)')
     p.add_argument('--light', action='store_true',     help='Light mode (default: dark)')
-    return p.parse_args()
+    args = p.parse_args()
+    args.fps = min(max(args.fps, 0.1), FPS_MAX)
+    return args
 
 
 def main():
@@ -147,26 +155,41 @@ def main():
     # State
     t_ref  = [time.time()]
     cnt_ref = [shm.get_counter()]
+    # counter of the frame on screen (None: nothing drawn yet), last max, and
+    # a flag set by the Log checkbox to redraw without a new frame
+    shown = {'cnt': None, 'max': float('nan'), 'dirty': True}
+
+    def mark_dirty(*_):
+        shown['dirty'] = True
+
+    log_cb.toggled.connect(mark_dirty)
 
     def update():
-        im = shm.get_data().astype(float)
-        disp = im.reshape(nx, ny)
-        if log_cb.isChecked():
-            disp = np.log10(1.0 + np.clip(disp, 0, None))   # negative values -> 0
-        img_item.setImage(np.rot90(disp, 3))
-
         cnt2 = shm.get_counter()
+        # read, convert and redraw only a new frame (or after a UI change)
+        if cnt2 != shown['cnt'] or shown['dirty']:
+            shown['cnt'] = cnt2
+            shown['dirty'] = False
+            im = shm.get_data().astype(float)
+            disp = im.reshape(nx, ny)
+            if log_cb.isChecked():
+                disp = np.log10(1.0 + np.clip(disp, 0, None))   # negative values -> 0
+            img_item.setImage(np.rot90(disp, 3))
+            shown['max'] = im.max()
+
         t2   = time.time()
         dt   = t2 - t_ref[0]
         freq = (cnt2 - cnt_ref[0]) / dt if dt > 0 else 0.0
         t_ref[0]   = t2
         cnt_ref[0] = cnt2
 
-        info_label.setText(f"{freq:.2f} Hz    max={im.max():.1f}")
+        text = f"{freq:.2f} Hz    max={shown['max']:.1f}"
+        if text != info_label.text():
+            info_label.setText(text)
 
     timer = QtCore.QTimer()
     timer.timeout.connect(update)
-    timer.start(int(1000 / args.fps))
+    timer.start(max(20, int(1000 / args.fps)))
 
     win.adjustSize()
     win.show()

@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
+"""
+Display a 2D wavefront SHM (the map SHM only sets the view range).
+
+The image is only rebuilt when the wavefront counter moves.
+"""
 
 from PyQt5.uic import loadUiType
-import sys, getopt
-from PyQt5 import QtGui
+import sys
+import argparse
 from PyQt5 import QtCore
 from PyQt5.QtWidgets import QApplication
 from PyQt5.QtGui import QIcon
@@ -35,18 +40,18 @@ class Main(QMainWindow, Ui_MainWindow):
         self.hist.vb.setMouseEnabled(y=False)  # Disable auto-scaling
 
         # Create SHM object
-        print(shmimName)
         self.shmim = dao.shm(shmimName)
         self.shmmap = dao.shm(shmmapName)
         # set display according to SHM size
-        print(str(self.shmmap.get_meta_data()['size'][0])+','+str(self.shmmap.get_meta_data()['size'][1]))
-        self.vb.setRange(QtCore.QRectF(0, 0, self.shmmap.get_meta_data()['size'][0], self.shmmap.get_meta_data()['size'][1]))
+        size = self.shmmap.get_meta_data()['size']
+        self.vb.setRange(QtCore.QRectF(0, 0, size[0], size[1]))
         # Get first image
         im = self.shmim.get_data()
         self.map = self.shmmap.get_data()
         self.img.setImage(im.reshape(im.shape[0],im.shape[1]))
-        # save first counter
-        self.imCnt1 = self.shmim.get_meta_data()['cnt0']
+        # save first counter (also the last rendered one)
+        self.imCnt1 = self.shmim.get_counter()
+        self.lastCnt = self.imCnt1
         # Create QT timer to update display
         self.timer  = QtCore.QTimer(self)
         # Throw event timeout with an interval of 50 milliseconds
@@ -62,10 +67,8 @@ class Main(QMainWindow, Ui_MainWindow):
 
     def CheckBox1CB(self):
         """ Check Box callback """
-        if self.checkBox1.isChecked():
-            self.log=True
-        else:
-            self.log=False
+        self.log = self.checkBox1.isChecked()
+        self.lastCnt = None  # redraw with the new scale at the next tick
 
     def Start(self):
         """ Start timer """
@@ -77,42 +80,44 @@ class Main(QMainWindow, Ui_MainWindow):
 
     @QtCore.pyqtSlot()
     def Update(self):
-        """ Update the GUI """
-        # Update the displayed image with the data of the SHM
-        im=self.shmim.get_data()
-        if self.log==True:
-            im=np.log(im)
-        self.img.setImage(im.reshape(im.shape[0],im.shape[1]))
+        """ Update the GUI: rebuild the image only when the counter moved """
+        cnt = self.shmim.get_counter()
+        if cnt != self.lastCnt:
+            self.lastCnt = cnt
+            im = self.shmim.get_data()
+            if self.log:
+                im = np.log(im)
+            self.img.setImage(im.reshape(im.shape[0],im.shape[1]))
         # get the counter
         self.imCnt2 = self.shmim.get_counter()
-#        sys.stdout.write("\r%d"%self.imCnt2)
-#        sys.stdout.flush()
-        self.t2=time.time()
+        self.t2 = time.time()
         ellapsedTime = self.t2-self.t1
         nbImage = self.imCnt2-self.imCnt1
         # display frequency
         self.freqLabel.setText(str('%.2f Hz' %(nbImage/ellapsedTime)))
-        self.t1=self.t2
-        self.imCnt1=self.imCnt2
+        self.t1 = self.t2
+        self.imCnt1 = self.imCnt2
+
+
+def parse_args(argv=None):
+    """Parse the command line (options kept from the former getopt version)."""
+    parser = argparse.ArgumentParser(
+        prog='daoWfDispMap.py', description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='examples:\n'
+               '  daoWfDispMap.py\n'
+               '  daoWfDispMap.py -s /tmp/wavefront.im.shm -m /tmp/wfMap.im.shm\n'
+               '  daoWfDispMap.py --shm /tmp/residual.im.shm --map /tmp/pupilMap.im.shm\n')
+    parser.add_argument('-s', '--shm', '--shmimName', dest='shm', default='/tmp/image.im.shm',
+                        help='wavefront SHM (default: %(default)s)')
+    parser.add_argument('-m', '--map', '--mapName', dest='map', default='/tmp/map.im.shm',
+                        help='map SHM (default: %(default)s)')
+    return parser.parse_args(argv)
+
 
 if __name__ == '__main__':
-    shmimName = '/tmp/image.im.shm'
-    shmmapName = '/tmp/map.im.shm'
-    try:
-        opts, args = getopt.getopt(sys.argv[1:],"hs:m:",["help", "shmimName=", "mapName="])
-    except getopt.GetoptError:
-      print('err, usage: daoWfDisp.py -s <shmimName> -m <shmmapName>')
-      sys.exit(2)
-    print(opts)
-    print(args)
-    for opt, arg in opts:
-        if opt == '-h':
-            print('imDisp.py -s <shmimName> -m <shmmapName>')
-            sys.exit()
-        elif opt in ("-s", "--shm"):
-            shmimName = str(arg)
-        elif opt in ("-m", "--map"):
-            shmmapName = str(arg)
+    args = parse_args()
+    shmimName, shmmapName = args.shm, args.map
     app = QApplication([])
     # dao logo in the window's title bar
     logo = os.path.join(os.getenv('DAOROOT', ''), 'data', 'daoLogo.png')

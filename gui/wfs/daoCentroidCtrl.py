@@ -6,13 +6,6 @@ Threshold is a fraction of each subaperture's local max (relativeThreshold =
 threshold * localMax), as used by daoComputeCentroidRelative / RelativeRef, so
 it is a value in [0, 1] rather than a raw ADU count.
 
-Usage: daoCentroidCtrl.py [options]
-
-Options:
-  -t  Threshold shm   (default: /tmp/shThreshold.im.shm)
-  -i  WFS image shm, for the max/mean readout only (default: /tmp/shIm.im.shm)
-  --light  Light mode (default: dark)
-
 Examples:
   daoCentroidCtrl.py
   daoCentroidCtrl.py -t /tmp/shThreshold.im.shm -i /tmp/shIm.im.shm
@@ -21,7 +14,7 @@ Examples:
 
 from PyQt5.uic import loadUiType
 import sys
-import getopt
+import argparse
 import os
 import numpy as np
 from PyQt5 import QtCore
@@ -79,10 +72,16 @@ class Main(QMainWindow, Ui_MainWindow):
         self.shmImg = None
         if imgShmName:
             try:
+                # header check first: no open (nor network lookup) of a missing SHM
+                if dao.shm_info(imgShmName) is None:
+                    raise FileNotFoundError(imgShmName)
                 self.shmImg = dao.shm(imgShmName)
             except Exception:
                 self.shmImg = None
                 self.imgStatsLabel.setText(f'image shm unavailable: {imgShmName}')
+        # last counters read: the timer only reads data when they move
+        self.thrCnt = self.shmThreshold.get_counter()
+        self.imgCnt = None
 
         self.thresholdSpin.setRange(0.0, 1.0)
         self.thresholdSpin.setDecimals(3)
@@ -134,38 +133,44 @@ class Main(QMainWindow, Ui_MainWindow):
 
     @QtCore.pyqtSlot()
     def Update(self):
-        # Pick up changes made by another instance of this GUI, or by a script.
-        current = float(self.shmThreshold.get_data()[0, 0])
-        if abs(current - self.thresholdSpin.value()) > 1e-6:
-            self._setControls(current)
+        # Pick up changes made by another instance of this GUI, or by a script
+        # (only read when the threshold counter moved).
+        cnt = self.shmThreshold.get_counter()
+        if cnt != self.thrCnt:
+            self.thrCnt = cnt
+            current = float(self.shmThreshold.get_data()[0, 0])
+            if abs(current - self.thresholdSpin.value()) > 1e-6:
+                self._setControls(current)
 
         if self.shmImg is not None:
             try:
-                im = self.shmImg.get_data()
-                self.imgStatsLabel.setText(f'image max: {float(im.max()):.1f}   mean: {float(im.mean()):.1f}')
+                cnt = self.shmImg.get_counter()
+                if cnt != self.imgCnt:
+                    self.imgCnt = cnt
+                    im = self.shmImg.get_data()
+                    self.imgStatsLabel.setText(f'image max: {float(im.max()):.1f}   mean: {float(im.mean()):.1f}')
             except Exception:
                 pass
 
 
+def parse_args(argv=None):
+    """Parse the command line (same options as the former getopt version)."""
+    parser = argparse.ArgumentParser(
+        prog='daoCentroidCtrl.py',
+        description=__doc__.split('Examples:')[0],
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='examples:' + __doc__.split('Examples:')[1].rstrip() + '\n')
+    parser.add_argument('-t', '--threshold', default='/tmp/shThreshold.im.shm',
+                        help='threshold shm (default: %(default)s)')
+    parser.add_argument('-i', '--img', default='/tmp/shIm.im.shm',
+                        help='WFS image shm, for the max/mean readout only (default: %(default)s)')
+    parser.add_argument('--light', action='store_true', help='light mode (default: dark)')
+    return parser.parse_args(argv)
+
+
 if __name__ == '__main__':
-    thresholdShmName = '/tmp/shThreshold.im.shm'
-    imgShmName       = '/tmp/shIm.im.shm'
-    light            = False
-    try:
-        opts, args = getopt.getopt(sys.argv[1:], "ht:i:", ["help", "threshold=", "img=", "light"])
-    except getopt.GetoptError:
-        print('err, usage: daoCentroidCtrl.py -t <thresholdShm> -i <imgShm> [--light]')
-        sys.exit(2)
-    for opt, arg in opts:
-        if opt == '-h':
-            print('daoCentroidCtrl.py -t <thresholdShm> -i <imgShm> [--light]')
-            sys.exit()
-        elif opt in ("-t", "--threshold"):
-            thresholdShmName = arg
-        elif opt in ("-i", "--img"):
-            imgShmName = arg
-        elif opt == '--light':
-            light = True
+    args = parse_args()
+    thresholdShmName, imgShmName, light = args.threshold, args.img, args.light
 
     app = QApplication([])
     # dao logo in the window's title bar

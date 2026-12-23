@@ -12,7 +12,6 @@ The only place the twin touches DAO.
 The pipeline (daoNewPipeline.py output) creates these SHM segments; run
 __NAME__CreateShm.py there first.
 """
-import os
 import time
 
 import dao
@@ -47,9 +46,13 @@ class TwinItf:
         self.dm_clip = float(clip) if clip else None       # None: never clipped
         self.saturated = 0                                 # actuators clipped in the last command
 
+        # the headers only (dao.shm_info: no mapping, nothing written): present, ready,
+        # and the frames' shapes
+        info = {p: dao.shm_info(p) for p in (DM_CMD, WFS_RAW, SCI_IMG)}
         for path in (DM_CMD, WFS_RAW):
-            if not os.path.exists(path):
-                raise RuntimeError(f'{path} missing — run __NAME__CreateShm.py in the pipeline first')
+            if info[path] is None:
+                raise RuntimeError(f'{path} missing or not ready — run __NAME__CreateShm.py '
+                                   'in the pipeline first')
 
         self.shm_dm = dao.shm(DM_CMD)
         # take this handle's semaphore now: a command posted before the first wait
@@ -57,9 +60,9 @@ class TwinItf:
         _ = self.shm_dm.sem
         self._cmd_count = self.shm_dm.get_counter()
         self.shm_wfs = dao.shm(WFS_RAW)
-        self._wfs_shape = self.shm_wfs.get_data().shape
-        self.shm_sci = dao.shm(SCI_IMG) if os.path.exists(SCI_IMG) else None
-        self._sci_shape = self.shm_sci.get_data().shape if self.shm_sci else None
+        self._wfs_shape = tuple(info[WFS_RAW]['shape'])
+        self.shm_sci = dao.shm(SCI_IMG) if info[SCI_IMG] is not None else None
+        self._sci_shape = tuple(info[SCI_IMG]['shape']) if self.shm_sci else None
 
     def read_dm_coefs(self, timeout=1.0):
         """Wait for a DM command newer than the last WFS frame written; False on timeout.

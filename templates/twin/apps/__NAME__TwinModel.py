@@ -187,5 +187,15 @@ def write_m2a(model, shm_path='/tmp/__NAME__M2A.im.shm', kind='KL'):
     return out
 
 
+EXAMPLES = """examples:
+  __NAME__TwinModel.py                  build the model once: checks the configuration,
+                                        OOPAO and the pipeline's SHMs (nothing written)
+  python3 -c 'from __NAME__TwinModel import build_model; print(build_model().dm.nValidAct)'
+"""
+
+
 if __name__ == '__main__':
+    import argparse
+    argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
+                            formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     build_model()

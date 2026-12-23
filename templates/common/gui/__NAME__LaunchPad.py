@@ -17,6 +17,7 @@ so the GUIs it starts inherit them; the pipeline and the twin are started with e
 CPU, their scripts pin them. GUIs get DAO_SHM_AUTO_REATTACH=1: their SHMs follow a
 restart of the pipeline (daoBase).
 """
+import argparse
 import os
 import shlex
 import shutil
@@ -301,7 +302,15 @@ class LaunchPad(QMainWindow):
         super().closeEvent(e)
 
 
+EXAMPLES = """examples:
+  __NAME__LaunchPad.py            the launchpad, its messages in this terminal
+  __NAME__                        the same, detached from the terminal
+"""
+
+
 def main():
+    argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
+                            formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     all_cpus = os.sched_getaffinity(0) if hasattr(os, 'sched_getaffinity') else None
     cpus = other_cpus()
     if cpus:

@@ -28,13 +28,16 @@ static void ShowHelp(const char *argv0)
     printf("   Sends each new frame of <SHM> (float), as one UDP datagram, to <IP>:<PORT>.\n");
     printf("   usage:\n");
     printf("   %s <SHM> <IP> <PORT>\n", argv0);
-    printf("   %s -h            display this message and exit\n", argv0);
+    printf("   %s -h|--help     display this message and exit\n", argv0);
     printf("\n");
+    printf("examples:\n");
+    printf("  %s /tmp/dmCmd.im.shm 192.168.1.20 5000\n", argv0);
+    printf("  %s /tmp/dmCmd.im.shm 127.0.0.1 6000\n", argv0);
 }
 
 int main(int argc, char *argv[])
 {
-    if (argc == 2 && strcmp(argv[1], "-h") == 0)
+    if (daoToolsHelpRequested(argc, argv))
     {
         ShowHelp(argv[0]);
         return 0;

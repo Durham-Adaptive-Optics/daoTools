@@ -14,6 +14,10 @@
 #include <stdexcept>
 #include <sys/socket.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <libkern/OSByteOrder.h>
+#define htobe64(x) OSSwapHostToBigInt64(x)
+#endif
 
 namespace Dao::DAQ {
 
@@ -53,7 +57,7 @@ void Mudpi1Writer::CreateNetworkSocket_()
     /* Store the destination endpoint for each datagram sent by write().
     */
     endpoint_.sin_family = AF_INET;
-    endpoint_.sin_port = ::htons(params_.netPort);
+    endpoint_.sin_port = htons(params_.netPort);
     if(::inet_pton(AF_INET, params_.netAddress.value().c_str(), &endpoint_.sin_addr) != 1) {
         throw std::runtime_error(LOGFMT(
             "failed to create socket for smem {} mudpi sink: invalid address '{}'",
@@ -65,8 +69,15 @@ void Mudpi1Writer::CreateNetworkSocket_()
      * ensures tests identify fragmentation occurring or gives hard error during
      * use.
     */
+#if defined(IP_MTU_DISCOVER)
     constexpr auto IP_MTU_SETTING { IP_PMTUDISC_DO };
     if(::setsockopt(socketHandle_, IPPROTO_IP, IP_MTU_DISCOVER, &IP_MTU_SETTING, sizeof(IP_MTU_SETTING)) != 0) {
+#else
+    /* macOS / BSD: the don't-fragment bit is set with IP_DONTFRAG.
+    */
+    constexpr int IP_DONTFRAG_SETTING { 1 };
+    if(::setsockopt(socketHandle_, IPPROTO_IP, IP_DONTFRAG, &IP_DONTFRAG_SETTING, sizeof(IP_DONTFRAG_SETTING)) != 0) {
+#endif
          throw std::runtime_error(LOGFMT(
             "failed to disallow socket ip-fragmentation for smem {} mudpi sink: {}", 
             parentID_, ::strerror(errno)
@@ -79,12 +90,12 @@ void Mudpi1Writer::InitDatagramBuffer_()
     /* Define protocol field values that don't change across samples,
      * encoding them as big-endian as per the MUDPI spec.
     */
-    const std::uint16_t MudpiVersion = ::htons(1);
-    const std::uint16_t ComponentID = ::htons('D' << 8 | 'U'); // DU = Durham University. 
-    const std::int32_t TopicID = ::htonl(params_.topic);
+    const std::uint16_t MudpiVersion = htons(1);
+    const std::uint16_t ComponentID = htons('D' << 8 | 'U'); // DU = Durham University. 
+    const std::int32_t TopicID = htonl(params_.topic);
     
     NumFrames_ = std::ceil((float)SmemSampleSize_ / MaxMudpiPayloadSize_);
-    const std::uint16_t NumFrames = ::htons(NumFrames_);
+    const std::uint16_t NumFrames = htons(NumFrames_);
 
     /* Copy static MUDPI fields into datagram buffer.
     */
@@ -109,7 +120,7 @@ void Mudpi1Writer::write(const QueueType& sample)
             parentID_, SampleMetadata.cnt0
         ));
     }
-    const std::uint32_t SampleID = ::htonl(static_cast<std::uint32_t>(SampleMetadata.cnt0));
+    const std::uint32_t SampleID = htonl(static_cast<std::uint32_t>(SampleMetadata.cnt0));
     const std::uint64_t Timestamp = [&SampleMetadata] {
         const auto ts = static_cast<double>(SampleMetadata.atime.tsfixed.secondlong);
         std::uint64_t ValueView {};
@@ -131,8 +142,8 @@ void Mudpi1Writer::write(const QueueType& sample)
         const std::uint16_t payloadSize = std::min(MaxMudpiPayloadSize_, SmemSampleSize_ - BytesSent);
         const std::size_t DatagramSize = MudpiProtocolOverhead_ + payloadSize;
 
-        const std::uint16_t BEframeID = ::htons(frameID);
-        const std::uint16_t BEpayloadSize = ::htons(payloadSize);
+        const std::uint16_t BEframeID = htons(frameID);
+        const std::uint16_t BEpayloadSize = htons(payloadSize);
         std::memcpy(head + 24,  &BEframeID,        sizeof(BEframeID));
         std::memcpy(head + 28,  &BEpayloadSize,    sizeof(BEpayloadSize));
         std::memcpy(head + 30,  payload,           payloadSize);

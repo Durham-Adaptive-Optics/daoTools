@@ -16,7 +16,7 @@ time given to the millisecond includes that whole millisecond, so times
 copied from --list work as shown. Without -o, only prints what would be
 extracted.
 
-Examples:
+examples:
   daoDAQExtract.py $DAODATA --list
   daoDAQExtract.py $DAODATA --start 17:40 --end 17:45 -o wfs_1740.h5
   daoDAQExtract.py $DAODATA --start "2026-09-23 17:40" --end "2026-09-23 17:40:10" \\
@@ -54,7 +54,7 @@ def print_catalog(catalog, utc):
 def main():
     p = argparse.ArgumentParser(description="Extract daoDAQ telemetry between two times.",
                                 formatter_class=argparse.RawDescriptionHelpFormatter,
-                                epilog=__doc__.split("Examples:")[1].join(["Examples:", ""]))
+                                epilog=__doc__.split("examples:")[1].join(["examples:", ""]))
     p.add_argument("root", help="daoDAQ root_storage (folder holding the session folders)")
     p.add_argument("--list", action="store_true", help="list sessions, sources and time spans")
     p.add_argument("--start", help="start time (default: first recorded frame)")

@@ -39,7 +39,7 @@ static void ShowHelp(void)
     printf("   into <out SHM> (from its first value) and publish it, with in's cnt2.\n");
     printf("   Both SHMs have the same data type.\n");
     printf("   arguments:\n");
-    printf("   -h               display this message and exit\n");
+    printf("   -h, --help       display this message and exit\n");
     printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
     printf("   -S               list of SHM (full path separated by space)\n");
     printf("   -s <semNb>       a fixed semaphore to wait on (default: one of its own)\n");
@@ -49,6 +49,10 @@ static void ShowHelp(void)
     printf("   usage (options must precede -L):\n");
     printf("   -S <in SHM> <out SHM> [-o <offset>] [-n <n>] [-s <semNb>] -L\n");
     printf("\n");
+    printf("examples:\n");
+    printf("  %s -S /tmp/slopes.im.shm /tmp/slopesX.im.shm -n 400 -L\n", sArgv0);
+    printf("  %s -S /tmp/slopes.im.shm /tmp/slopesY.im.shm -o 400 -n 400 -L\n", sArgv0);
+    printf("  %s -s 3 -S /tmp/modes.im.shm /tmp/ttModes.im.shm -n 2 -L\n", sArgv0);
 }
 
 static size_t elemSize(uint8_t atype)
@@ -192,9 +196,15 @@ static void DecodeArgs(int argc, char **argv)
 /*==========================================================================*/
 int main(int argc, char **argv)
 {
+    sArgv0 = *argv;
+    if (daoToolsHelpRequested(argc, argv))
+    {                    /* -h / --help: only the help, before RT priority or SHMs */
+        ShowHelp();
+        return 0;
+    }
+
     daoThreadSetRtPriority(NULL, 93); //any number from 0-99; falls back + warns if not permitted
 
-    sArgv0 = *argv;
     if (argc < 2)
     {                    /* nothing to do: say how */
         ShowHelp();

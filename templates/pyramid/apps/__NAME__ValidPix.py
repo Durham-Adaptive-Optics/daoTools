@@ -64,8 +64,16 @@ def widen(mask, margin):
     return out
 
 
+EXAMPLES = """examples:
+  __NAME__ValidPix.py --show            the numbers only, nothing changed
+  __NAME__ValidPix.py                   Illum measured, applied at once, saved
+  __NAME__ValidPix.py --pup --modulate  Pup too (next __NAME__Start), DM poked meanwhile
+  __NAME__ValidPix.py --reset           back to the configuration's pupil discs
+"""
+
+
 def main():
-    ap = argparse.ArgumentParser(description=__doc__,
+    ap = argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('-n', '--nframes', type=int, default=100)
     ap.add_argument('--threshold', type=float, default=0.3,

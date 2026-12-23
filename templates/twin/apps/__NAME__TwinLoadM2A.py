@@ -17,8 +17,14 @@ import argparse
 from __NAME__TwinModel import build_model, write_m2a
 
 
+EXAMPLES = """examples:
+  __NAME__TwinLoadM2A.py                KL basis into __NAME__M2A
+  __NAME__TwinLoadM2A.py --zernike      Zernike basis
+"""
+
+
 def main():
-    ap = argparse.ArgumentParser(description=__doc__,
+    ap = argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--zernike', action='store_true', help='Zernike basis instead of KL')
     args = ap.parse_args()

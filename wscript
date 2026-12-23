@@ -149,8 +149,12 @@ int main() {
 	# Rust tools (gui/shm/<name>/Cargo.toml: daoShmTui), built by cargo when it is found and recent
 	# enough; never required.
 	conf.env.RUST_AVAILABLE = False  # Default to False
+	# all three read and write the SHMs through daoBase's Rust client (libdao)
+	dao_rust_why = '' if getattr(conf.options, 'without_rust', False) else dao_rust_missing(conf)
 	if getattr(conf.options, 'without_rust', False):
 		print("--without-rust: skipping daoShmTui.")
+	elif dao_rust_why:
+		print("Skipping the Rust tools: daoShmTui, daoShmViewerGpui, daoShmViewerEgui (%s)." % dao_rust_why)
 	else:
 		try:
 			conf.find_program('cargo', var='CARGO')
@@ -170,6 +174,8 @@ int main() {
 	conf.env.GPUI_AVAILABLE = False
 	if getattr(conf.options, 'without_rust', False) or getattr(conf.options, 'without_gpui', False):
 		print("--without-rust / --without-gpui: skipping daoShmViewerGpui.")
+	elif dao_rust_why:
+		pass
 	else:
 		why = gpui_missing(conf)
 		if why:
@@ -184,6 +190,8 @@ int main() {
 	conf.env.EGUI_AVAILABLE = False
 	if getattr(conf.options, 'without_rust', False) or getattr(conf.options, 'without_egui', False):
 		print("--without-rust / --without-egui: skipping daoShmViewerEgui.")
+	elif dao_rust_why:
+		pass
 	else:
 		why = rustup_missing(conf, 'daoShmViewerEgui', 'CARGO_EGUI')
 		if why:
@@ -305,6 +313,42 @@ def rustup_missing(conf, name, var):
 	conf.env[var] = [cargo]
 	return ''
 
+def dao_rust_missing(conf):
+	"""Why the Rust tools cannot use daoBase's Rust client ('' when they can). daoBase's
+	waf install puts it in $DAOROOT/rust/dao (when it found cargo and libclang); its
+	bindgen needs libclang here too. Links gui/shm/daoBase-rust to it (their Cargo.toml)."""
+	root = os.environ.get('DAOROOT') or conf.env.PREFIX
+	crate = os.path.join(root, 'rust', 'dao')
+	if not os.path.isfile(os.path.join(crate, 'Cargo.toml')):
+		return ("daoBase's Rust client is not installed in %s: install daoBase with cargo and "
+		        "libclang found" % crate)
+	if not find_libclang():
+		return 'no libclang, for bindgen: apt install libclang-dev, dnf install clang-devel, brew install llvm'
+	link = os.path.join(conf.path.abspath(), 'gui', 'shm', 'daoBase-rust')
+	if os.path.realpath(link) != os.path.realpath(crate):
+		if os.path.islink(link):
+			os.remove(link)
+		os.symlink(crate, link)
+	return ''
+
+def find_libclang():
+	"""Whether bindgen will find libclang: $LIBCLANG_PATH, the usual LLVM folders, or the
+	linker cache (the same check as daoBase's)."""
+	dirs = [os.environ.get('LIBCLANG_PATH', '')]
+	dirs += glob.glob('/usr/lib/llvm-*/lib') + glob.glob('/usr/lib64/llvm*/lib')
+	dirs += ['/usr/lib', '/usr/lib64', '/usr/lib/x86_64-linux-gnu', '/usr/lib/aarch64-linux-gnu',
+	         '/opt/homebrew/opt/llvm/lib', '/usr/local/opt/llvm/lib',
+	         '/Library/Developer/CommandLineTools/usr/lib',
+	         '/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib']
+	for d in dirs:
+		if d and (glob.glob(os.path.join(d, 'libclang*.so*')) or glob.glob(os.path.join(d, 'libclang*.dylib'))):
+			return True
+	try:
+		import subprocess
+		return 'libclang' in subprocess.run(['ldconfig', '-p'], capture_output=True, text=True).stdout
+	except OSError:
+		return False
+
 def rust_target_dir(ctx, name='daoShmTui'):
 	return os.path.join(ctx.bldnode.abspath(), RUST_TOOLS[name][1])
 
@@ -317,6 +361,7 @@ def cargo_build(task):
 	                      os.path.join(project, 'Cargo.toml'), '--target-dir', rust_target_dir(gen.bld, name)]
 	# run in the project: rustup takes the toolchain of its rust-toolchain.toml from there
 	env = dict(os.environ, RUSTUP_AUTO_INSTALL='0')
+	env.setdefault('DAOROOT', gen.env.PREFIX)      # libdao: link and rpath (daoBase's Rust client)
 	if var != 'CARGO':
 		Logs.info('%s: cargo build (the first one takes several minutes)' % name)
 	try:

@@ -46,6 +46,8 @@ char maskShmName[DAO_SHM_NAME_LEN];
 char extractShmName[DAO_SHM_NAME_LEN];
 
 static int   		end     = 0;		           // termination flag
+static int partMode = 0;         /* -P: packet by packet (daoToolsPartRun) */
+static long long partSpinNs = 0; /* -P <spin_ns> */
 // termination function for SIGINT callback
 static void endme(int _a)
 {
@@ -60,17 +62,73 @@ static void ShowHelp(void)
 {
     printf("%s of " __DATE__ " at " __TIME__ "\n", sArgv0);
     printf("   arguments:\n");
-    printf("   -h               display this message and exit\n");
+    printf("   -h, --help       display this message and exit\n");
     printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
     printf("   -S               list of SHM (full path separated by space)\n");
     printf("   -s <semNb>       a fixed semaphore to wait on (default: one of its own)\n");
+    daoToolsPartHelp();
     printf("   -L               start the real-time loop (after the other options)\n");
     printf("   usage:\n");
-    printf("   -S <input SHM> <mask SHM> <extract SHM> [-s <semNb>] -L\n");
+    printf("   -S <input SHM> <mask SHM> <extract SHM> [-s <semNb>] [-P <spin_ns>] -L\n");
     printf("\n");
+    printf("examples:\n");
+    printf("  %s -S /tmp/wfsImCal.im.shm /tmp/wfsPup.im.shm /tmp/wfsSignal.im.shm -L\n", sArgv0);
+    printf("  %s -s 2 -S /tmp/wfsImCal.im.shm /tmp/wfsPup.im.shm /tmp/wfsSignal.im.shm -L\n", sArgv0);
+    printf("  %s -P 0 -S /tmp/wfsImCal.im.shm /tmp/wfsPup.im.shm /tmp/wfsSignal.im.shm -L\n", sArgv0);
 }
 
 /*--------------------------------------------------------------------------*/
+/* -P: the extraction packet by packet (daoToolsPartRun) */
+typedef struct
+{
+    IMAGE *in, *mask, *out;
+    daoToolsPartMaskPlan plan;
+    uint64_t maskCnt0;
+    size_t esize;
+} ExtractCtx;
+
+static int extractSetup(void *c)
+{
+    ExtractCtx *x = c;
+    daoToolsPartMaskPlanFree(&x->plan);
+    x->maskCnt0 = x->mask[0].md[0].cnt0;
+    x->esize = daoToolsTypeSize(x->in[0].md[0].atype);
+    if (x->esize == 0 || x->out[0].md[0].atype != x->in[0].md[0].atype
+        || daoToolsPartMaskPlanInit(&x->plan, x->in, x->mask[0].array.UI32) != DAO_SUCCESS)
+    {
+        return DAO_ERROR;
+    }
+    return daoToolsPartMaskLayout(&x->plan, x->out);   /* output packet id = input packet id */
+}
+
+static int extractFrameStart(void *c, uint64_t frame)
+{
+    ExtractCtx *x = c;
+    (void)frame;
+    return x->mask[0].md[0].cnt0 == x->maskCnt0 ? DAO_SUCCESS : DAO_ERROR;   /* new mask: plan again */
+}
+
+static void extractPacket(void *c, uint64_t frame, uint16_t id, uint32_t pos, uint32_t nb, const void *in)
+{
+    ExtractCtx *x = c;
+    daoToolsExtractRange(in, x->esize, x->mask[0].array.UI32, daoShmWriteFrame(x->out), pos, nb,
+                         x->plan.outStart[id]);
+    daoShmAnnouncePart(x->out, id, frame);
+}
+
+static void extractFrameEnd(void *c, uint64_t frame)
+{
+    ExtractCtx *x = c;
+    x->out[0].md[0].cnt2 = frame;                   /* frame ID: the input's frame number */
+    daoShmSetDataPartFinalize(&x->out[0]);
+}
+
+static void extractWhole(void *c)
+{
+    ExtractCtx *x = c;
+    daoToolsShmExtract(x->in, x->mask, x->out);
+}
+
 static int realTimeLoop()
 {
     // register interrupt signal to terminate the main loop
@@ -89,22 +147,13 @@ static int realTimeLoop()
     daoInfo("Starting loop, %s/%s \n",inShmName, extractShmName);
     fflush(stdout);
     usleep(2000000);
-    daoToolsLoopStatus status;
-    daoToolsLoopStatusInit(&status);
-    while (end ==0)
-    {
-        if (daoToolsWait(inShm, semNb, 1.0) == DAO_SUCCESS)
-        {
-            daoToolsLoopStatusStart(&status);
-            daoToolsShmExtract(inShm, maskShm, extractShm);
+    ExtractCtx ctx = { .in = inShm, .mask = maskShm, .out = extractShm };
+    daoToolsPartStage st = { .in = inShm, .semNb = semNb, .part = partMode, .spinNs = partSpinNs, .ctx = &ctx,
+                             .setup = extractSetup, .frameStart = extractFrameStart, .packet = extractPacket,
+                             .frameEnd = extractFrameEnd, .whole = extractWhole };
+    daoToolsPartRun(&st, &end);
+    daoToolsPartMaskPlanFree(&ctx.plan);
 
-            daoToolsLoopStatusEnd(&status, NULL);
-        }
-        else
-        {
-            daoToolsLoopStatusWait(&status);
-        }
-    }
     printf("\n");
 
 
@@ -167,6 +216,11 @@ static void DecodeArgs(int argc, char **argv)
                 semNb = daoToolsArgInt(&argc, &argv, str);
                 daoInfo("inputShm sem     : %d \n", semNb);
                 break;
+            case 'P':
+                partMode = 1;
+                partSpinNs = daoToolsArgInt(&argc, &argv, str);
+                daoInfo("packet by packet: spin %lld ns\n", partSpinNs);
+                break;
             case 'L':
                         daoInfo("Extract SHM real time control\n");
                         if (realTimeLoop() != 0)         /* could not start, or failed (see above) */
@@ -190,11 +244,17 @@ int main(int argc, char **argv)
      **	Fetch the arguments and do what is requested
      */
 {
+    sArgv0 = *argv;
+    if (daoToolsHelpRequested(argc, argv))
+    {                    /* -h / --help: only the help, before RT priority or SHMs */
+        ShowHelp();
+        return 0;
+    }
+
     // r = seteuid(euid_called); //This goes up to maximum privileges
     daoThreadSetRtPriority(NULL, 93); //any number from 0-99; falls back + warns if not permitted
     // r = seteuid(euid_real);//Go back to normal privileges
 
-    sArgv0 = *argv;
     if (argc < 2)
     {                    /* nothing to do: say how */
         ShowHelp();

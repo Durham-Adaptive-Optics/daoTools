@@ -1,10 +1,20 @@
-from daoRecvLogs import network_log
+"""Receive DAO log messages from the network (ZeroMQ) and print them to the
+screen while also writing them to a file. Runs until Ctrl-C.
+
+examples:
+  daoLogToScreen.py
+  daoLogToScreen.py -i 127.0.0.1 -p 5559 -f /tmp/daoLogs.log
+  daoLogToScreen.py -i 192.168.1.10 -p 5555
+"""
 import argparse
 from time import sleep
 
 
 if __name__=="__main__":
-    parser = argparse.ArgumentParser(description='Take network logs from network and print to screen and file')
+    parser = argparse.ArgumentParser(
+        description=__doc__[:__doc__.index("examples:")].strip(),
+        epilog=__doc__[__doc__.index("examples:"):],
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('-f', '--filename',
                         dest='log_file',
                         default='logs.log',
@@ -19,6 +29,7 @@ if __name__=="__main__":
                         help='Port to listen on')                     
     args = parser.parse_args()
 
+    from daoRecvLogs import network_log
     d = network_log(filename = args.log_file)
     d.connect(args.ip,int(args.port))
 

@@ -1,6 +1,73 @@
 #!/bin/bash
-# to be run as root
-for i in {0..47}; do
-   echo "Enabling logical HT core $i."
-   echo 1 > /sys/devices/system/cpu/cpu${i}/online;
+#
+# daoEnableHT -- bring back online the logical CPUs taken offline (e.g. by
+# daoDisableHT).
+#
+#   <cpus>     bring exactly these logical CPUs online instead (e.g. "24-47")
+#   -n         dry run: print what would be done, change nothing
+#   -h, --help this help
+#
+# Needs root (except -n and -h).
+#
+# Usage: sudo daoEnableHT [-n] [<cpus>]
+#
+# examples:
+#   sudo daoEnableHT
+#   daoEnableHT -n
+#   sudo daoEnableHT 24-47
+
+usage() { sed -n '3,17p' "$0" | sed 's/^# \{0,1\}//'; }
+
+dry=0
+list=""
+for arg in "$@"; do
+    case $arg in
+        -h|--help) usage; exit 0 ;;
+        -n) dry=1 ;;
+        -*) usage >&2; exit 2 ;;
+        *) list=$arg ;;
+    esac
 done
+
+sys=/sys/devices/system/cpu
+if [ "$(uname -s)" != Linux ] || [ ! -r $sys/present ]; then
+    echo "daoEnableHT: Linux only"
+    exit 1
+fi
+
+expand() {                      # "0-3,8" -> "0 1 2 3 8"
+    local part out=""
+    for part in ${1//,/ }; do
+        if [[ "$part" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+            out+=" $(seq -s ' ' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}")"
+        elif [[ "$part" =~ ^[0-9]+$ ]]; then
+            out+=" $part"
+        fi
+    done
+    echo $out
+}
+
+if [ -n "$list" ]; then
+    cpus=$(expand "$list")
+else
+    # every present CPU that is offline
+    cpus=$(expand "$(cat $sys/offline 2>/dev/null)")
+fi
+
+if [ -z "${cpus// /}" ]; then
+    echo "No offline CPU to bring online."
+    exit 0
+fi
+if [ $dry -eq 0 ] && [ "$(id -u)" -ne 0 ]; then
+    echo "daoEnableHT must be run as root, e.g.: sudo $0 $*"
+    exit 1
+fi
+
+rc=0
+for i in $cpus; do
+    [ -e $sys/cpu$i/online ] || continue
+    echo "Enabling logical HT core $i."
+    [ $dry -eq 1 ] && continue
+    echo 1 > $sys/cpu$i/online || rc=1
+done
+exit $rc

@@ -3,7 +3,7 @@ name = "daoShmCore"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.75"
-description = "DAO shared memories for the Rust viewers: reading, colour maps, libdao writes, tools"
+description = "DAO shared memories for the Rust viewers, through libdao (daoBase's Rust client): reading, writes, colour maps, tools"
 license = "MIT"
 
 [lib]
@@ -11,5 +11,6 @@ name = "dao_shm"
 path = "src/lib.rs"
 
 [dependencies]
-memmap2 = "0.9"
+# daoBase's Rust client (libdao): gui/shm/daoBase-rust links to $DAOROOT/rust/dao (waf configure)
+daobase = { package = "dao", path = "../daoBase-rust" }
 libc = "0.2"

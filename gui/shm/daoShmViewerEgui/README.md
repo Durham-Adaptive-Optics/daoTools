@@ -30,9 +30,11 @@ daoShmTui's features, with the mouse and buttons instead of keys:
   (`daoDAQCli.py`); system (cores, real-time and pinned threads, GPUs: libdaoSysInfo);
   writes; help.
 
-Read-only by default: the files are mapped read-only, no semaphore is taken. `--write`, or the "write" box (toolbar, or "allow writes" in the Write tab) while it runs:
-set every element, random values, edit the picked pixel, load a `.npy`, create an SHM
-(through libdao, loaded at run time), start and stop latency measurements, create and load
+Read-only by default: nothing is written, no semaphore is taken (the SHMs are read through
+libdao, daoBase's Rust client). `--write`, or the "write" box (toolbar, or "allow writes" in the Write tab) while it runs:
+set every element, random values, edit a value (double-click its cell in the table view, type,
+Enter; or the picked pixel in the Write tab), load a `.npy`, create an SHM
+(through libdao), start and stop latency measurements, create and load
 snapshots, run DAQ sessions; every change but the edit of the picked pixel asks first.
 
 The SHM reading, colour maps and tools are the crate the Rust viewers share
@@ -40,8 +42,9 @@ The SHM reading, colour maps and tools are the crate the Rust viewers share
 
 ## Compared with daoShmViewerGpui
 
-- **Build**: no system development package. The binary links only libc: X11, Wayland,
-  OpenGL and xkbcommon are loaded when it starts. The first build takes a minute or two.
+- **Build**: no system development package but libclang (daoBase's Rust client, see
+  daoShmTui's README). The binary links libc and libdao: X11, Wayland, OpenGL and xkbcommon
+  are loaded when it starts. The first build takes a minute or two.
 - **Run**: OpenGL 2.0 (or ES 2.0), not Vulkan; a software renderer will do (Mesa llvmpipe,
   e.g. in Xvfb).
 - **Same Rust**: egui 0.38 needs a recent Rust too: the rustup toolchain of
@@ -58,7 +61,9 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-mod
 ~/.cargo/bin/rustup toolchain install 1.100.1 --profile minimal
 ```
 
-(daoTools' `install.sh --gpui` does both.) By hand, in this folder:
+(daoTools' `install.sh --gpui` does both.) On macOS the same, with the Xcode Command Line
+Tools (`xcode-select --install`) and no other package; it draws with OpenGL, which macOS
+still provides. By hand, in this folder:
 `cargo build --release --locked` (rustup picks the toolchain of `rust-toolchain.toml`), the
 binary in `target/release/daoShmViewerEgui`.
 

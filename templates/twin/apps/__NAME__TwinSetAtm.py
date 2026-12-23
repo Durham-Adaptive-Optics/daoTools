@@ -19,8 +19,16 @@ ATM_WIND = '/tmp/__NAME__TwinAtmWind.im.shm'
 ATM_SEED = '/tmp/__NAME__TwinAtmSeed.im.shm'
 
 
+EXAMPLES = """examples:
+  __NAME__TwinSetAtm.py on              turbulence on
+  __NAME__TwinSetAtm.py --r0 0.12 --wind 15
+  __NAME__TwinSetAtm.py --new-screen
+"""
+
+
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('state', nargs='?', choices=['on', 'off'])
     ap.add_argument('--r0', type=float, help='Fried parameter [m] @ 500 nm')
     ap.add_argument('--wind', type=float, help='wind speed [m/s] of the first layer (the others in ratio)')

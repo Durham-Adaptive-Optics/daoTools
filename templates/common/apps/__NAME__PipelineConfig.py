@@ -119,8 +119,16 @@ def split(chain, native):
     return chain[:first], chain[first:last + 1], chain[last + 1:]
 
 
+EXAMPLES = """examples:
+  __NAME__PipelineConfig.py cpu                       one daoCpuPipeline process
+  __NAME__PipelineConfig.py cpu --spin --workers 12,13
+  __NAME__PipelineConfig.py separate --i2m-device gpu:0
+  __NAME__PipelineConfig.py gpu --gpu 0 -o /tmp/__NAME__Pipeline.yaml
+"""
+
+
 def main():
-    ap = argparse.ArgumentParser(description=__doc__,
+    ap = argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('mode', choices=('separate', 'cpu', 'gpu', 'gpu-shm'))
     ap.add_argument('--i2m-device', default='cpu')

@@ -27,9 +27,10 @@ actuator, periodic over D, stepped by dt, a new screen every period): an outer
 scale, a screen several D long, sub-actuator sampling, wall-clock evolution,
 normalised-command amplitude (stroke or RMS) and a clip.
 
-    daoTurbulenceVonKarmanSimulator.py --shm /tmp/dmCmd04.im.shm --map /tmp/dmMap.im.shm --diameter 4
-    daoTurbulenceVonKarmanSimulator.py --shm ... --map ... --diameter 4 --r0 0.05 --wind 10 --direction 45
-    daoTurbulenceVonKarmanSimulator.py --shm ... --map ... --diameter 4 --rms 0.05
+examples:
+  daoTurbulenceVonKarmanSimulator.py --shm /tmp/dmCmd04.im.shm --map /tmp/dmMap.im.shm --diameter 4
+  daoTurbulenceVonKarmanSimulator.py --shm /tmp/dmCmd04.im.shm --map /tmp/dmMap.im.shm --diameter 4 --r0 0.05 --wind 10 --direction 45
+  daoTurbulenceVonKarmanSimulator.py --shm /tmp/dmCmd04.im.shm --map /tmp/dmMap.im.shm --diameter 4 --rms 0.05
 """
 import argparse
 import signal
@@ -46,7 +47,9 @@ LAMBDA = 500e-9         # r0's wavelength [m]
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(description=__doc__[:__doc__.index("examples:")].strip(),
+                                epilog=__doc__[__doc__.index("examples:"):],
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--shm', required=True, help='DM command channel SHM written (one value per actuator)')
     p.add_argument('--map', required=True, help='DM actuator map SHM (2-D, nonzero = actuator)')
     p.add_argument('--diameter', type=float, required=True, help='pupil diameter across the DM [m]')

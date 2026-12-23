@@ -16,12 +16,31 @@ static void ShowHelp(const char *argv0)
     printf("   Keeps the CPU wake-up latency at most <latency> us while it runs (Ctrl+C ends it).\n");
     printf("   usage:\n");
     printf("   %s <latency in us>\n", argv0);
-    printf("   %s -h            display this message and exit\n", argv0);
+    printf("   %s -h|--help     display this message and exit\n", argv0);
+    printf("\n");
+    printf("examples:\n");
+    printf("  %s 0              keep the CPUs out of all sleep states\n", argv0);
+    printf("  %s 10             allow sleep states waking up within 10 us\n", argv0);
+    printf("  sudo %s 0         when /dev/cpu_dma_latency is not writable by this user\n", argv0);
+}
+
+/* 1 if any argument after the program name is "-h" or "--help" */
+static int helpRequested(int argc, char **argv)
+{
+    int i;
+    for (i = 1; i < argc; i++)
+    {
+        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0)
+        {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 int main(int argc, char **argv)
 {
-    if (argc == 2 && strcmp(argv[1], "-h") == 0)
+    if (helpRequested(argc, argv))
     {
         ShowHelp(argv[0]);
         return 0;

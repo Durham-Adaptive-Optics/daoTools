@@ -33,15 +33,19 @@ How it works
   next stage reads them in place on the GPU. With ``mirror``, a host copy is
   kept up to date for the CPU tools; it is written in parallel with the
   following stages and costs nothing on the critical path.
-- **Host SHMs** (camera frame, final output) are read and written in place by
-  the GPU (zero copy): kernels fetch only the pixels they use. This needs the
-  SHM to be in RAM, i.e. on a ``tmpfs`` filesystem (``/dev/shm``, or ``/tmp``
-  when it is mounted as tmpfs); otherwise the pipeline copies the SHM each
-  frame and says so at start-up. See the daoBase GPU SHM documentation.
-  Mapping pays off when a stage reads a small part of the SHM; a stage that
-  reads all of it is faster with ``hostAccess: copy`` (one DMA transfer instead
-  of many small PCIe reads): on a 160x160 uint16 camera frame calibrated by
-  ``pixelCalibrate``, the frame's latency went from 30.6 to 23.5 µs (median).
+- **Host SHMs** (camera frame, final output) are copied through a GPU buffer
+  each frame (``hostAccess: copy``, the default): one DMA transfer each way.
+  With ``hostAccess: map`` the GPU reads and writes them in place instead (zero
+  copy): kernels fetch only the pixels they use, over PCIe. This needs the SHM
+  to be in RAM, i.e. on a ``tmpfs`` filesystem (``/dev/shm``, or ``/tmp`` when it
+  is mounted as tmpfs); otherwise the pipeline copies the SHM each frame and says
+  so at start-up. See the daoBase GPU SHM documentation. Mapping only pays off
+  when a stage reads a small part of the SHM; a stage that reads all of it is
+  faster with a copy (one DMA transfer instead of many small PCIe reads). Median
+  latency from the camera frame to the output: ``pixelCalibrate`` on a 160x160
+  uint16 frame, 30.6 µs mapped, 23.5 µs copied; ``pixelCalibrate`` on 240x240,
+  59 / 39 µs; a ``pixelCalibrate`` -> ``centroid`` -> ``mvm`` chain on 240x240
+  (900 subapertures, 500 modes, intermediates GPU SHMs), 324 / 47 µs.
 - **Parameter SHMs** (flat, background, matrices, gains, references,
   thresholds, masks) stay host SHMs: a stage uploads them again between two
   frames when their ``cnt0`` changes, so they can be updated live. The frame
@@ -70,7 +74,7 @@ A YAML file lists the device, the trigger and the stages, in order:
     device: 0                               # CUDA device (GPU SHMs must be on it)
     trigger: {shm: /tmp/wfsIm.im.shm}    # waits on a semaphore of its own (sem: N forces one;
                                             # wait: spin polls its cnt0 instead, see Running)
-    hostAccess: map                         # host SHMs: map (zero copy, default) or copy
+    hostAccess: copy                        # host SHMs: copy (default) or map (zero copy)
     stageTimestamps: false                  # true: each output timestamped when its data was ready
     paramUpload: sync                       # async: large parameters uploaded in the background
     stages:
@@ -147,7 +151,13 @@ parameters.
      - ``in``, ``table``, ``threshold``, ``out``, ``refImage`` (not for ``cog``), optional
        ``minFlux``, ``method`` (``correlation`` | ``correlationNormalized`` | ``cog``),
        ``peak`` (``max`` | ``parabola`` | ``barycenter`` | ``barycenterThreshold`` |
-       ``barycenterThresholdWeighted``)
+       ``barycenterThresholdWeighted`` | ``barycenterThresholdHistogram``: every value above
+       ``t = max - (floor(max - min) - floor(v - min))``, ``v`` the (N+1)-th largest,
+       weighted by value minus ``t``, the threshold of an IDL histogram of unit bins;
+       ill-conditioned on integer-valued maps, see ``daoComputeCentroidWindows`` |
+       ``barycenterThresholdFraction``: every value weighted by ``max(value - f max, 0)``,
+       ``f`` the window's value in ``peakThreshold``, a SHM of one float per window, needed
+       by this estimator only and reloaded when it changes)
    * - ``leakyIntegrator``
      - ``daoLeakyIntegrator``
      - ``in``, ``out`` (the state), ``loop``, ``gain``, ``leak``, optional ``enable``,
@@ -203,7 +213,7 @@ Running
 
 .. code-block:: bash
 
-    daoGpuPipeline -c <config.yaml> [-s <stage>] [-C <cpu>] [-T] [-W] [-d <level>] -L
+    daoGpuPipeline -c <config.yaml> [-s <stage>] [-C <cpu>] [-T] [-W] [-P <spin_ns>] [-d <level>] -L
 
 - **One process** (default): the whole chain, one CUDA graph per frame. It needs
   no NVIDIA MPS, unless other processes compute on the same GPU.
@@ -239,6 +249,35 @@ Running
   and stay there. Keep the other processes on the housekeeping cores (e.g.
   ``CPUAffinity=`` in systemd's ``system.conf`` and ``user.conf``) and the
   interrupts off that core first; otherwise do not use ``-W``.
+
+- ``-P <spin_ns>`` copies the trigger SHM to the GPU **packet by packet** while
+  the camera writes it (as ``trigger: {shm: ..., part: spin_ns}``), when the
+  camera describes its packets (``daoShmSetPartLayout``, written with
+  ``daoShmSetDataPart``; see :ref:`apps-part`). Each packet is copied as soon as
+  it is there, so at the end of the frame only the last one is left to copy
+  before the graph is launched: the copy of the frame (about 30 µs for a
+  560 x 560 16-bit frame) is done during the readout. The stages themselves still
+  run on the whole frame, in the graph, with the same results. For a host trigger
+  SHM copied to the GPU (``hostAccess: copy``, the default); a GPU SHM or
+  ``hostAccess: map`` gets a warning and whole frames. ``spin_ns``: ``0`` sleeps
+  while waiting for a packet, ``-1`` spins (lowest latency, one core, with the
+  same care as ``-W``), ``N`` spins up to ``N`` ns then sleeps. Until the trigger
+  has a packet table (the camera may start later) the pipeline reads whole
+  frames, and switches when it gets one (``-d 1`` says so); back if it is
+  removed. After the last packet the pipeline waits for the camera to publish the
+  frame (``daoShmSetDataPartFinalize``: its ``cnt0``, ``cnt2``, timestamp, right
+  after the last packet), as ``spin_ns`` says, so the stages see this frame's
+  counters (e.g. the frame number a stage waits for), not the previous one's. The
+  loop's times (status line) then count from the last packet (no *wake*: the camera
+  timestamps its frame once written), and the status line adds the frames lost (a
+  frame the loop was too late for).
+
+  Measured on an RTX 5060 Ti, 560 x 560 uint16 frames in 30 packets written over
+  300 µs, calIntensityNorm (36564 pixels) -> mvm (97 modes) -> applyGain -> mvm
+  (96 actuators), from the end of the camera frame to the last output (median /
+  90th percentile): 144 / 171 µs by whole frames, 108 / 131 µs with ``-W``,
+  76 / 88 µs with ``-P 0``, 62 / 72 µs with ``-P -1``
+  (``tests/test_part_gpu_pipeline.py --bench``).
 
 Once per second the pipeline prints its average and worst latency per frame,
 split into *wake* (trigger timestamp to the pipeline waking up), *params*

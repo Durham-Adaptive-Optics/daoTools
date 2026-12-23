@@ -18,6 +18,12 @@ Starts one of the DAO shared memory viewers; the other options go to it.
   -h      this help; "daoShmViewer -egui -h": the help of daoShmViewerEgui
 
 The default viewer is $DAO_SHM_VIEWER (py, egui, gpui, tui or web), otherwise py.
+
+examples:
+  daoShmViewer                                  # PyQt viewer of the SHMs in /tmp
+  daoShmViewer -tui /tmp/cam.im.shm             # terminal viewer over ssh, on one SHM
+  daoShmViewer -web --host 0.0.0.0 --port 8090  # web viewer reachable from other machines
+  DAO_SHM_VIEWER=egui daoShmViewer              # default to the egui viewer
 EOF
 }
 

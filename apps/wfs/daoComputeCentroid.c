@@ -55,6 +55,29 @@ static double daoMinFlux(IMAGE *shm)
 }
 int subaSize;
 int nbSuba;
+static int partMode = 0;         /* -P: packet by packet (daoToolsPartRun) */
+static long long partSpinNs = 0; /* -P <spin_ns> */
+
+/* Plan the subapertures on the input's packets, from the reference positions (the
+ * box of each subaperture: daoCentroidSpots), and give the output its packets */
+static int centPlan(daoToolsPartSubaPlan *plan, IMAGE *in, IMAGE *ref, IMAGE *cent)
+{
+    int w = (int)in[0].md[0].size[0];
+    uint64_t *last = malloc(sizeof(uint64_t) * nbSuba);
+    for (int k = 0; k < nbSuba; k++)
+    {
+        int x2 = (int)(unsigned int)roundf(ref[0].array.F[k]) + subaSize / 2;
+        int y2 = (int)(unsigned int)roundf(ref[0].array.F[nbSuba + k]) + subaSize / 2;
+        last[k] = (uint64_t)y2 * (uint64_t)w + (uint64_t)x2;
+    }
+    int r = daoToolsPartSubaPlanInit(plan, in, last, nbSuba, 3);
+    free(last);
+    if (r == DAO_SUCCESS)
+    {
+        r = daoToolsPartSubaLayout(plan, cent);
+    }
+    return r;
+}
 
 static int   		end     = 0;		           // termination flag
 // termination function for SIGINT callback
@@ -71,21 +94,82 @@ static void ShowHelp(void)
 {
     printf("%s of " __DATE__ " at " __TIME__ "\n", sArgv0);
     printf("   arguments:\n");
-    printf("   -h               display this message and exit\n");
+    printf("   -h, --help       display this message and exit\n");
     printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
     printf("   -S               list of SHM (full path separated by space)\n");
     printf("   -s <semNb>       a fixed semaphore to wait on (default: one of its own)\n");
     printf("   -f <shm>         minimum flux SHM (1 value): a subaperture with less light (the sum\n");
     printf("                    of its raw pixels) gets slopes (0, 0), no noise; without -f: no minimum\n");
+    daoToolsPartHelp();
     printf("   -L               start the real-time loop (after the other options)\n");
     printf("   usage:\n");
-    printf("   -S <in SHM> <centroid SHM> <ref SHM> <threshold SHM> <subaSize> <nbSuba> [-s <semNb>] -L\n");
+    printf("   -S <in SHM> <centroid SHM> <ref SHM> <threshold SHM> <subaSize> <nbSuba> [-s <semNb>] [-P <spin_ns>] -L\n");
     printf("\n");
+    printf("examples:\n");
+    printf("  %s -S /tmp/shImCal.im.shm /tmp/slopes.im.shm /tmp/shRef.im.shm /tmp/shThreshold.im.shm 8 400 -L\n", sArgv0);
+    printf("  %s -f /tmp/shMinFlux.im.shm -S /tmp/shImCal.im.shm /tmp/slopes.im.shm /tmp/shRef.im.shm /tmp/shThreshold.im.shm 8 400 -L\n", sArgv0);
+    printf("  %s -s 2 -S /tmp/shImCal.im.shm /tmp/slopes.im.shm /tmp/shRef.im.shm /tmp/shThreshold.im.shm 16 64 -L\n", sArgv0);
+    printf("  %s -P 50000 -S /tmp/shImCal.im.shm /tmp/slopes.im.shm /tmp/shRef.im.shm /tmp/shThreshold.im.shm 8 400 -L\n", sArgv0);
 }
 
 
 
 /*--------------------------------------------------------------------------*/
+/* -P: each subaperture as soon as the packets holding its box are there, the output
+ * announced by groups of subapertures (daoToolsPartRun, daoToolsPartSubaPlan) */
+typedef struct
+{
+    IMAGE *in, *out, *ref, *threshold, *minFlux;
+    daoToolsPartSubaPlan plan;
+    uint64_t refCnt0;
+} CentCtx;
+
+static int centSetup(void *c)
+{
+    CentCtx *x = c;
+    daoToolsPartSubaPlanFree(&x->plan);
+    x->refCnt0 = x->ref[0].md[0].cnt0;
+    return centPlan(&x->plan, x->in, x->ref, x->out);
+}
+
+static int centFrameStart(void *c, uint64_t frame)
+{
+    CentCtx *x = c;
+    (void)frame;
+    return x->ref[0].md[0].cnt0 == x->refCnt0 ? DAO_SUCCESS : DAO_ERROR;   /* new reference: plan again */
+}
+
+static void centPacket(void *c, uint64_t frame, uint16_t id, uint32_t pos, uint32_t nb, const void *in)
+{
+    CentCtx *x = c;
+    (void)pos; (void)nb;
+    if (id >= x->plan.nIn)
+    {
+        return;
+    }
+    daoCentroidSpotsList((const float *)in, (int)x->in[0].md[0].size[0], x->ref[0].array.F, subaSize, nbSuba,
+                         x->threshold[0].array.F[0], (float)daoMinFlux(x->minFlux),
+                         (float *)daoShmWriteFrame(x->out), x->plan.suba + x->plan.subaStart[id],
+                         (int)(x->plan.subaStart[id + 1] - x->plan.subaStart[id]));
+    daoToolsPartSubaAnnounce(&x->plan, x->out, id, frame);
+}
+
+static void centFrameEnd(void *c, uint64_t frame)
+{
+    CentCtx *x = c;
+    x->out[0].md[0].cnt2 = frame;                   /* frame ID: the input's frame number */
+    daoShmSetDataPartFinalize(&x->out[0]);
+}
+
+static void centWhole(void *c)
+{
+    CentCtx *x = c;
+    x->out[0].md[0].cnt2 = x->in[0].md[0].cnt2;
+    daoCentroidSpots(x->in[0].array.F, x->in[0].md[0].size[0], x->ref[0].array.F, subaSize, nbSuba,
+                     x->threshold[0].array.F[0], (float)daoMinFlux(x->minFlux), x->out[0].array.F);
+    daoShmSetDataPartFinalize(&x->out[0]);
+}
+
 static int realTimeLoop()
 {
     // register interrupt signal to terminate the main loop
@@ -113,34 +197,14 @@ static int realTimeLoop()
     daoToolsShmCheck(refShm, refShmName, _DATATYPE_FLOAT, 2L * nbSuba);             // x then y of each sub-aperture
     daoToolsShmCheck(centroidShm, centroidShmName, _DATATYPE_FLOAT, 3L * nbSuba);   // x, y, denominator
     usleep(2000000);
-    daoToolsLoopStatus status;
-    daoToolsLoopStatusInit(&status);
-    while (end ==0)
-    {
-        if (daoToolsWait(inShm, semNb, 1.0) == DAO_SUCCESS)
-        {
-            daoToolsLoopStatusStart(&status);
-            // New image, insert something here
-            centroidShm[0].md[0].cnt2 = inShm[0].md[0].cnt2;
+    CentCtx ctx = { .in = inShm, .out = centroidShm, .ref = refShm, .threshold = thresholdShm,
+                    .minFlux = minFluxShm };
+    daoToolsPartStage st = { .in = inShm, .semNb = semNb, .part = partMode, .spinNs = partSpinNs, .ctx = &ctx,
+                             .setup = centSetup, .frameStart = centFrameStart, .packet = centPacket,
+                             .frameEnd = centFrameEnd, .whole = centWhole };
+    daoToolsPartRun(&st, &end);
+    daoToolsPartSubaPlanFree(&ctx.plan);
 
-            //usleep(10000);
-            daoCentroidSpots(inShm[0].array.F,
-                             inShm[0].md[0].size[0],
-                             refShm[0].array.F,
-                             subaSize,
-                             nbSuba,
-                             thresholdShm[0].array.F[0],
-                             (float)daoMinFlux(minFluxShm),
-                             centroidShm[0].array.F); 
-            daoShmSetDataPartFinalize(&centroidShm[0]);
-
-            daoToolsLoopStatusEnd(&status, NULL);
-        }
-        else
-        {
-            daoToolsLoopStatusWait(&status);
-        }
-    }
     printf("\n");
 
 
@@ -215,6 +279,11 @@ static void DecodeArgs(int argc, char **argv)
                 semNb = daoToolsArgInt(&argc, &argv, str);
                 daoInfo("inputShm sem       = %d \n", semNb);
                 break;
+            case 'P':
+                partMode = 1;
+                partSpinNs = daoToolsArgInt(&argc, &argv, str);
+                daoInfo("packet by packet   : spin %lld ns\n", partSpinNs);
+                break;
             case 'L':
                 if (realTimeLoop() != 0)         /* could not start, or failed (see above) */
                 {
@@ -237,11 +306,17 @@ int main(int argc, char **argv)
      **	Fetch the arguments and do what is requested
      */
 {
+    sArgv0 = *argv;
+    if (daoToolsHelpRequested(argc, argv))
+    {                    /* -h / --help: only the help, before RT priority or SHMs */
+        ShowHelp();
+        return 0;
+    }
+
     // r = seteuid(euid_called); //This goes up to maximum privileges
     daoThreadSetRtPriority(NULL, 93); //any number from 0-99; falls back + warns if not permitted
     // r = seteuid(euid_real);//Go back to normal privileges
 
-    sArgv0 = *argv;
     if (argc < 2)
     {                    /* nothing to do: say how */
         ShowHelp();

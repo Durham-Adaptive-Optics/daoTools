@@ -3,9 +3,9 @@
 //!     daoShmTui                         # the SHMs of /tmp
 //!     daoShmTui -d /tmp -d /dev/shm/loop shIm
 //!
-//! Read-only: the SHM files are mapped read-only, no semaphore is taken, nothing is written to
-//! them; a GPU SHM is read through its /tmp host copy when it keeps one. Frames are read when
-//! cnt0 changes, at most --fps times a second.
+//! The SHMs are read through libdao (daoBase's Rust client): no semaphore is taken, nothing
+//! is written to them without --write; a GPU SHM is read through the host copy libdao
+//! refreshes. Frames are read when cnt0 changes, at most --fps times a second.
 
 #![allow(non_snake_case)] // daoShmTui, as the other dao tools
 
@@ -40,7 +40,7 @@ usage: daoShmTui [options] [SHM]
   --snapshot-dir D  daoSnapshot.py files (default $DAODATA/daoSnapshots)
   -h, --help        this help
 
-Without --write (or W in the viewer): read-only, the files are mapped read-only, no semaphore is taken.
+Without --write (or W in the viewer): read-only, nothing is written, no semaphore is taken.
 ? in the viewer: the keys. Tabs 1-8: view, semaphores, record, latency, snapshots, tmux, DAQ, system.";
 
 struct Args {

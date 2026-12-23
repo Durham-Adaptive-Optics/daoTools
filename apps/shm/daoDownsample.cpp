@@ -81,6 +81,10 @@ int main(int argc, char *argv[])
     cli.add_option("sourceImageSHM", args.sourceShmPath, "Path to the DAO shared memory containing the source image.")->required();
     cli.add_option("outputImageSHM", args.outputShmPath, "Path to the DAO shared memory where the downsampled image should be written.")->required();
     cli.add_flag("-s,--sum", args.summationMode, "Sums pixel values when downsampling instead of averaging."); 
+    cli.footer("examples:\n"
+               "  daoDownsample /tmp/camera.im.shm /tmp/cameraBin2.im.shm\n"
+               "  daoDownsample --sum /tmp/shIm.im.shm /tmp/shImBin4.im.shm\n"
+               "  daoDownsample -s /tmp/camera.im.shm /tmp/cameraBin2.im.shm");
     CLI11_PARSE(cli, argc, argv);
 
     // Open the source image shared memory
@@ -146,13 +150,13 @@ int main(int argc, char *argv[])
     );
 
     // Fetch source image, downsample, and output result.
-    volatile IMAGE_METADATA *sourceMetadata = (volatile IMAGE_METADATA*)sourceShm.md;
-    uint64_t cnt0 = sourceMetadata->cnt0;
+    // daoShmGetCounter: cnt0 of the newest frame (its FIFO slot), not of md[0]
+    uint64_t cnt0 = daoShmGetCounter(&sourceShm);
     daoToolsLoopStatus status;
     daoToolsLoopStatusInit(&status);
     while (!stop)
     {
-        uint64_t cnt0_ = sourceMetadata->cnt0;
+        uint64_t cnt0_ = daoShmGetCounter(&sourceShm);
         if(cnt0_ > cnt0) {
             daoToolsLoopStatusStart(&status);
             DAO_PROFILE_NEW_FRAME(downsampleProfile);

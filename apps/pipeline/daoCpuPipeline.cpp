@@ -60,6 +60,7 @@
  *       image is updated after the frame (as the apps' -a)
  *     - centroidWindows: {in: ..., table: ..., refImage: ..., threshold: ..., out: ...,
  *                         method: correlation, peak: parabola}           # minFlux optional
+ *       peak barycenterThresholdFraction also takes peakThreshold: ... (one float per window)
  *     - mvm:       {in: ..., matrix: ..., out: ...}
  *     - applyGain: {in: ..., gain: ..., out: ..., modal: false}
  *     - leakyIntegrator: {in: ..., out: ..., loop: ..., gain: ..., leak: ...,
@@ -155,6 +156,15 @@ struct Stage {
     std::function<int()> run;
     std::function<void()> post;
     std::function<void()> destroy;
+    // -P, for the stages that can work on their input's packets as they come (the others
+    // run at the end of the frame): partSetup plans on its input's packet table (false:
+    // whole frames); partPacket is given input packet id of the frame (its input frame) and
+    // returns the packets of its output it completed (announced); partEnd publishes the
+    // frame (as run: > 0 published)
+    std::function<bool()> partSetup;
+    std::function<void(uint64_t)> partStart;
+    std::function<void(uint16_t, const void *, uint64_t, std::vector<uint16_t> &)> partPacket;
+    std::function<int(uint64_t)> partEnd;
 };
 
 /* Workers (-w / workers:): threads pinned one per CPU, real time as the loop, that run
@@ -582,6 +592,24 @@ static Stage makeStage(Pipeline &p, const std::string &type, const YAML::Node &a
                 daoToolsShmCalibrate64(in, ff, bg, out);
             return 1;
         };
+        // -P: each packet calibrated as it comes, the output with the input's packets
+        s.partSetup = [=]() {
+            daoToolsPartCopyLayout(out, in);
+            return out->md[0].partCount > 0;
+        };
+        s.partPacket = [=](uint16_t id, const void *frame, uint64_t f, std::vector<uint16_t> &done) {
+            uint32_t pos, nb;
+            if (daoShmGetPartRange(in, id, &pos, &nb) != DAO_SUCCESS || nb == 0)
+                return;
+            daoToolsCalibrateRange(frame, in->md[0].atype, ff, bg, daoShmWriteFrame(out), out->md[0].atype, pos, nb);
+            daoShmAnnouncePart(out, id, f);
+            done.push_back(id);
+        };
+        s.partEnd = [=](uint64_t f) {
+            out->md[0].cnt2 = f;
+            daoShmSetDataPartFinalize(out);
+            return 1;
+        };
     } else if (type == "pixelExtract" || type == "pixelSubstractExtract" || type == "pixelSubstractExtractNorm"
                || type == "pixelSubstractExtractNormImage") {   // daoPixelExtract, ...
         // 0: extract, 1: subtract (norm: optional), 2: normalized by the flux of in - sub
@@ -663,6 +691,61 @@ static Stage makeStage(Pipeline &p, const std::string &type, const YAML::Node &a
         s.run = [=]() {
             out->md[0].cnt2 = in->md[0].cnt2;
             W->run(*job, parts);
+            daoShmSetDataPartFinalize(out);
+            return 1;
+        };
+        // -P: each sub-aperture as soon as the packets holding its box are there, the output
+        // announced by groups of sub-apertures (daoToolsPartSubaPlan), on the loop thread
+        auto plan = std::shared_ptr<daoToolsPartSubaPlan>(new daoToolsPartSubaPlan(), [](daoToolsPartSubaPlan *q) {
+            daoToolsPartSubaPlanFree(q);
+            delete q;
+        });
+        auto boxesCnt0 = std::make_shared<uint64_t>(0);
+        IMAGE *boxes = centre ? centre : ref;
+        const long stride = kind ? nx : (long) in->md[0].size[0];
+        auto planIt = [=]() {
+            daoToolsPartSubaPlanFree(plan.get());
+            *boxesCnt0 = boxes->md[0].cnt0;
+            std::vector<uint64_t> last(nSuba);
+            for (int k = 0; k < nSuba; k++) {
+                long x2 = (long) roundf(boxes->array.F[k]) + boxSize / 2;
+                long y2 = (long) roundf(boxes->array.F[nSuba + k]) + boxSize / 2;
+                last[k] = (uint64_t) (y2 < 0 ? 0 : y2) * (uint64_t) stride + (uint64_t) (x2 < 0 ? 0 : x2);
+            }
+            return daoToolsPartSubaPlanInit(plan.get(), in, last.data(), nSuba, rows) == DAO_SUCCESS
+                && daoToolsPartSubaLayout(plan.get(), out) == DAO_SUCCESS;
+        };
+        s.partSetup = planIt;
+        s.partStart = [=](uint64_t) {
+            if (boxes->md[0].cnt0 != *boxesCnt0)    // moved boxes: plan again
+                planIt();
+        };
+        s.partPacket = [=](uint16_t id, const void *frame, uint64_t f, std::vector<uint16_t> &done) {
+            daoToolsPartSubaPlan *q = plan.get();
+            if (id >= q->nIn)
+                return;
+            const int *list = q->suba + q->subaStart[id];
+            int k = (int) (q->subaStart[id + 1] - q->subaStart[id]);
+            float t = thr->array.F[0], m = (float) minFlux(mf);
+            float *o = (float *) daoShmWriteFrame(out);
+            if (k > 0) {
+                if (kind == 0)
+                    daoCentroidSpotsList((const float *) frame, in->md[0].size[0], ref->array.F, boxSize, nSuba, t,
+                                         m, o, list, k);
+                else if (kind == 1)
+                    daoCentroidSpotsRelativeFastList((float *) frame, nx, ny, ref->array.F, boxSize, nSuba, t, m, o,
+                                                     list, k);
+                else
+                    daoCentroidSpotsRelativeRefList((float *) frame, nx, ny, centre->array.F, ref->array.F, boxSize,
+                                                    nSuba, t, m, o, list, k);
+            }
+            daoToolsPartSubaAnnounce(q, out, id, f);
+            for (uint32_t i = q->groupStart[id]; i < q->groupStart[id + 1]; i++)
+                for (int c = 0; c < q->nComp; c++)
+                    done.push_back((uint16_t) (c * q->nGroups + q->group[i]));
+        };
+        s.partEnd = [=](uint64_t f) {
+            out->md[0].cnt2 = f;
             daoShmSetDataPartFinalize(out);
             return 1;
         };
@@ -805,15 +888,19 @@ static Stage makeStage(Pipeline &p, const std::string &type, const YAML::Node &a
         static const std::map<std::string, int> peaks = {
             {"max", DAO_PEAK_MAX}, {"parabola", DAO_PEAK_PARABOLA}, {"barycenter", DAO_PEAK_BARYCENTER},
             {"barycenterThreshold", DAO_PEAK_BARYCENTER_THRESHOLD},
-            {"barycenterThresholdWeighted", DAO_PEAK_BARYCENTER_THRESHOLD_WEIGHTED}};
+            {"barycenterThresholdWeighted", DAO_PEAK_BARYCENTER_THRESHOLD_WEIGHTED},
+            {"barycenterThresholdHistogram", DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM},
+            {"barycenterThresholdFraction", DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION}};
         std::string m = a["method"] ? a["method"].as<std::string>() : "correlation";
         std::string k = a["peak"] ? a["peak"].as<std::string>() : (m == "cog" ? "barycenterThreshold" : "parabola");
         if (!methods.count(m) || !peaks.count(k))
             throw std::runtime_error(type + ": method correlation | correlationNormalized | cog, peak max | "
-                                     "parabola | barycenter | barycenterThreshold | barycenterThresholdWeighted");
+                                     "parabola | barycenter | barycenterThreshold | barycenterThresholdWeighted | "
+                                     "barycenterThresholdHistogram | barycenterThresholdFraction");
         int method = methods.at(m), peak = peaks.at(k);
         IMAGE *table = shm("table"), *refImage = optShm("refImage"), *thr = shm("threshold"),
-              *mf = optShm("minFlux");
+              *mf = optShm("minFlux"),
+              *pt = peak == DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION ? shm("peakThreshold") : optShm("peakThreshold");
         int nx = in->md[0].size[1], ny = in->md[0].size[0];
         int nWin = (int) (table->md[0].nelement / DAO_WINDOW_COLS);
         if (nWin < 1 || table->md[0].nelement % DAO_WINDOW_COLS)
@@ -830,6 +917,8 @@ static Stage makeStage(Pipeline &p, const std::string &type, const YAML::Node &a
         check(in, type, F, (long) nx * ny);
         check(table, type, F, (long) nWin * DAO_WINDOW_COLS);
         check(thr, type, F, 1);
+        if (pt)
+            check(pt, type, F, nWin);
         check(out, type, F, 3L * nWin);
         if (daoCentroidWindowsCheck(table->array.F, nWin, nx, ny, refW, refH, method, peak) != DAO_SUCCESS
             && method == DAO_WINDOWS_COG && peak < DAO_PEAK_BARYCENTER)
@@ -846,7 +935,7 @@ static Stage makeStage(Pipeline &p, const std::string &type, const YAML::Node &a
             float *o = parts > 1 ? q.out.data() : out->array.F;
             daoCentroidWindows(in->array.F, nx, ny, table->array.F + q.b * DAO_WINDOW_COLS, k,
                                refImage ? refImage->array.F + q.b * refSize : nullptr, refW, refH, method, peak,
-                               thr->array.F[0], (float) minFlux(mf), o);
+                               thr->array.F[0], pt ? pt->array.F + q.b : nullptr, (float) minFlux(mf), o);
             if (parts > 1)
                 scatterRows(o, nWin, 3, q.b, q.e, out->array.F);
         });
@@ -875,7 +964,24 @@ static Stage makeStage(Pipeline &p, const std::string &type, const YAML::Node &a
                             in->array.F, 1, 0.0f, out->array.F + b, 1);
         });
         s.run = [=]() {
+            out->md[0].cnt2 = in->md[0].cnt2;        // frame ID, as the other stages
             W->run(*job, parts);
+            daoShmSetDataPartFinalize(out);
+            return 1;
+        };
+        // -P: y += M[:, packet] x[packet] on the input's packets as they come (the column block)
+        s.partSetup = [=]() { return in->md[0].partCount > 0; };
+        s.partStart = [=](uint64_t) { memset(daoShmWriteFrame(out), 0, sizeof(float) * nOut); };
+        s.partPacket = [=](uint16_t id, const void *frame, uint64_t, std::vector<uint16_t> &) {
+            uint32_t pos, nb;
+            if (daoShmGetPartRange(in, id, &pos, &nb) != DAO_SUCCESS || nb == 0 || pos >= (uint32_t) nIn)
+                return;                              // elements past the matrix (e.g. fluxes)
+            int k = (int) (pos + nb > (uint32_t) nIn ? (uint32_t) nIn - pos : nb);
+            cblas_sgemv(CblasRowMajor, CblasNoTrans, nOut, k, 1.0f, matrix->array.F + pos, nIn,
+                        (const float *) frame + pos, 1, 1.0f, (float *) daoShmWriteFrame(out), 1);
+        };
+        s.partEnd = [=](uint64_t f) {
+            out->md[0].cnt2 = f;
             daoShmSetDataPartFinalize(out);
             return 1;
         };
@@ -1066,7 +1172,8 @@ static std::vector<int> cpuList(const std::string &s)
     return v;
 }
 
-static int run(const char *configPath, int cpu, bool spin, int blasThreads, bool profile, const std::string &workers)
+static int run(const char *configPath, int cpu, bool spin, int blasThreads, bool profile, const std::string &workers,
+               bool part, long long partSpin)
 {
     YAML::Node cfg = YAML::LoadFile(configPath);
     Pipeline p;
@@ -1123,8 +1230,60 @@ static int run(const char *configPath, int cpu, bool spin, int blasThreads, bool
     double acc = 0, worst = 0, accWake = 0, tPrint = nowUs();
     long n = 0, waits = 0;
     uint64_t lastCnt = trigger->md[trigger->md[0].fifo_last_written].cnt0;   // -W: the next frame
+
+    // -P: the first stages, each reading the one before, that can work packet by packet
+    daoToolsPartReader *pr = (daoToolsPartReader *) calloc(1, sizeof(daoToolsPartReader));
+    size_t chain = 0;                                // stages 0 .. chain-1 work packet by packet
+    bool partWarned = false;
+    long partLost = 0;
+    auto setupChain = [&]() {
+        chain = 0;
+        if (!part || trigger->md[0].partCount == 0 || daoToolsPartReaderInit(pr, trigger, partSpin) != DAO_SUCCESS)
+            return;
+        while (chain < ns && p.stages[chain].partSetup
+               && (chain == 0 ? p.stages[0].in == trigger : p.producer[chain] == (int) chain - 1)
+               && p.stages[chain].partSetup())
+            chain++;
+        if (chain)
+            daoInfo("packet by packet: the %zu first stage(s), from %s\n", chain, p.triggerName.c_str());
+    };
+    // packet id of stage k's input is there: through stage k and the ones after it in the chain
+    std::vector<std::vector<uint16_t>> partDone(ns);
+    std::function<void(size_t, uint16_t, const void *, uint64_t)> partThrough =
+        [&](size_t k, uint16_t id, const void *frame, uint64_t f) {
+            std::vector<uint16_t> &done = partDone[k];
+            done.clear();
+            p.stages[k].partPacket(id, frame, f, done);
+            if (k + 1 < chain) {
+                std::vector<uint16_t> ids(done);     // the next stage fills partDone[k + 1]
+                const void *next = daoShmWriteFrame(p.stages[k].out);
+                for (uint16_t o : ids)
+                    partThrough(k + 1, o, next, f);
+            }
+        };
+    setupChain();
+
     while (!stop) {
-        int w = p.triggerSpin ? spinWait(trigger, &lastCnt, 1.0) : daoToolsWait(trigger, p.triggerSem, 1.0);
+        if (part && !chain && trigger->md[0].partCount > 0)
+            setupChain();                            // the trigger has a packet table now
+        if (part && !chain && !partWarned) {
+            daoWarning("%s has no packet table (daoShmSetPartLayout): whole frames until it has one\n",
+                       p.triggerName.c_str());
+            partWarned = true;
+        }
+        size_t first = 0;                            // the first stage run at the end of the frame
+        int w;
+        if (chain) {
+            w = daoToolsPartFrame(pr, 1.0);
+            if (w == DAO_ERROR || trigger->md[0].partCount == 0) {
+                chain = 0;                           // the table was removed: whole frames
+                while (daoToolsWait(trigger, p.triggerSem, 0.0) == DAO_SUCCESS) {
+                }
+                continue;
+            }
+        } else {
+            w = p.triggerSpin ? spinWait(trigger, &lastCnt, 1.0) : daoToolsWait(trigger, p.triggerSem, 1.0);
+        }
         if (w != DAO_SUCCESS) {
             printf("\rwaiting for %s (%ld s)                    ", p.triggerName.c_str(), ++waits);
             fflush(stdout);
@@ -1136,7 +1295,7 @@ static int run(const char *configPath, int cpu, bool spin, int blasThreads, bool
         }
         waits = 0;
         double t0 = nowUs();
-        {   // wake-up delay: trigger timestamp (CLOCK_REALTIME) to now
+        if (!chain) {   // wake-up delay: trigger timestamp (CLOCK_REALTIME) to now (packets: not timestamped yet)
             struct timespec rt;
             clock_gettime(CLOCK_REALTIME, &rt);
             const struct timespec &ts = trigger->md[0].atime.ts;
@@ -1144,7 +1303,34 @@ static int run(const char *configPath, int cpu, bool spin, int blasThreads, bool
         }
         double t = t0;
         bool ok = true;
-        for (size_t k = 0; k < ns; k++) {
+        if (chain) {
+            const uint64_t f = pr->frame;
+            for (size_t k = 0; k < chain; k++)
+                if (p.stages[k].partStart)
+                    p.stages[k].partStart(f);
+            uint16_t id;
+            uint32_t pos, nb;
+            void *frame;
+            int r;
+            while ((r = daoToolsPartNext(pr, 1.0, &id, &pos, &nb, &frame)) == DAO_SUCCESS)
+                partThrough(0, id, frame, f);
+            if (r != DAOTOOLS_PART_DONE) {          // late (DAO_OVERWRITE), stalled, or a new table
+                partLost++;
+                if (r == DAO_ERROR)
+                    chain = 0;
+                continue;
+            }
+            for (size_t k = 0; k < chain; k++) {
+                p.pub[k] = p.stages[k].partEnd(f) > 0;
+                if (profile) {
+                    double tk = nowUs();
+                    accStage[k] += tk - t;
+                    t = tk;
+                }
+            }
+            first = chain;
+        }
+        for (size_t k = first; k < ns; k++) {
             int from = p.producer[k];
             if (from >= 0 && !p.pub[from]) {         // its input's stage is silent: nothing new
                 p.pub[k] = 0;
@@ -1172,8 +1358,9 @@ static int run(const char *configPath, int cpu, bool spin, int blasThreads, bool
         worst = dt > worst ? dt : worst;
         n++;
         if (nowUs() - tPrint > 1e6) {
-            printf("\rpipeline: avg %.1f us  max %.1f us  %.1f Hz  [wake %.1f us]      ", acc / n, worst,
-                   n * 1e6 / (nowUs() - tPrint), accWake / n);
+            printf("\rpipeline: avg %.1f us  max %.1f us  %.1f Hz  [wake %.1f us]%s      ", acc / n, worst,
+                   n * 1e6 / (nowUs() - tPrint), accWake / n,
+                   chain ? (" [packets, lost " + std::to_string(partLost) + "]").c_str() : "");
             if (profile) {
                 printf("\n  us per stage:");
                 for (size_t k = 0; k < ns; k++) {
@@ -1189,6 +1376,7 @@ static int run(const char *configPath, int cpu, bool spin, int blasThreads, bool
         }
     }
     printf("\n");
+    free(pr);
     p.workers.stop();
     for (Stage &s : p.stages)
         if (s.destroy)
@@ -1202,8 +1390,8 @@ static int run(const char *configPath, int cpu, bool spin, int blasThreads, bool
 
 static void help(const char *argv0)
 {
-    printf("usage: %s -c <config.yaml> [-C <cpu>] [-W] [-w <cpus>] [-N <n>] [-p] [-d <level>] -L\n"
-           "  -h  display this message and exit\n"
+    printf("usage: %s -c <config.yaml> [-C <cpu>] [-W] [-w <cpus>] [-N <n>] [-p] [-P <spin_ns>] [-d <level>] -L\n"
+           "  -h, --help  display this message and exit\n"
            "  -c  pipeline configuration (see the header of daoCpuPipeline.cpp);\n"
            "      plugins: CPU stage plugins (daoCpuStages.h)\n"
            "  -C  pin the loop thread to this CPU core\n"
@@ -1214,16 +1402,29 @@ static void help(const char *argv0)
            "  -N  BLAS threads for mvm (also blasThreads:); default 1, 0: the library's default\n"
            "      (its threads are real time too and spin between calls: give them cores of their own)\n"
            "  -p  print the time of each stage every second\n"
+           "  -P  packet by packet while the trigger is written, when it has a packet table\n"
+           "      (daoShmSetPartLayout; whole frames until then): the first stages that can\n"
+           "      (pixelCalibrate, centroid, centroidRelative, centroidRelativeRef, mvm, each\n"
+           "      reading the one before) take each packet as soon as it is there, the others run\n"
+           "      at the end of the frame. spin_ns: 0 sleep while waiting, -1 spin, N spin then sleep\n"
            "  -d  log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n"
-           "  -L  run\n",
-        argv0);
+           "  -L  run\n"
+           "\n"
+           "examples:\n"
+           "  %s -c loop.yaml -L                    # semaphore wait\n"
+           "  %s -c loop.yaml -C 4 -W -L            # pinned, spinning on the trigger's cnt0\n"
+           "  %s -c loop.yaml -C 2 -W -w 4,6,8,10 -L  # also workers on 4 cores\n"
+           "  %s -c loop.yaml -p -d 1 -L            # also the time of each stage, every second\n"
+           "  %s -c loop.yaml -C 4 -P -1 -L         # the first stages during the camera readout\n",
+        argv0, argv0, argv0, argv0, argv0, argv0);
 }
 
 int main(int argc, char **argv)
 {
     const char *config = nullptr;
     int cpu = -1, go = 0, blasThreads = -1;
-    bool spin = false, profile = false;
+    bool spin = false, profile = false, part = false;
+    long long partSpin = 0;
     std::string workers;
     int left = argc - 1;
     char **arg = argv + 1;
@@ -1259,6 +1460,11 @@ int main(int argc, char **argv)
         {
             profile = true;
         }
+        else if (!strcmp(opt, "-P"))
+        {
+            part = true;
+            partSpin = daoToolsArgInt(&left, &arg, opt);
+        }
         else if (!strcmp(opt, "-L"))
         {
             go = 1;
@@ -1266,7 +1472,7 @@ int main(int argc, char **argv)
         else
         {
             help(argv[0]);
-            return !strcmp(opt, "-h") ? 0 : 2;
+            return daoToolsIsHelp(opt) ? 0 : 2;
         }
     }
     if (!config || !go) {
@@ -1276,7 +1482,7 @@ int main(int argc, char **argv)
     daoThreadSetRtPriority(NULL, 93);
     daoMemLock();
     try {
-        return run(config, cpu, spin, blasThreads, profile, workers);
+        return run(config, cpu, spin, blasThreads, profile, workers, part, partSpin);
     } catch (const std::exception &e) {
         daoError("%s\n", e.what());
         return 1;

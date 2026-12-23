@@ -78,6 +78,14 @@ int main(int argc, char* argv[]) {
         "Increase verbosity of logs (default: INFO)"
     );
 
+    app.footer(
+        "examples:\n"
+        "  daoDAQ                          # server on the default port, logs in $DAODATA/daoDAQ.logs\n"
+        "  daoDAQ -s -v                    # log to the terminal, debug level\n"
+        "  daoDAQ --port 62001 -c daq.yaml # another port, with an initial session configuration\n"
+        "  daoDAQ --version"
+    );
+
     CLI11_PARSE(app, argc, argv);
 
     auto const DAODATA = std::getenv("DAODATA");

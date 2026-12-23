@@ -1,6 +1,18 @@
 #!/bin/bash
-# __NAME__TwinStop — stop the __NAME__ numerical twin
+# __NAME__TwinStop — stop the __NAME__ numerical twin (tmux session __NAME__Twin) and
+# remove its control SHMs (/tmp/__NAME__TwinAtm*.im.shm); the pipeline keeps running.
+#
+# Usage: __NAME__TwinStop [-h]
+#
+# examples:
+#   __NAME__TwinStop                  stop the twin
+#   __NAME__TwinStop && __NAME__TwinStart --atm   restart it with turbulence on
 
+case "${1:-}" in
+    -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    "") ;;
+    *) echo "__NAME__TwinStop: unknown option '$1' (-h)" >&2; exit 2 ;;
+esac
 echo "Sending Ctrl-C to the __NAME__Twin tmux session..."
 tmux send-keys -t __NAME__Twin C-c "" 2>/dev/null
 sleep 2

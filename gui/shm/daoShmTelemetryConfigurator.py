@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
+"""DAO SHM Telemetry Configurator: stream local SHMs to another machine over UDP.
 
+Without argument, a GUI lists the SHMs of /tmp: tick the ones to send, set their
+port, subsample, semaphore and optional CPU core, then Launch (one daoMudpiSender
+per SHM in a tmux session Telem_Send_<name>) or Generate Config (a YAML file for
+this side plus a <name>_remote.py script that creates the SHMs and starts the
+daoMudpiReceiver processes on the destination machine).
+
+With a YAML config file as argument, the senders it lists are launched without GUI.
+"""
+import argparse
 import sys
 import os
 import re
@@ -13,6 +23,9 @@ from PyQt5.QtCore import QDir, Qt
 from PyQt5.QtGui import QIcon, QColor
 import signal
 import time
+
+import dao
+import numpy as np
 
 # Import daoLaunch for process management
 try:
@@ -260,12 +273,17 @@ class daoShmTelemetryConfigurator(QMainWindow):
 
     def updateFileList(self):
         """Update the list of shared memory files."""
-        # Get updated file list
-        fileList = self.dir.entryInfoList(self.filters, QDir.Files)
+        # Get updated file list: only the dao SHMs that are ready (header read with
+        # dao.shm_info, nothing is opened)
+        fileList = []
+        for fileInfo in self.dir.entryInfoList(self.filters, QDir.Files):
+            info = dao.shm_info(fileInfo.absoluteFilePath())
+            if info is not None:
+                fileList.append((fileInfo, info))
         self.tableWidget.setRowCount(len(fileList))
         
         # Populate table
-        for row, fileInfo in enumerate(fileList):
+        for row, (fileInfo, info) in enumerate(fileList):
             filename = fileInfo.fileName()
             
             # Create checkbox
@@ -278,6 +296,7 @@ class daoShmTelemetryConfigurator(QMainWindow):
             # Create filename item
             filenameItem = QTableWidgetItem(filename)
             filenameItem.setFlags(filenameItem.flags() & ~Qt.ItemIsEditable)  # Make read-only
+            filenameItem.setToolTip(f"{info['shape']} {np.dtype(info['dtype']).name}")
             
             # Create port spinbox
             portSpinBox = QSpinBox(self)
@@ -666,24 +685,20 @@ class daoShmTelemetryConfigurator(QMainWindow):
         # Determine remote script filename
         remote_script_file = local_config_file.replace('.yaml', '_remote.py').replace('.yml', '_remote.py')
         
-        # First, we need to get the shape and dtype information for each file
-        # We'll read this from the actual shared memory files
-        import dao
+        # Shape and dtype of each file, read from the SHM headers (dao.shm_info:
+        # nothing is opened nor copied)
         file_info = {}
         
         for filename in self.selected_files.keys():
-            try:
-                shm_path = self.file_location_prefix + filename
-                temp_shm = dao.shm(shm_path, logLevel=0)
-                data = temp_shm.get_data()
-                file_info[filename] = {
-                    'shape': data.shape,
-                    'dtype': str(data.dtype)
-                }
-                temp_shm.close()
-            except Exception as e:
-                self.statusBar.showMessage(f"Error reading {filename}: {e}")
+            shm_path = self.file_location_prefix + filename
+            info = dao.shm_info(shm_path)
+            if info is None:
+                self.statusBar.showMessage(f"Error reading {filename}: missing or not a ready dao SHM")
                 return
+            file_info[filename] = {
+                'shape': info['shape'],
+                'dtype': np.dtype(info['dtype']).name
+            }
         
         # Build configuration structure
         config_data = {
@@ -922,15 +937,27 @@ if __name__ == "__main__":
 def main():
     """Main application entry point."""
     
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""examples:
+  daoShmTelemetryConfigurator.py                     # GUI: pick the SHMs to stream
+  daoShmTelemetryConfigurator.py local_config.yaml   # launch the senders of a saved config
+  python3 local_config_remote.py                     # on the destination: SHMs + receivers
+  python3 local_config_remote.py --kill              # on the destination: stop the receivers
+""")
+    parser.add_argument("config_file", nargs="?",
+                        help="YAML config written by Generate Config: launch its senders without GUI")
+    args = parser.parse_args()
+
     # Check if running in command-line mode (config file provided)
-    if len(sys.argv) > 1:
-        config_file = sys.argv[1]
+    if args.config_file:
         # Command-line mode: launch senders from config file
-        launch_from_config_file(config_file)
+        launch_from_config_file(args.config_file)
         return
     
     # GUI mode
-    app = QApplication(sys.argv)
+    app = QApplication(sys.argv[:1])
     app.setApplicationDisplayName("DAO SHM Telemetry Configurator")
     app.setOrganizationName("DAO")
     

@@ -1,4 +1,12 @@
-import sys, signal
+"""Publish a random test log message every second on a ZeroMQ PUB socket
+(bound on ip:port), to test log receivers such as daoLogToScreen.py.
+Runs until Ctrl-C.
+
+examples:
+  daoSendLogs.py
+  daoSendLogs.py -i 127.0.0.1 -p 5555
+  daoSendLogs.py -p 5558
+"""
 import daoLogging_pb2
 import zmq
 import time
@@ -26,15 +34,18 @@ def generate_random_log(frame):
 
 
 if __name__=="__main__":
-    parser = argparse.ArgumentParser(description='Send random network logs to network for testing')
+    parser = argparse.ArgumentParser(
+        description=__doc__[:__doc__.index("examples:")].strip(),
+        epilog=__doc__[__doc__.index("examples:"):],
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('-i', '--ip',
                         dest='ip',
                         default='127.0.0.1',
-                        help='the ip to listen on')     
+                        help='IP address to bind the PUB socket on (default: %(default)s)')     
     parser.add_argument('-p', '--port',
                         dest='port',
                         default='5555',
-                        help='Port to listen on')                     
+                        help='port to publish on (default: %(default)s)')                     
     args = parser.parse_args()
     # configure the zmq for Pub
     ip = args.ip

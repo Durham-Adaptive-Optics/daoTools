@@ -21,17 +21,21 @@ with patch.dict(sys.modules, {'dao': SimpleNamespace()}):
 
 
 class MemoryStream:
+    """An SHM in memory: each write bumps the counter, as cnt0 (the display redraws a
+    stream only when its counter changed)."""
     def __init__(self, data):
         self.data = data.copy()
+        self.cnt0 = 1
 
     def get_data(self):
         return self.data.copy()
 
     def set_data(self, data):
         self.data = data.copy()
+        self.cnt0 += 1
 
     def get_counter(self):
-        return 0
+        return self.cnt0
 
 
 class DisplayTests(unittest.TestCase):

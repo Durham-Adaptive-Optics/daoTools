@@ -13,13 +13,20 @@
 #              daoRtCpus
 #
 # Usage: daoRtCheck [-c <cpus>]
+#
+# examples:
+#   daoRtCheck
+#   daoRtCheck -c 2,6,10
+#   daoRtCheck -c 2-5
+
+[ "${1:-}" = --help ] && { sed -n '3,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
 
 cpus=""
 while getopts "c:h" opt; do
     case $opt in
         c) cpus=$OPTARG ;;
-        h) sed -n '3,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        *) sed -n '3,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+        h) sed -n '3,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) sed -n '3,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
     esac
 done
 

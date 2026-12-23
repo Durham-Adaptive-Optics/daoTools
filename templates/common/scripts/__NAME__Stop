@@ -7,9 +7,18 @@
 #
 # NVIDIA MPS, started by __NAME__Start in the GPU modes, is left running (other
 # programs may use it): daoGpuMps stop.
+#
+# examples:
+#   __NAME__Stop                  everything stopped, the SHMs removed
+#   __NAME__Stop --keep-shm       stopped, the last frames and commands still readable
 
 KEEP_SHM=0
-[ "${1:-}" = --keep-shm ] && KEEP_SHM=1
+case "${1:-}" in
+    -h|--help)  sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --keep-shm) KEEP_SHM=1 ;;
+    "") ;;
+    *) echo "__NAME__Stop: unknown option '$1' (-h)" >&2; exit 2 ;;
+esac
 
 sessions=$(tmux ls -F '#{session_name}' 2>/dev/null | grep '^__NAME__')
 if [ -n "$sessions" ]; then

@@ -23,12 +23,14 @@ Options:
 
 Examples:
   daoLoopCtrl.py
-  daoLoopCtrl.py --cmd /tmp/lpCmdpo4ao.im.shm --gain-max 1.0
+  daoLoopCtrl.py --cmd /tmp/lpCmd2.im.shm --gain /tmp/lpGain2.im.shm --leak /tmp/lpLeak2.im.shm
+  daoLoopCtrl.py --gain-max 1.0 --light
 """
 
 import argparse
 import os
 import sys
+import time
 
 import numpy as np
 from PyQt5.uic import loadUiType
@@ -69,10 +71,18 @@ def make_stylesheet(light):
 
 
 def open_scalar_shm(path, dtype, default):
-    """Attach the shm at `path`, or create it (shape (1,1), `dtype`, `default`)."""
-    if os.path.exists(path):
-        return dao.shm(path)
-    return dao.shm(path, np.full((1, 1), default, dtype=dtype))
+    """Attach the shm at `path`, or create it (shape (1,1), `dtype`, `default`).
+
+    Readiness is checked on the header (dao.shm_info, no mapping): a file that
+    exists but is not (yet) a ready dao SHM - another process still creating
+    it - is waited for briefly and never overwritten."""
+    for _ in range(20):
+        if dao.shm_info(path) is not None:
+            return dao.shm(path)
+        if not os.path.exists(path):
+            return dao.shm(path, np.full((1, 1), default, dtype=dtype))
+        time.sleep(0.05)
+    raise RuntimeError(f"{path} exists but is not a ready dao SHM")
 
 
 def scalar(shm):
@@ -113,6 +123,7 @@ class Main(QMainWindow, Ui_MainWindow):
         self.zeroGainButton.clicked.connect(lambda: self._set_gain(0.0))
         self.fullLeakButton.clicked.connect(lambda: self._set_leak(1.0))
 
+        self._pull_key = None   # counters of the last complete refresh
         self._pull()   # populate widgets from the shms without writing
 
         self.timer = QTimer(self)
@@ -128,12 +139,16 @@ class Main(QMainWindow, Ui_MainWindow):
         write_scalar(self.cmd_shm, 1 if checked else 0)
         self._refresh_loop_label(checked)
 
-    def _refresh_loop_label(self, closed):
+    def _refresh_loop_label(self, closed, gain=None, leak=None):
+        if gain is None:
+            gain = scalar(self.gain_shm)
+        if leak is None:
+            leak = scalar(self.leak_shm)
         self.loopButton.setText("CLOSED LOOP  (click to open)" if closed
                                 else "OPEN LOOP  (click to close)")
         self.statusLabel.setText(
             f"loop {'CLOSED' if closed else 'OPEN'}   "
-            f"gain={scalar(self.gain_shm):.3f}   leak={scalar(self.leak_shm):.3f}")
+            f"gain={gain:.3f}   leak={leak:.3f}")
 
     def _set_gain(self, value, src=None):
         value = float(np.clip(value, 0.0, self.gain_max))
@@ -165,7 +180,15 @@ class Main(QMainWindow, Ui_MainWindow):
         """Refresh widgets from the shms (external changes), without writing.
 
         Widgets the user is actively touching (slider held down, spin box
-        focused) are left alone so the poll never fights the input."""
+        focused) are left alone so the poll never fights the input.
+        Nothing is read while the three counters stay still."""
+        try:
+            key = (self.cmd_shm.get_counter(), self.gain_shm.get_counter(),
+                   self.leak_shm.get_counter())
+        except Exception:   # noqa: BLE001 - shm briefly unavailable
+            return
+        if key == self._pull_key:
+            return
         try:
             gain = scalar(self.gain_shm)
             leak = scalar(self.leak_shm)
@@ -173,10 +196,13 @@ class Main(QMainWindow, Ui_MainWindow):
         except Exception:   # noqa: BLE001 - shm briefly unavailable
             return
 
+        skipped = []
+
         def push(widget, setter):
             busy = (widget.isSliderDown() if hasattr(widget, "isSliderDown")
                     else widget.hasFocus())
             if busy:
+                skipped.append(widget)
                 return
             widget.blockSignals(True)
             setter()
@@ -190,11 +216,16 @@ class Main(QMainWindow, Ui_MainWindow):
 
         self.gainNowLabel.setText(f"now: {gain:.3f}")
         self.leakNowLabel.setText(f"now: {leak:.3f}")
-        self._refresh_loop_label(closed)
+        self._refresh_loop_label(closed, gain, leak)
+        # a widget left alone (busy) is refreshed at the next poll
+        self._pull_key = None if skipped else key
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description="classical integrator loop control panel")
+    p = argparse.ArgumentParser(
+        description=__doc__.split("Usage:")[0].strip(),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="examples:" + __doc__.split("Examples:")[1].rstrip() + "\n")
     p.add_argument("--cmd", default="/tmp/lpCmd.im.shm", help="lpCmd shm (uint32 0/1)")
     p.add_argument("--gain", default="/tmp/lpGain.im.shm", help="lpGain shm (float32)")
     p.add_argument("--leak", default="/tmp/lpLeak.im.shm", help="lpLeak shm (float32)")

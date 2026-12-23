@@ -6,6 +6,7 @@ Thin wrapper: the reusable widgets (PgImageWidget / PgModesWidget / ...) and the
 window layout (daoAoCtrl.ui) live in daoTools; this file only wires the widgets
 to the __NAME__ shared-memory segments and the generic __NAME__* apps.
 """
+import argparse
 import os
 import shlex
 import signal
@@ -33,6 +34,14 @@ pg.setConfigOption('foreground', '#cccccc')
 NAME = '__NAME__'
 DAOROOT = os.getenv('DAOROOT', '')
 
+EXAMPLES = """examples:
+  __NAME__Ctrl.py                 the control panel (the pipeline started: __NAME__Start)
+  __NAME__Start --gui             start the pipeline and open this panel
+"""
+if __name__ == '__main__':                               # -h before the window layout is looked for
+    argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
+                            formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
+
 for _p in (os.path.join(DAOROOT, 'data', 'daoAoCtrl.ui'),
            os.path.join(os.path.dirname(os.path.realpath(__file__)), 'daoAoCtrl.ui')):
     if os.path.exists(_p):
@@ -43,9 +52,17 @@ else:
 
 
 def _shm(path, default=None):
-    """Open a SHM; None when it is missing, or created from default when given."""
+    """Open a SHM; None when it is missing or not ready.
+
+    With default: created from it when missing, not ready, or of another shape or
+    dtype (dao.shm_info reads the header without opening the SHM).
+    """
+    info = dao.shm_info(path)
     try:
-        if os.path.exists(path) or default is None:
+        if default is None:
+            return dao.shm(path) if info is not None else None
+        if (info is not None and tuple(info['shape']) == default.shape
+                and np.dtype(info['dtype']) == default.dtype):
             return dao.shm(path)
         return dao.shm(path, default)
     except Exception:
@@ -107,6 +124,9 @@ class CtrlApp(QMainWindow, Ui_MainWindow):
         self.shmFlat = _shm(f'/tmp/{NAME}DmCmd02.im.shm')
         self.map = _shm(f'/tmp/{NAME}DmMap.im.shm')
         self.dmM = np.copy(self.map.get_data()).astype(np.float32) if self.map else None
+        # the actuator map is static (its SHM is recreated with the same content): the
+        # mask once, not at each refresh
+        self.dmMask = (self.map.get_data() == 1) if self.map else None
 
         self.shmPsf = _shm(f'/tmp/{NAME}SciImg.im.shm')
         self.sciImCnt1 = self.shmPsf.get_counter() if self.shmPsf else None
@@ -182,9 +202,18 @@ class CtrlApp(QMainWindow, Ui_MainWindow):
         self.imCnt1 = self.shmim.get_counter()
         self.freqHistory = deque(maxlen=50)
         self.t1 = time.time()
+        # what each view last showed (the SHMs' counters, get_counter() is cheap): a view
+        # is read and drawn again only when one of them moved. The overlays set above
+        # count as shown.
+        self._seen = {}
+        for key, s in (('pup', self.wfsPup), ('illum', self.wfsIllum)):
+            if s is not None:
+                self._seen[key] = (s.get_counter(),)
+        self._loopClosed = None
 
+        # 10 Hz: enough for the eye, light on the machine of the real-time loop
         self.timer = QtCore.QTimer(self)
-        self.timer.setInterval(40)
+        self.timer.setInterval(100)
         self.timer.timeout.connect(self.Update)
 
         # --- wiring (buttons -> generic pipeline apps, via a worker thread) ---
@@ -279,44 +308,61 @@ class CtrlApp(QMainWindow, Ui_MainWindow):
             self.lpLeakBox.setValue(float(np.asarray(self.shmLpLeak.get_data()).ravel()[0]))
             self.lpLeakBox.blockSignals(False)
 
+    def _changed(self, key, *state):
+        """True when state (counters, check boxes) differs from the last call for key."""
+        if self._seen.get(key) == state:
+            return False
+        self._seen[key] = state
+        return True
+
+    def _new(self, key, shm):
+        """True when shm was written since the last call for key."""
+        return shm is not None and self._changed(key, shm.get_counter())
+
     @QtCore.pyqtSlot()
     def Update(self):
-        im = self.shmim.get_data().astype(np.float32)
-        if self.bgCheckBox.isChecked() and self.shmBg:
-            im = im - self.shmBg.get_data().reshape(im.shape)
-        self.canvas.update_image(im)
-        if self.sh is not None and self.shRef is not None and self.shSignal is not None:
+        cnt2 = self.shmim.get_counter()
+        useBg = bool(self.bgCheckBox.isChecked() and self.shmBg)
+        if self._changed('wfs', cnt2, useBg, self.shmBg.get_counter() if useBg else None):
+            im = self.shmim.get_data().astype(np.float32)
+            if useBg:
+                im = im - self.shmBg.get_data().reshape(im.shape)
+            self.canvas.update_image(im)
+        if (self.sh is not None and self.shRef is not None and self.shSignal is not None
+                and self._changed('sh', self.shRef.get_counter(), self.shSignal.get_counter())):
             self.sh.update(self.shRef.get_data(), self.shSignal.get_data())
-        if self.wfsPup is not None:
+        if self._new('pup', self.wfsPup):
             try:
                 self.canvas.update_pupil(self.wfsPup.get_data())
             except Exception:
                 pass
-        if self.wfsIllum is not None:
+        if self._new('illum', self.wfsIllum):
             try:
                 self.canvas.update_illum(self.wfsIllum.get_data())
             except Exception:
                 pass
 
         if self.shmPsf is not None and self.canvasPsf is not None:
-            psf = self.shmPsf.get_data()
-            if self.bgPSFCheckBox.isChecked() and self.shmBgSci:
-                psf = psf - self.shmBgSci.get_data().reshape(psf.shape)
-            self.canvasPsf.update_image(psf)
+            useBgSci = bool(self.bgPSFCheckBox.isChecked() and self.shmBgSci)
+            if self._changed('psf', self.shmPsf.get_counter(), useBgSci,
+                             self.shmBgSci.get_counter() if useBgSci else None):
+                psf = self.shmPsf.get_data()
+                if useBgSci:
+                    psf = psf - self.shmBgSci.get_data().reshape(psf.shape)
+                self.canvasPsf.update_image(psf)
 
-        if self.dmM is not None and self.shmdm is not None:
-            self.dmM[self.map.get_data() == 1] = self.shmdm.get_data()[:, 0]
+        if self.dmM is not None and self._new('dm', self.shmdm):
+            self.dmM[self.dmMask] = self.shmdm.get_data()[:, 0]
             self.img.setImage(self.dmM)
             self.dmMinLabel.setText(f'{np.min(self.dmM):.4f}')
             self.dmMaxLabel.setText(f'{np.max(self.dmM):.4f}')
 
-        if self.shmModes is not None:
+        if self._new('modes', self.shmModes):
             try:
                 self.modesWidget.update_modes(self.shmModes.get_data())
             except Exception:
                 pass
 
-        cnt2 = self.shmim.get_counter()
         t2 = time.time(); elapsed = max(t2 - self.t1, 1e-6)
         self.freqHistory.append((cnt2 - self.imCnt1) / elapsed)
         self.freqLabel.setText(f'{sum(self.freqHistory) / len(self.freqHistory):.2f} Hz')
@@ -329,20 +375,23 @@ class CtrlApp(QMainWindow, Ui_MainWindow):
         self.t1 = t2
         self.imCnt1 = cnt2
 
-        if self.shmBgP:
+        if self._new('bgP', self.shmBgP):
             self.progressBgBar.setValue(int(self.shmBgP.get_data()[0, 0]))
-        if self.shmBgPSci:
+        if self._new('bgPSci', self.shmBgPSci):
             self.sciProgressBgBar.setValue(int(self.shmBgPSci.get_data()[0, 0]))
-        if self.shmLpLeak:
+        if self._new('leak', self.shmLpLeak):
             self.lpLeakStatusLabel.setText(f'{self.shmLpLeak.get_data()[0, 0]:.4g}')
-        if self.shmLpGain:
+        if self._new('gain', self.shmLpGain):
             self.lpGainStatusLabel.setText(f'{self.shmLpGain.get_data()[0, 0]:.4g}')
 
-        closed = bool(self.shmLoopEnable and
-                      np.asarray(self.shmLoopEnable.get_data()).ravel()[0])
-        self.loopStatusLabel.setText("CLOSE" if closed else "OPEN")
-        self.loopStatusLabel.setStyleSheet(
-            "color:#ff4444; font-weight:bold;" if closed else "color:#44dd44; font-weight:bold;")
+        if self.shmLoopEnable is None or self._new('loop', self.shmLoopEnable):
+            closed = bool(self.shmLoopEnable and
+                          np.asarray(self.shmLoopEnable.get_data()).ravel()[0])
+            if closed != self._loopClosed:            # restyled only when it changes
+                self._loopClosed = closed
+                self.loopStatusLabel.setText("CLOSE" if closed else "OPEN")
+                self.loopStatusLabel.setStyleSheet(
+                    "color:#ff4444; font-weight:bold;" if closed else "color:#44dd44; font-weight:bold;")
 
     # --- loop (via __NAME__CloseLoop.py / __NAME__OpenLoop.py) ---
     def closeLoop(self):

@@ -124,11 +124,12 @@ stream — pass the SHM name(s) on the command line, no config file needed:
 
 | Category | Tools |
 |---|---|
-| **Image / SHM viewing** | `daoShmViewer` (starts one of the SHM viewers: `-py` daoShmViewer.py, the default, `-egui`, `-gpui`, `-tui`, `-web`; `$DAO_SHM_VIEWER` changes the default), `daoShmViewerEgui` (the same viewer on egui / OpenGL: lighter to build, no development package, runs on a software renderer; optional, needs Rust >= 1.100 through rustup; `gui/shm/daoShmViewerEgui`), `daoShmViewerGpui` (daoShmTui's features in a native GPU window, Rust / GPUI with gpui-kit: images with zoom and pan, lines, bars, tables, values, trends, histograms, metadata, semaphores, quick record, latency, snapshots, tmux, DAQ; read-only, `--write` for changes; optional, needs Rust >= 1.100 through rustup; `gui/shm/daoShmViewerGpui`), `daoShmTui` (the SHM viewer in a terminal, Rust / ratatui: images in half blocks, plots, tables, trends, metadata and semaphores, quick record, latency, snapshots, tmux, DAQ; read-only, `--write` for changes; `gui/shm/daoShmTui`), `daoShmWebViewer` (the SHM viewer in a web browser: several SHMs side by side, trends, histograms, table edit, quick record, latency, snapshots, tmux, DAQ; read-only SHM mapping, `--write` for changes), `daoShmViewer` (flagship multi-panel viewer, dark by default (`--light` for light mode), built-in DAQ session panel, and a "SHM Latency" tab that launches `daoTimeDiff` in its own tmux session and live-plots the AVG/RMS it publishes for any two SHMs picked from the file list), `daoImDisp` / `daoImgDisp` (lightweight single-image viewers), `daoRTDMagic` (OpenGL-textured, lowest-latency image RTD), `daoRemoteShmViewer` (mirrors a SHM stream from another host via `daoRemoteShmFileServer.py`) |
+| **Image / SHM viewing** | `daoShmViewer` (starts one of the SHM viewers: `-py` daoShmViewer.py, the default, `-egui`, `-gpui`, `-tui`, `-web`; `$DAO_SHM_VIEWER` changes the default), `daoShmViewerEgui` (the same viewer on egui / OpenGL: lighter to build, no development package, runs on a software renderer; optional, needs Rust >= 1.100 through rustup; `gui/shm/daoShmViewerEgui`), `daoShmViewerGpui` (daoShmTui's features in a native GPU window, Rust / GPUI with gpui-kit, the SHMs through libdao (daoBase's Rust client): images with zoom and pan, lines, bars, tables, values, trends, histograms, metadata, semaphores, quick record, latency, snapshots, tmux, DAQ; read-only, `--write` for changes; optional, needs Rust >= 1.100 through rustup; `gui/shm/daoShmViewerGpui`), `daoShmTui` (the SHM viewer in a terminal, Rust / ratatui: images in half blocks, plots, tables, trends, metadata and semaphores, quick record, latency, snapshots, tmux, DAQ; read-only, `--write` for changes; `gui/shm/daoShmTui`), `daoShmWebViewer` (the SHM viewer in a web browser: several SHMs side by side, trends, histograms, table edit, quick record, latency, snapshots, tmux, DAQ; the SHMs through libdao, read-only, `--write` for changes), `daoShmViewer` (flagship multi-panel viewer: the list shows each SHM's shape, type and rate from its header, `dao.shm_info`; dark by default (`--light` for light mode), built-in DAQ session panel, and a "SHM Latency" tab that launches `daoTimeDiff` in its own tmux session and live-plots the AVG/RMS it publishes for any two SHMs picked from the file list), `daoImDisp` / `daoImgDisp` (lightweight single-image viewers), `daoRTDMagic` (OpenGL-textured, lowest-latency image RTD), `daoRemoteShmViewer` (mirrors a SHM stream from another host via `daoRemoteShmFileServer.py`) |
 | **DM control & display** | `daoDmCtrl` (modal control of one DM channel through its M2A matrix — any modal basis, not analytic-only), `daoDmChannelsCtrl` (overview of all DM command channels at once, opens `daoDmCtrl` per channel), `daoDmDisp` / `daoDmDispNoMap` (read-only actuator display, mapped / raw bar chart), `daoTurbulenceVonKarmanCtrl` (mini GUI for `daoTurbulenceVonKarmanSimulator.py`: r0, L0, wind, rate, amplitude, clip; START/STOP in a tmux session; live map and RMS/peak of the turbulence channel) |
 | **Loop control** | `daoLoopDisp` / `daoLoopCtrl` (generic open/close-loop and gain/leak control panels — point at any loop's state/gain/leak scalar SHMs, default `lpCmd`/`lpGain`/`lpLeak`), `daoFastAndFuriousCtrl` (runs `daoFastAndFurious.py`: basis, calibration, loop with live gain/leak/hold, test aberration; shows the PSF, the Strehl proxy and the correction phase), `daoEtfDisp` (measured error transfer function vs the integrator model: gain, frame rate and delays tuned by hand, latency and rejection bandwidth; acquires with `daoEtfMeasure.py` on the loop's SHMs) |
-| **Wavefront & slopes display** | `daoWfDisp` / `daoWfDispMap` (reconstructed phase, plain or over an illumination map), `daoSlopesDisp` (X/Y slope quiver plot), `daoShDisp` (colour-coded slope grid), `daoRTDMagicSH` (low-latency Shack-Hartmann RTD), `daoTtDisp` (tip/tilt scatter monitor), `daoBarDisp` (generic real-time bar chart of any 1-D SHM vector) |
+| **Wavefront & slopes display** | `daoWfDisp` / `daoWfDispMap` (reconstructed phase, plain or over an illumination map), `daoSlopesDisp` (X/Y slope quiver plot), `daoShDisp` (SH image with references, centroids, arrows, the sub-aperture grid and the search areas: windows of a window table or ±N px around the references; overlay colours per colormap), `daoRTDMagicSH` (low-latency Shack-Hartmann RTD), `daoTtDisp` (tip/tilt scatter monitor), `daoBarDisp` (generic real-time bar chart of any 1-D SHM vector) |
 | **Latency measurement** | `daoTimeDiffDisp` (standalone SHM-to-SHM latency GUI — takes the two SHMs on the command line, Start/Stop launches `daoTimeDiff` in its own tmux session and live-plots its AVG/RMS window as a scatter + histogram; same measurement as `daoShmViewer`'s "SHM Latency" tab, without the rest of the viewer) |
+| **Network SHMs** | `daoNetdDisp` (`gui/shm/daoNetdDisp.py`: control panel of the daoBase network SHMs service `daoShmNetd` on this machine: start / stop it, the machines it sees, every SHM of the network to replicate here, keep, release or view, the replicas' link, rate and age, and the SHMs served to other machines) |
 | **Logging & telemetry** | `daoLogMonitor` (live, filterable ZMQ log viewer), `daoShmTelemetryConfigurator` (graphical daoDAQ YAML editor, embedded in `daoShmViewer`) |
 | **Reusable widget** | `daoProcessWidget` (live process-status widget — tmux session alive/dead, CPU load, last update — embedded in other GUIs) |
 
@@ -351,8 +352,9 @@ dependencies:
 | `daoDAQ` | CFITSIO, CLI11, fmt, ZeroMQ, protobuf, yaml-cpp |
 | `daoDownsample` | CLI11, protobuf, ZeroMQ |
 | `daoShmTui` | cargo and rustc >= 1.75 (`--without-rust`: never) |
+| all three Rust viewers | daoBase's Rust client, installed by daoBase in `$DAOROOT/rust/dao` (daoBase built with cargo and libclang), and libclang here too: they read and write the SHMs through libdao |
 | `daoShmViewerEgui` | rustup with Rust >= 1.100 (the toolchain of its `rust-toolchain.toml`, the same as daoShmViewerGpui's); no development package (`--without-egui`: never) |
-| `daoShmViewerGpui` | rustup with Rust >= 1.100 (the toolchain of its `rust-toolchain.toml`; the system Rust is not used), and the development files of xkbcommon, xkbcommon-x11, x11-xcb, xcb, wayland-client, fontconfig, freetype2 (`--without-gpui`: never) |
+| `daoShmViewerGpui` | rustup with Rust >= 1.100 (the toolchain of its `rust-toolchain.toml`; the system Rust is not used), and the development files of xkbcommon, xkbcommon-x11, x11-xcb, xcb, wayland-client, fontconfig, freetype2; on macOS Xcode's Metal compiler instead (`--without-gpui`: never) |
 
 CFITSIO must provide the unsigned 64-bit constants used by daoDAQ; configuration
 checks both its headers and library. CLI11 must provide `CLI/CLI.hpp`.
@@ -373,6 +375,20 @@ sudo apt install libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-de
 
 or `./install.sh --gpui` (each step asks first). See
 [gui/shm/daoShmViewerGpui/README.md](gui/shm/daoShmViewerGpui/README.md).
+
+On macOS the same two rustup commands, and no package: the viewers use Cocoa, Metal and
+Core Text. GPUI compiles its Metal shaders at build time with Xcode's `metal` compiler,
+which the Command Line Tools do not have:
+
+```bash
+xcode-select --install                              # daoShmTui, daoShmViewerEgui
+# daoShmViewerGpui: Xcode (App Store), then
+sudo xcode-select -s /Applications/Xcode.app
+xcodebuild -downloadComponent MetalToolchain        # Xcode >= 26
+```
+
+The System tab is Linux only (libdaoSysInfo): on macOS it says the library is not
+available.
 
 `daoShmViewerEgui` (egui) is the same viewer, lighter: the same rustup toolchain (the
 first two commands above), no system package, a minute or two to build, and OpenGL 2.0

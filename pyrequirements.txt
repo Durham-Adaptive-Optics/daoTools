@@ -9,5 +9,5 @@ sphinx
 screeninfo
 pytest
 pyqtgraph
-PyQt5
+PyQt5!=5.15.12  # 5.15.12 segfaults in QApplication() (PyQt5-Qt5 5.15.19, offscreen)
 psutil

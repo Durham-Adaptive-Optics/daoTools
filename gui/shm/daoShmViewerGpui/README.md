@@ -34,10 +34,11 @@ daoShmTui's features, with the mouse and buttons instead of keys:
   sources, their fields, root, import / export, start / finish, recover); system (cores,
   real-time and pinned threads, GPUs: libdaoSysInfo); writes; help.
 
-Read-only by default, as daoShmTui and daoShmWebViewer: the files are mapped read-only, no
-semaphore is taken. `--write`, or the "write" box (toolbar, or "allow writes" in the Write
-tab) while it runs: set every element, random values, edit the picked pixel,
-load a `.npy`, create an SHM (through libdao, loaded at run time), start and stop latency
+Read-only by default, as daoShmTui: nothing is written, no semaphore is taken (the SHMs are
+read through libdao, daoBase's Rust client). `--write`, or the "write" box (toolbar, or "allow writes" in the Write
+tab) while it runs: set every element, random values, edit a value (double-click its cell in
+the table view, type, Enter; or the picked pixel in the Write tab),
+load a `.npy`, create an SHM (through libdao), start and stop latency
 measurements, create and load snapshots, run DAQ sessions; every change but the edit of
 the picked pixel asks first. `NAME` selects an SHM (its name, else the first path containing it);
 `--light` for a light theme.
@@ -51,6 +52,9 @@ GPUI needs a recent Rust and a few system libraries, so the build is optional:
 `waf configure` (daoTools) builds and installs it when it finds them, and says what is
 missing otherwise (`waf configure --without-gpui`: never). The first build fetches and
 compiles GPUI: several minutes and a few GB in `build/cargo-gpui`.
+
+The SHMs go through libdao, with daoBase's Rust client (`$DAOROOT/rust/dao`, linked as
+`gui/shm/daoBase-rust` by `waf configure`); its bindgen needs libclang. See daoShmTui's README.
 
 - **Rust >= 1.100 through [rustup](https://rustup.rs)**, the toolchain of
   `rust-toolchain.toml` (gpui-kit 0.13 needs it). The system Rust is left alone: daoShmTui
@@ -70,7 +74,16 @@ compiles GPUI: several minutes and a few GB in `build/cargo-gpui`.
       libwayland-dev libfontconfig-dev libfreetype-dev libvulkan1
   ```
 
-- **To run**: an X11 or Wayland session with a working Vulkan driver (a GPU, or
+- **macOS**: the same rustup toolchain, no package (Cocoa, Metal, Core Text). The Metal
+  shaders are compiled at build time by Xcode's `metal` compiler, which the Command Line
+  Tools do not have: install Xcode (App Store), then
+
+  ```bash
+  sudo xcode-select -s /Applications/Xcode.app
+  xcodebuild -downloadComponent MetalToolchain        # Xcode >= 26
+  ```
+
+- **To run**: on Linux, an X11 or Wayland session with a working Vulkan driver (a GPU, or
   `mesa-vulkan-drivers` for software rendering). Over `ssh -X` GPUI generally cannot draw;
   run it on the machine's own session.
 

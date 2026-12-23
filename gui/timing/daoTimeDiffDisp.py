@@ -30,7 +30,7 @@ takes the frames the real pipeline consumer needs.
 The two SHM paths stay editable while the GUI runs - Stop, change them, Start
 again to measure a different pair.
 
-Examples:
+examples:
   daoTimeDiffDisp.py /tmp/wfsIm.im.shm /tmp/dmCmd.im.shm
   daoTimeDiffDisp.py /tmp/wfsIm.im.shm /tmp/dmCmd.im.shm -n 500
   daoTimeDiffDisp.py /tmp/wfsIm.im.shm /tmp/dmCmd.im.shm --light
@@ -215,9 +215,9 @@ class Main(QMainWindow, Ui_MainWindow):
             return
         # daoTimeDiff would fail inside tmux where nothing is watching, so
         # catch a missing input here, where the message is visible.
-        missing = [p for p in (path1, path2) if not os.path.exists(p)]
+        missing = [p for p in (path1, path2) if dao.shm_info(p) is None]
         if missing:
-            self._error("SHM does not exist:\n" + "\n".join(missing))
+            self._error("SHM does not exist or is not ready:\n" + "\n".join(missing))
             return
 
         session = tmux_name(path1, path2)
@@ -301,6 +301,11 @@ class Main(QMainWindow, Ui_MainWindow):
         window (Array, chronologically ordered, exactly -n elements once
         full) and the AVG/RMS - this is a pure reader."""
         if self.measShm is None:
+            # header check first: nothing is opened until daoTimeDiff has
+            # created all four SHMs and they are ready
+            names = (self.measShmName, self.avgShmName, self.rmsShmName, self.arrayShmName)
+            if any(dao.shm_info(name) is None for name in names):
+                return
             try:
                 self.measShm = dao.shm(self.measShmName)
                 self.avgShm = dao.shm(self.avgShmName)
@@ -326,9 +331,11 @@ class Main(QMainWindow, Ui_MainWindow):
             # popSize slots are valid so far (same growth as daoTimeDiff's
             # circCount) - avoids plotting the zero-filled tail before the
             # window first fills.
-            popSize = self.arrayShm.get_data().size
-            n = min(self.arrayShm.get_counter(), popSize)
-            arr = np.ravel(self.arrayShm.get_data())[:n]
+            arrayCounter = self.arrayShm.get_counter()
+            arr = np.ravel(self.arrayShm.get_data())
+            popSize = arr.size
+            n = min(arrayCounter, popSize)
+            arr = arr[:n]
         except Exception:
             return  # transient read race - wait for the next tick
 

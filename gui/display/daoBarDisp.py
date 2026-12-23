@@ -12,10 +12,13 @@ Usage: daoBarDisp.py <shmName> [options]
 Options:
   --from N     first index to show   (default: 0)
   --to N       last index to show, inclusive (default: last)
-  --fps HZ     update rate           (default: 15)
+  --fps HZ     update rate, at most 50 (default: 15); the SHM counter is
+               polled at this rate and the bars are only redrawn on a new
+               frame (the rate readout is refreshed once a second)
   --light      light mode            (default: dark)
+"""
 
-Examples:
+EXAMPLES = """examples:
   daoBarDisp.py /tmp/dmCmd00.im.shm
   daoBarDisp.py /tmp/shCentroids.im.shm --from 0 --to 199
   daoBarDisp.py /tmp/modes.im.shm --fps 30 --light
@@ -44,6 +47,8 @@ _UI_DIR = os.getenv("DAOROOT", ".") + "/data/"
 Ui_MainWindow, QMainWindow = loadUiType(os.path.join(_UI_DIR, "daoBarDisp.ui"))
 
 BAR_BRUSH = "#4a9eff"
+FPS_MAX = 50.0      # Hz, the QTimer interval never goes below 20 ms
+IDLE_REFRESH = 1.0  # s, without new frames the readout is refreshed this often
 
 
 def make_stylesheet(light):
@@ -111,9 +116,11 @@ class Main(QMainWindow, Ui_MainWindow):
         self.yMinSpin.valueChanged.connect(self._refresh)
         self.yMaxSpin.valueChanged.connect(self._refresh)
         self.fpsSpin.valueChanged.connect(self._set_fps)
+        self.fpsSpin.setMaximum(FPS_MAX)
 
+        self._shownCnt = None      # counter of the frame on screen
         self.timer = QTimer(self)
-        self.timer.timeout.connect(self._refresh)
+        self.timer.timeout.connect(self._tick)
 
         self._autoscale_toggled(self.autoscaleCheck.isChecked())
         self._set_fps(fps)
@@ -144,16 +151,25 @@ class Main(QMainWindow, Ui_MainWindow):
         self._refresh()
 
     def _set_fps(self, hz):
-        hz = max(0.5, float(hz))
+        hz = min(max(0.5, float(hz)), FPS_MAX)
         self.fpsSpin.blockSignals(True)
         self.fpsSpin.setValue(hz)
         self.fpsSpin.blockSignals(False)
-        self.timer.start(int(1000.0 / hz))
+        self.timer.start(max(20, int(1000.0 / hz)))
 
     # ------------------------------------------------------------------
+    def _tick(self):
+        """Timer slot: redraw only on a new frame; otherwise only refresh the
+        readout (rate going to 0) once every IDLE_REFRESH seconds."""
+        if (self.shm.get_counter() == self._shownCnt
+                and time.time() - self._t < IDLE_REFRESH):
+            return
+        self._refresh()
+
     def _refresh(self, *_):
         if self.freezeButton.isChecked():
             return
+        self._shownCnt = self.shm.get_counter()
         v = read_vector(self.shm)
 
         if v.size != self.n:                      # shm was resized under us
@@ -213,13 +229,14 @@ class Main(QMainWindow, Ui_MainWindow):
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description="bar-chart display of a 1D shm vector")
+    p = argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("shmName", help="shared memory path")
     p.add_argument("--from", dest="i0", type=int, default=None,
                    help="first index to display (default: 0)")
     p.add_argument("--to", dest="i1", type=int, default=None,
                    help="last index to display, inclusive (default: last)")
-    p.add_argument("--fps", type=float, default=15.0, help="update rate [Hz]")
+    p.add_argument("--fps", type=float, default=15.0, help="update rate [Hz], at most 50 (default: 15)")
     p.add_argument("--light", action="store_true", help="light mode")
     return p.parse_args()
 

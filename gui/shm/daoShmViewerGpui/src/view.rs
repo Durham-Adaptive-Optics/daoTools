@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::{
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
-    input::{Input, InputState},
+    input::{Input, InputEvent as TextEvent, InputState},
     ActiveTheme, Sizable,
 };
 use gpui_kit::prelude::FluentBuilder;
@@ -32,7 +32,7 @@ const SCAN: Duration = Duration::from_secs(1); // rescan of the directories
 const MAX_TEXTURE: usize = 4096; // the scaled-up image, at most this many pixels a side
 const HIST_LEN: usize = 600; // trend points
 const FPS_STEPS: [f64; 6] = [2.0, 5.0, 10.0, 20.0, 30.0, 60.0];
-const LIST_WIDTH: f32 = 240.0;
+const LIST_WIDTH: f32 = 360.0; // the name, then shape, type, rate and GPU columns
 const TABLE_ROWS: usize = 32; // the table window
 const TABLE_COLS: usize = 16;
 const MAX_POINTS: usize = 1000; // line and bars: at most this many segments drawn
@@ -244,6 +244,9 @@ pub struct Viewer {
     view_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     hover: Option<(usize, usize)>, // source (row, col)
     pub cursor: Option<(usize, usize)>, // source (row, col), picked by a click
+    edit_cell: Option<(usize, usize)>,  // the table cell being edited (double-click)
+    edit_input: Entity<InputState>,     // its field: Enter writes the value, leaving it cancels
+    _edit_sub: Subscription,
     last_scan: Instant,
     // tabs and tools (tools_ui.rs)
     pub tab: Tab,
@@ -326,7 +329,22 @@ impl Viewer {
             }
         })
         .detach();
+        let edit_input = input(window, cx, "value", "");
+        let _edit_sub = cx.subscribe_in(&edit_input, window, |v: &mut Viewer, input, ev: &TextEvent, window, cx| match ev {
+            TextEvent::PressEnter { .. } => {
+                let text = input.read(cx).value().trim().to_string();
+                v.commit_edit(text, window, cx);
+            }
+            TextEvent::Blur => {
+                v.edit_cell = None;
+                cx.notify();
+            }
+            _ => {}
+        });
         Viewer {
+            edit_cell: None,
+            edit_input,
+            _edit_sub,
             reg,
             write: a.write,
             snapdir: a.snapdir,
@@ -422,6 +440,34 @@ impl Viewer {
         }
     }
 
+    /// Double-click on a table cell: its field, with the value as in the SHM (not averaged,
+    /// no reference subtracted); only with "write" ticked.
+    fn start_edit(&mut self, r: usize, c: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.write {
+            self.say("read-only: tick \"write\" (toolbar) to edit a value");
+            return;
+        }
+        let raw = self.frame.as_ref().and_then(|f| f.data.get(r * f.cols + c).copied());
+        let text = raw.map(|v| format!("{v}")).unwrap_or_default();
+        self.edit_input.update(cx, |s, cx| {
+            s.set_value(text, window, cx);
+            s.focus(window, cx);
+            s.select_all(window, cx); // typing replaces the value
+        });
+        self.edit_cell = Some((r, c));
+    }
+
+    /// Enter in the cell's field: the value written to the SHM (libdao), as "edit picked pixel".
+    fn commit_edit(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(cell) = self.edit_cell.take() else { return };
+        self.cursor = Some(cell);
+        self.w_value.update(cx, |s, cx| s.set_value(text, window, cx));
+        if let Err(e) = self.write_values("edit", cx) {
+            self.say(e);
+        }
+        cx.notify();
+    }
+
     pub fn say(&mut self, m: impl Into<String>) {
         self.message = m.into();
     }
@@ -479,11 +525,7 @@ impl Viewer {
             cx.notify();
         }
         if !f.readable {
-            self.notice = Some(if f.gpu {
-                "GPU SHM without a host copy (DAO_GPU_MIRROR): its data cannot be read from the file".into()
-            } else {
-                "this SHM cannot be read".into()
-            });
+            self.notice = Some("this SHM cannot be read (unknown type, or its shape does not match its size)".into());
             return;
         }
         if (self.paused && !self.force) || (!self.force && self.last_read.elapsed().as_secs_f64() < 1.0 / self.fps) {
@@ -862,7 +904,9 @@ impl Viewer {
                 let path = f.path.clone();
                 let shape = f.shape.iter().map(|s| s.to_string()).collect::<Vec<_>>().join("x");
                 let is_sel = self.selected.as_ref() == Some(&f.path);
-                let rate = if f.rate > 0.0 { format!(" {:.0}Hz", f.rate) } else { String::new() };
+                let dtype = f.dtype.map(|d| d.name()).unwrap_or("?");
+                let rate = format!("{:.0} Hz", f.rate);
+                let gpu = if f.gpu { "GPU" } else { "" };
                 div()
                     .id(("shm", i))
                     .flex()
@@ -877,8 +921,12 @@ impl Viewer {
                         v.select(Some(path.clone()));
                         cx.notify();
                     }))
-                    .child(div().truncate().child(base(&f.path)))
-                    .child(div().flex_none().text_color(muted).child(format!("{shape}{rate}")))
+                    .child(div().flex_1().min_w_0().truncate().child(base(&f.path)))
+                    // columns: shape, type, rate, GPU
+                    .child(div().flex_none().w(px(58.)).text_right().text_color(muted).child(shape))
+                    .child(div().flex_none().w(px(50.)).pl_1().text_color(muted).child(dtype))
+                    .child(div().flex_none().w(px(46.)).text_right().text_color(muted).child(rate))
+                    .child(div().flex_none().w(px(26.)).text_right().text_color(muted).child(gpu))
             })
             .collect::<Vec<_>>();
         let n = rows.len();
@@ -1241,13 +1289,30 @@ impl Viewer {
                     (c0..c1).map(|c| {
                         let v = self.view[r * cols + c];
                         let sel = self.cursor == Some((r, c));
+                        if self.edit_cell == Some((r, c)) {
+                            // the cell being edited: Enter writes, Escape or a click elsewhere cancels
+                            return div()
+                                .id(("cell", r * cols + c))
+                                .w(px(80.))
+                                .flex_none()
+                                .on_key_down(cx.listener(|v, ev: &KeyDownEvent, _, cx| {
+                                    if ev.keystroke.key == "escape" {
+                                        v.edit_cell = None;
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(Input::new(&self.edit_input).xsmall());
+                        }
                         div()
                             .id(("cell", r * cols + c))
                             .w(px(80.))
                             .flex_none()
                             .when(sel, |d| d.bg(active))
-                            .on_click(cx.listener(move |v, _, _, cx| {
+                            .on_click(cx.listener(move |v, ev: &ClickEvent, window, cx| {
                                 v.cursor = Some((r, c));
+                                if ev.click_count() >= 2 {
+                                    v.start_edit(r, c, window, cx);
+                                }
                                 cx.notify();
                             }))
                             .child(fmt_value(v))

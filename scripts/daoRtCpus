@@ -20,6 +20,16 @@
 #   DAO_RT_CPUS=none      print nothing: do not pin
 #
 # Usage: daoRtCpus          prints e.g. "2 4 6 8 10 3 5 7 9 11 12 13 14"
+#        daoRtCpus -h | --help
+#
+# examples:
+#   daoRtCpus
+#   taskset -c $(daoRtCpus | cut -d' ' -f1) <command>
+#   DAO_RT_CPUS="2-5,8" daoRtCpus
+
+case "${1:-}" in
+    -h|--help) sed -n '3,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
 
 expand() {                      # "0-3,8" -> "0 1 2 3 8"
     local part out=""

@@ -57,6 +57,8 @@
  int  semNb = DAO_SEM_AUTO;   // -s: a fixed semaphore; default: one of its own
  
  static int end = 0;
+ static int partMode = 0;         /* -P: packet by packet (daoToolsPartRun) */
+ static long long partSpinNs = 0; /* -P <spin_ns> */
  static void endme(int _a) { (void)_a; end = 1; }
  
  static char *sArgv0 = NULL;
@@ -67,15 +69,112 @@
      printf("%s of " __DATE__ " at " __TIME__ "\n", sArgv0);
      printf("   Calibrate (bg/ff) + extract + normalize intensity in one pass.\n");
      printf("   arguments:\n");
-     printf("   -h               display this message and exit\n");
+     printf("   -h, --help       display this message and exit\n");
      printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
      printf("   [-s <semNb>]     semaphore on raw SHM (default: one of its own)\n");
      printf("   -S <raw> <ff> <bg> <ref> <validPix> <illumPix> <intensity>\n");
+     daoToolsPartHelp();
      printf("   -L               start the real-time loop (after the other options)\n");
      printf("\n");
+     printf("examples:\n");
+     printf("  %s -S /tmp/wfsIm.im.shm /tmp/wfsFf.im.shm /tmp/wfsBg.im.shm /tmp/wfsRef.im.shm /tmp/wfsValidPix.im.shm /tmp/wfsIllumPix.im.shm /tmp/wfsSignal.im.shm -L\n", sArgv0);
+     printf("  %s -s 2 -S /tmp/wfsIm.im.shm /tmp/wfsFf.im.shm /tmp/wfsBg.im.shm /tmp/wfsRef.im.shm /tmp/wfsValidPix.im.shm /tmp/wfsIllumPix.im.shm /tmp/wfsSignal.im.shm -L\n", sArgv0);
+     printf("  %s -P 0 -S /tmp/wfsIm.im.shm /tmp/wfsFf.im.shm /tmp/wfsBg.im.shm /tmp/wfsRef.im.shm /tmp/wfsValidPix.im.shm /tmp/wfsIllumPix.im.shm /tmp/wfsSignal.im.shm -L\n", sArgv0);
  }
  
  /*--------------------------------------------------------------------------*/
+ /* -P: the valid pixels of each packet calibrated as soon as it is there, their sum
+  * made in pixel order (the same as on the whole frame), the outputs at the end
+  * (daoToolsPartRun) */
+ typedef struct
+ {
+     IMAGE *raw, *ff, *bg, *ref, *illum, *out;
+     int *lut, nValid;
+     float *rawf, *cal, *aux1, *aux2, *aux3;    /* Norm: w, bgp, refTerm; else: ref, -, - */
+     uint32_t *lutStart;                      /* input packet p: lut[lutStart[p] .. lutStart[p+1]-1] */
+     uint32_t count;
+     daoToolsPartInOrder order;
+     float sum, sumRef;
+     const void *frame;
+     unsigned long cnt0Ref, cnt0Illum, cnt0Ff, cnt0Bg;
+     char status[96];
+ } IntCtx;
+
+ static int intSetup(void *c)
+ {
+     IntCtx *x = c;
+     free(x->lutStart);
+     x->count = x->raw[0].md[0].partCount;
+     x->lutStart = malloc(sizeof(uint32_t) * (x->count + 1));
+     int i = 0;
+     for (uint32_t p = 0; p <= x->count; p++)
+     {
+         while (i < x->nValid && (uint32_t)x->lut[i] < x->raw[0].md[0].partStart[p])
+         {
+             i++;
+         }
+         x->lutStart[p] = (uint32_t)i;
+     }
+     return DAO_SUCCESS;
+ }
+
+ static void intPacketSum(IntCtx *x, uint16_t id, const uint32_t *illum)
+ {
+     uint32_t from, to;
+     daoToolsPartInOrderAdd(&x->order, id, &from, &to);
+     for (uint32_t p = from; p < to; p++)
+     {
+         x->sum = daoCalIntensitySum(x->cal, x->lut, illum, (int)x->lutStart[p], (int)x->lutStart[p + 1], x->sum);
+     }
+ }
+
+ static int intFrameStart(void *c, uint64_t frame)
+ {
+     IntCtx *x = c;
+     (void)frame;
+     daoToolsPartInOrderStart(&x->order, x->raw);
+     x->sum = 0.0f;
+     return DAO_SUCCESS;
+ }
+
+ static void intPacket(void *c, uint64_t frame, uint16_t id, uint32_t pos, uint32_t nb, const void *in)
+ {
+     IntCtx *x = c;
+     (void)frame; (void)pos; (void)nb;
+     if (id >= x->count)
+     {
+         return;
+     }
+     daoCalIntensityRange(in, x->raw[0].md[0].atype, x->ff[0].array.F, x->bg[0].array.F, x->ref[0].array.F,
+                          x->lut, (int)x->lutStart[id], (int)x->lutStart[id + 1], x->rawf, x->cal, x->aux1);
+     intPacketSum(x, id, x->illum[0].array.UI32);
+ }
+
+ static void intFrameEnd(void *c, uint64_t frame)
+ {
+     IntCtx *x = c;
+     daoCalIntensityOut(x->cal, x->aux1, x->lut, x->illum[0].array.UI32, x->nValid, x->sum,
+                        (float *)daoShmWriteFrame(x->out));
+     x->out[0].md[0].cnt2 = frame;                  /* frame ID: the input's frame number */
+     daoShmSetDataPartFinalize(&x->out[0]);
+ }
+
+ static void intWhole(void *c)
+ {
+     IntCtx *x = c;
+     x->sum = daoCalIntensityFrame(x->raw, x->ff, x->bg, x->ref, x->illum, x->lut, x->nValid, x->cal, x->aux1,
+                                   x->out[0].array.F);
+     x->out[0].md[0].cnt2 = x->raw[0].md[0].cnt2;    // Propagate frame counter from raw image
+     daoShmSetDataPartFinalize(&x->out[0]);         // Release semaphore, notify consumers
+ }
+
+ static const char *intStatus(void *c)
+ {
+     IntCtx *x = c;
+     snprintf(x->status, sizeof x->status, ", sum %.3f, %d valid pixels", x->sum, x->nValid);
+     return x->status;
+ }
+
  static int realTimeLoop()
  {
      daoToolsOnExitSignals(endme);   // Ctrl+C, kill, tmux kill-session
@@ -139,35 +238,16 @@
      daoInfo("Raw image type: %d\n", rawType);
  
      daoInfo("Entering real-time loop\n");
-     daoToolsLoopStatus status;
-     daoToolsLoopStatusInit(&status);
-     while (end == 0)
-     {
+     float *rawf = (float*) malloc(nValid * sizeof(float));   /* -P: the raw pixels of a packet, as float */
+     IntCtx ictx = { .raw = rawShm, .ff = ffShm, .bg = bgShm, .ref = refShm, .illum = illumPixShm,
+                     .out = intensityShm, .lut = lut, .nValid = nValid, .rawf = rawf, .cal = cal, .aux1 = ref };
+     daoToolsPartStage st = { .in = rawShm, .semNb = semNb, .part = partMode, .spinNs = partSpinNs, .ctx = &ictx,
+                              .setup = intSetup, .frameStart = intFrameStart, .packet = intPacket,
+                              .frameEnd = intFrameEnd, .whole = intWhole, .status = intStatus };
+     daoToolsPartRun(&st, &end);
+     free(ictx.lutStart);
+     free(rawf);
 
-         if (daoToolsWait(rawShm, semNb, 1.0) == DAO_SUCCESS)
-         {
-             daoToolsLoopStatusStart(&status);
-
-             // ----------------------------------------------------------------
-             // Calibrate the valid pixels, sum over the sub-aperture pixels,
-             // normalize (libdaoTools: daoCpuPipeline runs the same code)
-             // ----------------------------------------------------------------
-             float sum = daoCalIntensityFrame(rawShm, ffShm, bgShm, refShm, illumPixShm, lut, nValid,
-                                              cal, ref, intensityShm[0].array.F);
-
-             // Propagate frame counter from raw image
-             intensityShm[0].md[0].cnt2 = rawShm[0].md[0].cnt2;
- 
-             // Release semaphore, notify consumers
-             daoShmSetDataPartFinalize(&intensityShm[0]);
-
-             daoToolsLoopStatusEnd(&status, ", sum %.3f, %d valid pixels", sum, nValid);
-         }
-         else
-         {
-             daoToolsLoopStatusWait(&status);
-         }
-     }
  
      free(lut);
      free(cal);
@@ -239,6 +319,11 @@
                  semNb = daoToolsArgInt(&argc, &argv, str);
                  daoInfo("semNb      : %d\n", semNb);
                  break;
+             case 'P':
+                 partMode = 1;
+                 partSpinNs = daoToolsArgInt(&argc, &argv, str);
+                 daoInfo("packet by packet: spin %lld ns\n", partSpinNs);
+                 break;
              case 'L':
                  if (realTimeLoop() != 0)         /* could not start, or failed (see above) */
                  {
@@ -256,9 +341,15 @@
  /*==========================================================================*/
  int main(int argc, char **argv)
  {
+     sArgv0 = *argv;
+     if (daoToolsHelpRequested(argc, argv))
+     {                    /* -h / --help: only the help, before RT priority or SHMs */
+         ShowHelp();
+         return 0;
+     }
+
      daoThreadSetRtPriority(NULL, 93);
 
-     sArgv0 = *argv;
      if (argc < 2)
      {                    /* nothing to do: say how */
          ShowHelp();

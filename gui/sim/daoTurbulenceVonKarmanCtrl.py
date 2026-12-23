@@ -17,6 +17,15 @@ Usage:
   --diameter  pupil diameter across the DM [m] (default 4)
   --session   tmux session of the simulator (default DAO_TURB)
   --light     light mode (default: dark)
+  -h, --help  this help
+
+The live view only reads the channel when its counter moved; the tmux session
+state is polled every 2 s (and right after START / STOP).
+
+examples:
+  daoTurbulenceVonKarmanCtrl.py
+  daoTurbulenceVonKarmanCtrl.py --shm /tmp/dmCmd03.im.shm --map /tmp/dmMap.im.shm --diameter 8
+  daoTurbulenceVonKarmanCtrl.py --session TURB2 --light
 """
 import collections
 import getopt
@@ -41,6 +50,8 @@ except ImportError:          # the GUI still starts and stops the simulator
 
 SIMULATOR = 'daoTurbulenceVonKarmanSimulator.py'
 HISTORY_S = 60.0
+REFRESH_MS = 200             # live view period
+SESSION_POLL_S = 2.0         # tmux has-session period
 
 
 def make_stylesheet(light):
@@ -186,10 +197,15 @@ class TurbulenceCtrl(QMainWindow):
 
         self.history = collections.deque()
         self._shm, self._map, self._paths = None, None, None
+        self._mapCnt = None          # cnt0 of the map when it was read
+        self._lastCnt = None         # channel counter of the last drawn frame
+        self._lastStats = None       # (rms, peak) of the last drawn frame
+        self._running = False
+        self._sessionPolled = 0.0    # time of the last tmux has-session
         self._sync_amp()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
-        self.timer.start(200)
+        self.timer.start(REFRESH_MS)
 
     @staticmethod
     def _dspin(lo, hi, val, decimals, tip):
@@ -235,6 +251,7 @@ class TurbulenceCtrl(QMainWindow):
             self.statusLabel.setText(f"daoTmux failed: {(r.stdout + r.stderr).strip()[-300:]}")
             return
         self.history.clear()
+        self._sessionPolled = 0.0                                # re-check the session now
         self.statusLabel.setText(f"started in tmux session {self.session}")
         self.statusLabel.setToolTip(cmd)
 
@@ -249,6 +266,7 @@ class TurbulenceCtrl(QMainWindow):
         subprocess.run(['tmux', 'kill-session', '-t', f'={self.session}'], capture_output=True)
         if self._connect() and self._shm is not None:           # killed before it could clean up
             self._shm.set_data(np.zeros_like(self._shm.get_data()))
+        self._sessionPolled = 0.0
         self.statusLabel.setText(f"stopped ({self.session}); channel set to zero")
 
     def _simulator_alive(self):
@@ -258,47 +276,75 @@ class TurbulenceCtrl(QMainWindow):
 
     # ---- live view ------------------------------------------------------------
     def _connect(self):
+        """Open the channel and read the map once they are ready dao SHMs (header check,
+        nothing opened while they are absent); the map is re-read only when its cnt0
+        moves."""
         paths = (self.shmEdit.text().strip(), self.mapEdit.text().strip())
-        if dao is None or not all(os.path.exists(p) for p in paths):
+        if dao is None:
+            return False
+        infos = [dao.shm_info(p) for p in paths]
+        if None in infos:
             self._shm = self._map = None
             return False
-        if paths != self._paths or self._shm is None:
+        if paths != self._paths or self._shm is None or infos[1]['cnt0'] != self._mapCnt:
             try:
-                self._shm, self._map = dao.shm(paths[0]), np.asarray(dao.shm(paths[1]).get_data()) != 0
+                if paths != self._paths or self._shm is None:
+                    self._shm = dao.shm(paths[0])
+                    self._lastCnt = None
+                self._map = np.asarray(dao.shm(paths[1]).get_data()) != 0
+                self._mapCnt = infos[1]['cnt0']
                 self._paths = paths
+                self._lastCnt = None
             except Exception:                                    # noqa: BLE001
                 self._shm = self._map = None
                 return False
         return True
 
+    def _poll_session(self):
+        """tmux has-session at most every SESSION_POLL_S (it forks a process)."""
+        now = time.time()
+        if now - self._sessionPolled >= SESSION_POLL_S:
+            self._sessionPolled = now
+            self._running = session_running(self.session)
+            self.setWindowTitle(f"Turbulence ({'running' if self._running else 'stopped'})")
+        return self._running
+
     def refresh(self):
-        running = session_running(self.session)
-        self.setWindowTitle(f"Turbulence ({'running' if running else 'stopped'})")
+        running = self._poll_session()
         if not self._connect():
             self.liveLabel.setText("channel / map SHM not found")
             return
+        now = time.time()
         try:
-            cmd = np.ravel(self._shm.get_data()).astype(float)
+            cnt = self._shm.get_counter()
         except Exception:                                        # noqa: BLE001
             self._shm = None
             return
-        if cmd.size != int(self._map.sum()):
-            self.liveLabel.setText(f"{cmd.size} values, the map has {int(self._map.sum())} actuators")
-            return
-        peak = float(np.abs(cmd).max()) if cmd.size else 0.0
-        lim = max(peak, 1e-6)
-        rgba = np.zeros(self._map.shape + (4,), np.ubyte)
-        rgba[...] = (90, 90, 90, 255)                    # outside the actuator map
-        rgba[self._map] = self.cmap.map((cmd / lim + 1) / 2, mode='byte')
-        self.mapImg.setImage(rgba.swapaxes(0, 1), levels=(0, 255))
-        now = time.time()
-        self.history.append((now, float(cmd.std()), peak))
+        if cnt != self._lastCnt or self._lastStats is None:
+            try:
+                cmd = np.ravel(self._shm.get_data()).astype(float)
+            except Exception:                                    # noqa: BLE001
+                self._shm = None
+                return
+            if cmd.size != int(self._map.sum()):
+                self.liveLabel.setText(f"{cmd.size} values, the map has {int(self._map.sum())} actuators")
+                return
+            self._lastCnt = cnt
+            peak = float(np.abs(cmd).max()) if cmd.size else 0.0
+            lim = max(peak, 1e-6)
+            rgba = np.zeros(self._map.shape + (4,), np.ubyte)
+            rgba[...] = (90, 90, 90, 255)                    # outside the actuator map
+            rgba[self._map] = self.cmap.map((cmd / lim + 1) / 2, mode='byte')
+            self.mapImg.setImage(rgba.swapaxes(0, 1), levels=(0, 255))
+            self._lastStats = (float(cmd.std()), peak)
+        rms, peak = self._lastStats                      # unchanged channel: same values
+        self.history.append((now, rms, peak))
         while self.history and now - self.history[0][0] > HISTORY_S:
             self.history.popleft()
         t = np.array([h[0] for h in self.history]) - now
         self.rmsCurve.setData(t, [h[1] for h in self.history])
         self.peakCurve.setData(t, [h[2] for h in self.history])
-        self.liveLabel.setText(f"RMS {cmd.std():.4f}   peak {peak:.4f}   "
+        self.liveLabel.setText(f"RMS {rms:.4f}   peak {peak:.4f}   "
                                f"({'running' if running else 'stopped'})")
 
 

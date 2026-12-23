@@ -41,8 +41,15 @@ ATM_WIND = '/tmp/__NAME__TwinAtmWind.im.shm'   # [m/s] the first layer's; the ot
 ATM_SEED = '/tmp/__NAME__TwinAtmSeed.im.shm'   # changed: a new phase screen, from this seed
 
 
+EXAMPLES = """examples:
+  __NAME__TwinStart                     the usual way: in its tmux session
+  __NAME__Twin.py --atm                 here, turbulence on
+  __NAME__Twin.py -n 100 --no-m2a       100 steps, M2A left alone
+"""
+
+
 def main():
-    ap = argparse.ArgumentParser(description=__doc__,
+    ap = argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('-n', '--nloop', type=int, default=-1, help='iterations (-1 = infinite)')
     ap.add_argument('--atm', action='store_true', help='start with turbulence enabled')

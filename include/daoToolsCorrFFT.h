@@ -153,6 +153,15 @@ int_fast8_t daoCentroidSpotsCorrelationFFTUpdateRefDouble(daoCentroidCorrFFTDoub
 /** @brief Release everything created by daoCentroidSpotsCorrelationFFTDoubleInit. */
 void daoCentroidSpotsCorrelationFFTDoubleFree(daoCentroidCorrFFTDoubleCtx* ctx);
 
+/* daoCentroidSpotsCorrelationFFT(Double) for a list of its subapertures only (n of them),
+ * the others left as they are: to compute a frame by parts */
+int_fast8_t daoCentroidSpotsCorrelationFFTList(daoCentroidCorrFFTCtx* ctx,
+    const float* image, int imageSizeX, int imageSizeY,
+    const float* ref, float threshold, float minFlux, float* cent, const int *list, int n);
+int_fast8_t daoCentroidSpotsCorrelationFFTDoubleList(daoCentroidCorrFFTDoubleCtx* ctx,
+    const double* image, int imageSizeX, int imageSizeY,
+    const double* ref, double threshold, double minFlux, double* cent, const int *list, int n);
+
 #ifdef __cplusplus
 }
 #endif

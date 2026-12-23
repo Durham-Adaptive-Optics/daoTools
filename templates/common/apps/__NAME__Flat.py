@@ -16,8 +16,15 @@ import numpy as np
 from __NAME__Paths import load_npy, save_npy, shm
 
 
+EXAMPLES = """examples:
+  __NAME__Flat.py save                  keep the current DmCmd02 as the flat
+  __NAME__Flat.py load                  apply the saved flat
+  __NAME__Flat.py reset                 zero offset
+"""
+
+
 def main():
-    ap = argparse.ArgumentParser(description=__doc__,
+    ap = argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('action', choices=('save', 'load', 'reset'), nargs='?', default='reset')
     ap.add_argument('--quiet', action='store_true')

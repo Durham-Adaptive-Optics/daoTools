@@ -76,9 +76,8 @@ Tabs: the metadata; the semaphores and who waits on them; quick record of N fram
   (daoDAQCli.py); the system: cores, real-time and pinned threads (red: preempted, amber:
   sharing their core), GPUs (libdaoSysInfo); the writes.
 write (the toolbar box, or --write): set, random, edit a value, load a .npy, create an SHM
-  (through libdao, loaded at run time), start and stop latency measurements, create and load
-  snapshots, run DAQ sessions. Without it: read-only, the files are mapped read-only, no
-  semaphore is taken.";
+  (through libdao), start and stop latency measurements, create and load snapshots, run DAQ
+  sessions. Without it: read-only, nothing is written, no semaphore is taken.";
 
 fn stamp() -> String {
     let t = now_epoch() as libc::time_t;
@@ -298,7 +297,7 @@ impl Viewer {
         self.last_lat = Instant::now() - Duration::from_secs(10);
     }
 
-    fn write_values(&mut self, what: &str) -> Result<(), String> {
+    pub(crate) fn write_values(&mut self, what: &str) -> Result<(), String> {
         let num = |s: &str| s.trim().parse::<f64>().map_err(|_| format!("not a number: {s}"));
         let path = self.selected.clone().ok_or("no SHM selected")?;
         let fr = self.frame.as_ref().ok_or("no frame")?;
@@ -1016,7 +1015,7 @@ impl Viewer {
         let muted = ui.visuals().weak_text_color();
         let cursor = match (self.cursor, self.cursor_value()) {
             (Some((r, c)), Some(v)) => format!("picked pixel [{r}, {c}] = {}", fmt_value(v)),
-            _ => "no pixel picked: click one in the image or the table".into(),
+            _ => "no pixel picked: click one in the image or the table (or double-click a table cell to edit it)".into(),
         };
         ui.weak(format!(
             "the selected SHM ({}), through libdao: cnt0, timestamp and semaphores as any writer",

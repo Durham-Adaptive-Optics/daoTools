@@ -51,6 +51,12 @@
 #
 # tmux sessions: __NAME___<n>_<STAGE>, __NAME___PIPELINE, __NAME__Twin.
 # __NAME__Stop stops them all.
+#
+# examples:
+#   __NAME__Start                     the twin as source, one daoCpuPipeline process
+#   __NAME__Start --atm --gui         the same with turbulence, and the control panel
+#   __NAME__Start --random --rate 1000 --separate   a benchmark, one process per stage
+#   __NAME__Start --sim --gpu-pipeline 0            a camera as source, the GPU pipeline
 
 set -uo pipefail
 
@@ -209,8 +215,7 @@ case "$SOURCE" in
         daoTmux __NAME___0_CLOCK "$(pin source "daoClock -S /tmp/__NAME__Clock.im.shm /tmp/__NAME__ClockFreq.im.shm $RATE -L")"
         daoTmux __NAME___1_SOURCE "$(nonrt "daoRandImageU16Write -S /tmp/__NAME__WfsRaw.im.shm /tmp/__NAME__Clock.im.shm -L")"
         ;;
-    twin)
-        sleep 1
+    twin)                                  # it waits for the SHMs it needs to be ready
         __NAME__TwinStart $([ "$ATM" = 1 ] && echo --atm)
         ;;
     none)

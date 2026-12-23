@@ -13,6 +13,7 @@ twin) — with a zero M2A the sliders do nothing.
 
     __NAME__DmCtrl.py
 """
+import argparse
 import sys
 
 import dao
@@ -107,7 +108,15 @@ class DmCtrl(QWidget):
         self.bars.setOpts(height=cmd.ravel())
 
 
+EXAMPLES = """examples:
+  __NAME__DmCtrl.py               the DM panel (M2A set: __NAME__Calibrate.py or the twin)
+  __NAME__TwinLoadM2A.py && __NAME__DmCtrl.py   a KL basis first, then the panel
+"""
+
+
 def main():
+    argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
+                            formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     app = QApplication(sys.argv)
     from daoAoWidgets import set_dao_icon
     set_dao_icon(app)

@@ -201,7 +201,7 @@ pub struct Recording {
     pub ts: Vec<f64>,
 }
 
-/// N consecutive frames, polled from a read-only map of its own (cnt0 every 50 µs): every
+/// N consecutive frames, polled through a libdao handle of its own (cnt0 every 50 µs): every
 /// frame with its cnt0, cnt2 and timestamp, missed ones show as gaps in cnt0.
 pub fn record_start(path: PathBuf, n: usize, timeout: f64) -> Arc<Mutex<Recording>> {
     let rec = Arc::new(Mutex::new(Recording {

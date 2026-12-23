@@ -115,6 +115,18 @@ Running
 - The status line, every second: average and worst time from the wake-up to the
   last stage done, the rate, and the wake-up delay (trigger timestamp to the
   thread running).
+- ``-P <spin_ns>``: packet by packet while the trigger is written, when it has a
+  packet table (see :ref:`apps-part`). The first stages that can work by packets
+  (``pixelCalibrate``, ``centroid``, ``centroidRelative``, ``centroidRelativeRef``,
+  ``mvm``), each reading the one before, take each packet of the trigger as soon as
+  it is there and pass the packets they complete on to the next one, in the same
+  loop; the stages after them run at the end of the frame, as without ``-P``. Its
+  log (``-d 1``) says how many stages work by packets. Workers are not used for the
+  packet-by-packet stages.
+
+  .. code-block:: bash
+
+      daoCpuPipeline -c loop.yaml -C 4 -P -1 -L     # the first stages during the camera readout
 
 
 .. _cpu-pipeline-workers:

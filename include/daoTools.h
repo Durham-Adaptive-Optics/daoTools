@@ -70,6 +70,17 @@ void daoToolsArgName(char* dst, size_t size, const char* arg);
  */
 void daoToolsShmOpen(const char* name, IMAGE* image);
 
+/**
+ * @brief 1 if arg asks for the help ("-h" or "--help"), 0 otherwise (NULL included).
+ */
+int daoToolsIsHelp(const char *arg);
+
+/**
+ * @brief 1 if any of argv[1..argc-1] is "-h" or "--help": main checks it first, so
+ * `prog -h` prints the help and exits before any RT priority, SHM or semaphore.
+ */
+int daoToolsHelpRequested(int argc, char **argv);
+
 /*
  * Command line of the apps. In DecodeArgs, `while (argc-- > 0) { str = *argv++; ...`,
  * an option takes its values with these: each takes the next argument, or exits
@@ -125,6 +136,200 @@ typedef struct
  * semNb: DAO_SEM_AUTO (this handle's own semaphore) or a fixed one.
  */
 int daoToolsWait(IMAGE *shm, int semNb, double seconds);
+
+/**
+ * Reading an input written in parts (daoShmSetDataPart, with a packet table:
+ * daoShmSetPartLayout), to process a frame while it is still being written:
+ *
+ *     daoToolsPartReader pr;
+ *     if (daoToolsPartReaderInit(&pr, inShm, spinNs) != DAO_SUCCESS) -> no packet table: whole frames
+ *     while (!end) {
+ *         if (daoToolsPartFrame(&pr, 1.0) != DAO_SUCCESS) continue;     // first packet of the next frame
+ *         while ((r = daoToolsPartNext(&pr, 1.0, &id, &pos, &nb, &frame)) == DAO_SUCCESS) {
+ *             ... process elements pos .. pos + nb - 1 of frame, announce packet id of the output ...
+ *         }
+ *         if (r == DAOTOOLS_PART_DONE) ... publish the output (daoShmSetDataPartFinalize) ...
+ *         // else DAO_OVERWRITE / DAO_TIMEOUT: the frame was lost, its output not published
+ *     }
+ */
+#define DAOTOOLS_PART_DONE 2   /**< daoToolsPartNext: every packet of the frame was given */
+
+typedef struct
+{
+    IMAGE   *shm;         /**< the input                                              */
+    int64_t  spinNs;      /**< how to wait (daoShmWaitPart): 0 sleep, -1 spin, N both  */
+    uint64_t frame;       /**< frame being read (daoToolsPartFrame)                    */
+    uint64_t lastFrame;   /**< last frame started                                     */
+    uint32_t next;        /**< lowest packet id of the frame not given yet            */
+    uint32_t first;       /**< first packet id with elements                          */
+    uint32_t left;        /**< packets of the frame not given yet                     */
+    uint8_t  pending[DAO_PART_MAX];   /**< 1: packet id of the frame not given yet     */
+} daoToolsPartReader;
+
+/**
+ * @brief Start reading shm by parts. DAO_SUCCESS, or DAO_NOTREADY when it has no
+ * packet table (then read whole frames). The frame being written now is skipped.
+ */
+int daoToolsPartReaderInit(daoToolsPartReader *r, IMAGE *shm, int64_t spinNs);
+
+/**
+ * @brief Wait, at most `seconds`, for the first packet of a frame after the last one
+ * started: DAO_SUCCESS (r->frame is its number) or DAO_TIMEOUT. Frames skipped by a
+ * slow reader are skipped here too.
+ */
+int daoToolsPartFrame(daoToolsPartReader *r, double seconds);
+
+/**
+ * @brief The next packet of r->frame, in the order they arrive (the first of the
+ * packets not given yet that is there; empty ids skipped), waiting for one at most
+ * `seconds`: DAO_SUCCESS (id, its elements pos .. pos + nb - 1 in *frame, the
+ * input frame holding it), DAOTOOLS_PART_DONE (no packet left), DAO_OVERWRITE (a later
+ * frame replaced it: this frame is lost) or DAO_TIMEOUT.
+ */
+int daoToolsPartNext(daoToolsPartReader *r, double seconds, uint16_t *id, uint32_t *pos, uint32_t *nb,
+                     void **frame);
+
+/**
+ * @brief Give out the packet table of in (same number of elements): the output of a
+ * pixel-wise stage has its input's packets. Cheap when unchanged (call it every frame).
+ */
+void daoToolsPartCopyLayout(IMAGE *out, IMAGE *in);
+
+/**
+ * A real-time stage that can work on its input packet by packet (-P), with its
+ * whole-frame computation as it was otherwise. daoToolsPartRun runs the loop: packet
+ * by packet while -P is given and the input has a packet table (it may get one, or
+ * lose it, while the loop runs), whole frames otherwise.
+ */
+typedef struct
+{
+    IMAGE      *in;           /**< the input                                                     */
+    int         semNb;        /**< whole frames: semaphore to wait on (DAO_SEM_AUTO)             */
+    int         part;         /**< -P given                                                      */
+    int64_t     spinNs;       /**< -P <spin_ns>: 0 sleep, -1 spin, N spin then sleep             */
+    void       *ctx;          /**< the stage's own data, given to the callbacks                  */
+    /** packet mode starts (or the input's table changed): plan, give the outputs their
+     *  tables. Not DAO_SUCCESS: whole frames */
+    int  (*setup)(void *ctx);
+    /** a frame starts (frame: its number). Not DAO_SUCCESS: setup again */
+    int  (*frameStart)(void *ctx, uint64_t frame);
+    /** packet id of frame `frame` is there: elements pos .. pos + nb - 1 of inFrame */
+    void (*packet)(void *ctx, uint64_t frame, uint16_t id, uint32_t pos, uint32_t nb, const void *inFrame);
+    /** every packet of the frame was given: finish and publish the outputs */
+    void (*frameEnd)(void *ctx, uint64_t frame);
+    /** whole frames: a new frame of the input is there (the computation without -P) */
+    void (*whole)(void *ctx);
+    /** optional: extra text of the status line */
+    const char *(*status)(void *ctx);
+} daoToolsPartStage;
+
+/** @brief The -P lines of a program's help (after its own options) */
+void daoToolsPartHelp(void);
+
+/**
+ * @brief Extract elements pos .. pos + nb - 1 of in by a mask (mask[k] == 1), into out
+ * from element outPos on, in order; esize: bytes per element (in and out of the same
+ * type). Returns the number of elements written.
+ */
+uint32_t daoToolsExtractRange(const void *in, size_t esize, const uint32_t *mask, void *out, uint32_t pos,
+                              uint32_t nb, uint32_t outPos);
+
+/**
+ * @brief daoToolsShmSubstractExtract on elements pos .. pos + nb - 1: out = A - B over
+ * the mask (mask[k] == 1), in order from outPos on; float and double divided by norm[0]
+ * when normalize. a, b, out: frames of type atype; norm: the norm SHM's values. Returns
+ * the number of elements written.
+ */
+uint32_t daoToolsSubstractExtractRange(const void *a, const void *b, int atype, const uint32_t *mask, void *out,
+                                       uint32_t pos, uint32_t nb, uint32_t outPos, int normalize,
+                                       const void *norm);
+
+/**
+ * Sums over packets in element order: a packet's elements are added once every packet
+ * before it was added, so the sum is the one of a loop over the whole frame, bit for
+ * bit, whatever the order the packets arrive in.
+ */
+typedef struct
+{
+    uint32_t count;           /**< input packets                                  */
+    uint32_t next;            /**< first packet not added yet                     */
+    uint8_t  done[DAO_PART_MAX];   /**< 1: packet there, not added yet             */
+} daoToolsPartInOrder;
+
+/** @brief A frame of in (with a packet table) starts: nothing added */
+void daoToolsPartInOrderStart(daoToolsPartInOrder *o, IMAGE *in);
+/**
+ * @brief Packet id is there: returns in *from, *to the packets to add now, in order
+ * ([from, to[, possibly empty; empty ids among them add nothing)
+ */
+void daoToolsPartInOrderAdd(daoToolsPartInOrder *o, uint16_t id, uint32_t *from, uint32_t *to);
+
+/**
+ * @brief daoToolsShmCalibratePws on elements pos .. pos + nb - 1: cal[mask[k]] = in[k] * ff[k]
+ * - bg[k] over the mask (mask[k] != -1); daoToolsCalibratePwsFlux adds them to *flux, in order.
+ */
+void daoToolsCalibratePwsRange(const void *in, int inType, const float *ff, const float *bg, const int32_t *mask,
+                               float *cal, uint32_t pos, uint32_t nb);
+void daoToolsCalibratePwsFlux(const float *cal, const int32_t *mask, uint32_t pos, uint32_t nb, float *flux);
+
+/** @brief Bytes per element of a _DATATYPE_* type (0: unknown) */
+size_t daoToolsTypeSize(int atype);
+
+/**
+ * @brief Run the real-time loop of a stage until *end: packet by packet (-P) or by
+ * whole frames, as above. Prints the status line once per second.
+ */
+void daoToolsPartRun(daoToolsPartStage *st, int *end);
+
+/**
+ * @brief The packets of an input mapped on an output by a mask (extraction): output
+ * element j is input element k for the k-th mask element set (mask == 1, uint32
+ * masks), in order. outStart[id] is the first output element of input packet id.
+ */
+typedef struct
+{
+    uint32_t  count;          /**< input packets                                  */
+    uint32_t *outStart;       /**< count + 1 output offsets                        */
+    uint32_t  nOut;           /**< output elements                                 */
+} daoToolsPartMaskPlan;
+
+int  daoToolsPartMaskPlanInit(daoToolsPartMaskPlan *p, IMAGE *in, const uint32_t *mask);
+void daoToolsPartMaskPlanFree(daoToolsPartMaskPlan *p);
+/** @brief Give out a packet table: output packet id = input packet id */
+int  daoToolsPartMaskLayout(const daoToolsPartMaskPlan *p, IMAGE *out);
+
+/**
+ * Subapertures computed in parts: each one as soon as the input packet holding its
+ * last pixel is there, and its outputs announced by groups (packets of the output).
+ * A subaperture of nComp outputs stored by component ([x of all][y of all][...]):
+ * output packet c * nGroups + g is component c of group g, contiguous.
+ */
+typedef struct
+{
+    int       nSuba;
+    int       nComp;        /**< outputs per subaperture (x, y, flux: 3)                  */
+    uint32_t  nIn;          /**< packets of the input table                               */
+    uint32_t *subaStart;    /**< input packet k: subapertures suba[subaStart[k] .. k+1[    */
+    int      *suba;
+    int       nGroups;      /**< output groups: subapertures groupFirst[g] .. [g+1]-1       */
+    int      *groupFirst;
+    uint32_t *groupStart;   /**< input packet k completes groups group[groupStart[k] .. k+1[ */
+    int      *group;
+} daoToolsPartSubaPlan;
+
+/**
+ * @brief Plan the subapertures of an input with a packet table: lastPixel[s] is the
+ * largest element index subaperture s reads. DAO_SUCCESS or DAO_NOTREADY (no table).
+ */
+int daoToolsPartSubaPlanInit(daoToolsPartSubaPlan *p, IMAGE *in, const uint64_t *lastPixel, int nSuba,
+                             int nComp);
+void daoToolsPartSubaPlanFree(daoToolsPartSubaPlan *p);
+
+/** @brief Give the output its packet table (nComp packets per group) */
+int daoToolsPartSubaLayout(const daoToolsPartSubaPlan *p, IMAGE *out);
+
+/** @brief Announce the output packets of the groups input packet inPacket completes */
+void daoToolsPartSubaAnnounce(const daoToolsPartSubaPlan *p, IMAGE *out, uint32_t inPacket, uint64_t frame);
 
 /**
  * @brief Check an SHM before the loop: its data type (atype, or -1 for any) and that it
@@ -194,6 +399,16 @@ int_fast8_t daoToolsShmCalibrate(IMAGE *inShm,
                                  IMAGE *ffShm,
                                  IMAGE *bgShm,
                                  IMAGE *calShm);
+
+/**
+ * @brief Calibrate elements pos .. pos + nb - 1 of a frame: out = (in - bg) * ff, as
+ * daoToolsShmCalibrate (float output, bg and ff float) or daoToolsShmCalibrate64 (double
+ * output, bg and ff double). in: input frame of type inType (_DATATYPE_*); out: output
+ * frame (daoShmWriteFrame) of type outType (_DATATYPE_FLOAT or _DATATYPE_DOUBLE). Publishes
+ * nothing.
+ */
+int_fast8_t daoToolsCalibrateRange(const void *in, int inType, IMAGE *ffShm, IMAGE *bgShm,
+                                   void *out, int outType, uint32_t pos, uint32_t nb);
 
 int_fast8_t daoToolsShmCalibrate64(IMAGE *inShm,
                                     IMAGE *ffShm,
@@ -303,6 +518,8 @@ int_fast8_t daoCentroidSpots(float * image,
                              float threshold,
                              float minFlux,
                              float * cent);
+int_fast8_t daoCentroidSpotsList(const float *image, int imageSize, const float *ref, int boxSize, int nSuba,
+                                 float threshold, float minFlux, float *cent, const int *list, int n);
 int_fast8_t daoCentroidSpotsRelative(float *image,
                                      int imageSizeX,
                                      int imageSizeY,
@@ -384,22 +601,87 @@ int_fast8_t daoCentroidSpotsCorrelation(float *image,
 #define DAO_PEAK_BARYCENTER_THRESHOLD          3 /* the N largest values, weighted by themselves */
 #define DAO_PEAK_BARYCENTER_THRESHOLD_WEIGHTED 4 /* the N largest, weighted by value minus the
                                                     (N+1)-th largest */
+#define DAO_PEAK_BARYCENTER_THRESHOLD_HISTOGRAM 5 /* every value above t, weighted by value - t, with
+                                                    t = max - (floor(max - min) - floor(v - min)),
+                                                    v the (N+1)-th largest: the threshold of an
+                                                    IDL histogram() of unit bins from the
+                                                    minimum, counted from the top to N+1;
+                                                    ill-conditioned on integer-valued maps:
+                                                    see daoToolsWindows.c barycenter() */
+#define DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION 6 /* every value, weighted by max(value - t, 0),
+                                                    t = f * max, f the window's peak threshold
+                                                    (a fraction of the maximum, e.g. 0.9; N
+                                                    unused) */
 
 /* Check a window table against the image and the reference stack (refW x refH per
  * window): DAO_ERROR with the reason when a window does not fit (its slopes would be
  * 0) or the estimator does not apply. Call it when the table changes. */
+/* The last pixel (index in the image) each window reads, with its search margin: to compute
+ * the windows as the packets of a frame come (0 for a window that does not fit) */
+void daoCentroidWindowsLastPixel(const float *table, int nWin, int imageSizeX, int imageSizeY, int refW,
+                                 int refH, int method, uint64_t *last);
 int_fast8_t daoCentroidWindowsCheck(const float *table, int nWin, int imageSizeX, int imageSizeY,
                                     int refW, int refH, int method, int peak);
 
 /* Slopes of nWin windows. refImages: one refW x refH image per window, stacked (window
  * k's rows k*refH ..), its template in the top-left width x height corner (correlation
- * only). Image pixels below threshold count as 0. out (3 * nWin): slope x, slope y (pixels,
+ * only). Image pixels below threshold count as 0. peakThreshold: one value per window, f of
+ * DAO_PEAK_BARYCENTER_THRESHOLD_FRACTION (NULL with another estimator; with it: DAO_ERROR).
+ * out (3 * nWin): slope x, slope y (pixels,
  * minus the reference slope), flux (sum of the window's raw pixels). A window with less
  * flux than minFlux (> 0), no light, or that does not fit: slopes 0. The correlation and
  * its maximum / parabola are those of daoCentroidSpotsCorrelation. */
 int_fast8_t daoCentroidWindows(const float *image, int imageSizeX, int imageSizeY,
                                const float *table, int nWin, const float *refImages, int refW, int refH,
-                               int method, int peak, float threshold, float minFlux, float *out);
+                               int method, int peak, float threshold, const float *peakThreshold,
+                               float minFlux, float *out);
+
+/* The centroiders above for a list of their subapertures / windows only (n of them), the
+ * others left as they are: to compute a frame by parts (daoToolsPartSubaPlan) */
+int_fast8_t daoCentroidSpotsRelativeList(float* image,
+    int imageSizeX,
+    int imageSizeY,
+    float* ref,
+    int boxSize,
+    int nSuba,
+    float threshold,
+    float minFlux,
+    float* cent, const int *list, int n);
+int_fast8_t daoCentroidSpotsRelativeRefList(float* image,
+    int imageSizeX,
+    int imageSizeY,
+    float* subApCentre,
+    float* ref,
+    int boxSize,
+    int nSuba,
+    float threshold,
+    float minFlux,
+    float* cent, const int *list, int n);
+int_fast8_t daoCentroidSpotsCorrelationList(float* image,
+    int imageSizeX,
+    int imageSizeY,
+    float* ref,
+    float* refImage,
+    int boxSize,
+    int nSuba,
+    int searchRange,
+    float threshold,
+    float minFlux,
+    float* cent, const int *list, int n);
+int_fast8_t daoCentroidSpotsRelativeFastList(float* image,
+    int imageSizeX,
+    int imageSizeY,
+    float* ref,
+    int boxSize,
+    int nSuba,
+    float threshold,
+    float minFlux,
+    float* cent, const int *list, int n);
+int_fast8_t daoCentroidWindowsList(const float *image, int imageSizeX, int imageSizeY,
+                               const float *table, int nWin, const float *refImages, int refW, int refH,
+                               int method, int peak, float threshold, const float *peakThreshold,
+                               float minFlux, float *out, const int *list, int n);
+
 
 /**
  * Blend a centroid-aligned observed window into a persisted reference
@@ -440,6 +722,14 @@ int_fast8_t daoCentroidPws(float *im, float *slopes,
                            float *slopesRef, int *wfsPixId, int *wfsPixIdMap,
                            float *flux, int nbPix,
                            int imSize, int pupSize);
+
+/* daoCentroidPws in two steps, to compute a frame by parts: d[id], d[pupSize + id] the
+ * differences of the 4 quadrants of pupil pixel id (for the ids of list, or all of them
+ * when list is NULL); then the slopes from them, the flux known */
+void daoCentroidPwsDiff(const float *im, const int *pixId, const int *pixIdMap, int imSize, int pupSize,
+                        const int *list, int n, float *d);
+void daoCentroidPwsSlopes(const float *d, const int *pixId, int pupSize, const float *flux, int nbPix,
+                          const float *slopesRef, float *slopes);
 
 void daoDescrambleOcam2Image(uint8_t img[], int imgRows, int imgCols, uint16_t *img16[],
                              int descrambler[], int descramblerSize, uint16_t output[]);
@@ -489,6 +779,18 @@ float daoCalIntensityNormFrame(IMAGE *rawShm, const int *lut, int n, const float
  * the maps read in place; cal and refBuf: n floats of scratch. Returns the sum. */
 float daoCalIntensityFrame(IMAGE *rawShm, IMAGE *ffShm, IMAGE *bgShm, IMAGE *refShm, IMAGE *illumPixShm,
                            const int *lut, int n, float *cal, float *refBuf, float *out);
+
+/* The two frames above in steps, to compute a frame by parts: the calibration of the valid
+ * pixels lut[k0 .. k1-1] (raw: a frame of type rawType; rawf: scratch, n floats), their sum
+ * (strict, in order: by packets in order as on the whole frame), then the normalized outputs */
+void daoCalIntensityNormRange(const void *raw, int rawType, const int *lut, int k0, int k1, const float *w,
+                              const float *bgp, float *rawf, float *cal);
+void daoCalIntensityRange(const void *raw, int rawType, const float *ff, const float *bg, const float *ref,
+                          const int *lut, int k0, int k1, float *rawf, float *cal, float *refBuf);
+float daoCalIntensitySum(const float *v, const int *lut, const uint32_t *illum, int k0, int k1, float sum);
+void daoCalIntensityNormOut(const float *cal, int n, float sum, const float *refTerm, float *out);
+void daoCalIntensityOut(const float *cal, const float *refBuf, const int *lut, const uint32_t *illum, int n,
+                        float sum, float *out);
 
 /* Enable flush-to-zero / denormals-are-zero on the calling thread. Call once at
  * RT app start-up to avoid subnormal-FP microcode stalls in the hot loop. */

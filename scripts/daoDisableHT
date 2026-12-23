@@ -1,6 +1,81 @@
 #!/bin/bash
-# to be run as root
-for i in {0..47}; do
-   echo "Disabling logical HT core $i."
-   echo 0 > /sys/devices/system/cpu/cpu${i}/online;
+#
+# daoDisableHT -- take the extra hardware threads (hyper-threading / SMT
+# siblings) offline, keeping the first logical CPU of each physical core.
+#
+#   <cpus>     take exactly these logical CPUs offline instead (e.g. "24-47"
+#              or "12,13"); CPU 0 is always left online
+#   -n         dry run: print what would be done, change nothing
+#   -h, --help this help
+#
+# Undo with daoEnableHT. The setting lasts until the next reboot.
+# Needs root (except -n and -h).
+#
+# Usage: sudo daoDisableHT [-n] [<cpus>]
+#
+# examples:
+#   sudo daoDisableHT
+#   daoDisableHT -n
+#   sudo daoDisableHT 24-47
+
+usage() { sed -n '3,19p' "$0" | sed 's/^# \{0,1\}//'; }
+
+dry=0
+list=""
+for arg in "$@"; do
+    case $arg in
+        -h|--help) usage; exit 0 ;;
+        -n) dry=1 ;;
+        -*) usage >&2; exit 2 ;;
+        *) list=$arg ;;
+    esac
 done
+
+sys=/sys/devices/system/cpu
+if [ "$(uname -s)" != Linux ] || [ ! -r $sys/online ]; then
+    echo "daoDisableHT: Linux only"
+    exit 1
+fi
+
+expand() {                      # "0-3,8" -> "0 1 2 3 8"
+    local part out=""
+    for part in ${1//,/ }; do
+        if [[ "$part" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+            out+=" $(seq -s ' ' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}")"
+        elif [[ "$part" =~ ^[0-9]+$ ]]; then
+            out+=" $part"
+        fi
+    done
+    echo $out
+}
+
+if [ -n "$list" ]; then
+    cpus=$(expand "$list")
+else
+    # every online CPU that is not the first thread of its core
+    cpus=""
+    for c in $(expand "$(cat $sys/online)"); do
+        sib=$(cat $sys/cpu$c/topology/thread_siblings_list 2>/dev/null) || continue
+        first=$(expand "$sib" | cut -d' ' -f1)
+        [ "$c" != "$first" ] && cpus+=" $c"
+    done
+fi
+
+if [ -z "${cpus// /}" ]; then
+    echo "No hardware thread to take offline (SMT already off or not available)."
+    exit 0
+fi
+if [ $dry -eq 0 ] && [ "$(id -u)" -ne 0 ]; then
+    echo "daoDisableHT must be run as root, e.g.: sudo $0 $*"
+    exit 1
+fi
+
+rc=0
+for i in $cpus; do
+    [ "$i" = 0 ] && continue
+    [ -w $sys/cpu$i/online ] || [ $dry -eq 1 ] || { echo "cpu$i: cannot be taken offline"; continue; }
+    echo "Disabling logical HT core $i."
+    [ $dry -eq 1 ] && continue
+    echo 0 > $sys/cpu$i/online || rc=1
+done
+exit $rc

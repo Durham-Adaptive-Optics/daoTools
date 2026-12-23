@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-'''
-Script used to simulate the PWFS image from the commands applied to the DM
-'''
-import sys, getopt
-import numpy as np
-#import pyfits as pf
-import astropy.io.fits as pf
-import matplotlib.pyplot as plt
+"""Simulate the pyramid WFS image from the commands applied to a 21x21 DM.
+
+Creates /tmp/dm.im.shm (DM commands), /tmp/dmMap.im.shm (actuator map),
+/tmp/ws.im.shm (128x128 uint16 WFS image) and /tmp/wsPupil.im.shm, reads the
+quadrant positions from /tmp/quadx.im.shm and /tmp/quady.im.shm (must exist)
+and the influence functions from $DAODATA/dmInf.fits, then computes a new WFS
+image each time the DM SHM is updated, until Ctrl-C.
+
+examples:
+  daoPwfsSimulator.py
+  DAODATA=/data/sim daoPwfsSimulator.py
+"""
+import argparse
+import sys
 import time
 import os
-from threading import Thread
-import datetime
-import dao 
-import daoTools
+import numpy as np
 ###########
 
 #DM
@@ -51,13 +54,6 @@ pupSizeY = 44
 detSizeX=128
 detSizeY=128
 
-# define position of the quadrant into the detector
-quadxshm=dao.shm('/tmp/quadx.im.shm')
-quadPosX=quadxshm.get_data()
-
-quadyshm=dao.shm('/tmp/quady.im.shm')
-quadPosY=quadyshm.get_data()
-
 # WFS parameters
 mod = 5
 wvlngth = 1.65e-6
@@ -65,9 +61,28 @@ v2m = 0.6e-6
 dmShmName = '/tmp/dm.im.shm'
 dmMapShmName = '/tmp/dmMap.im.shm'
 wsShmName = '/tmp/ws.im.shm'
-infFitsName = os.getenv('DAODATA')+'/dmInf.fits'
 
-if __name__ == '__main__':
+
+def main(argv=None):
+    """Parse the command line and run the simulator."""
+    parser = argparse.ArgumentParser(
+        description=__doc__[:__doc__.index("examples:")].strip(),
+        epilog=__doc__[__doc__.index("examples:"):],
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.parse_args(argv)
+
+    import astropy.io.fits as pf
+    import dao
+    import daoTools
+
+    infFitsName = os.getenv('DAODATA')+'/dmInf.fits'
+
+    # define position of the quadrant into the detector
+    quadxshm=dao.shm('/tmp/quadx.im.shm')
+    quadPosX=quadxshm.get_data()
+
+    quadyshm=dao.shm('/tmp/quady.im.shm')
+    quadPosY=quadyshm.get_data()
 
     sys.stdout.write("daoPwfsSimulator for %s and %s"%(dmShmName, wsShmName))
     # DM and image shared memories
@@ -78,13 +93,15 @@ if __name__ == '__main__':
     nPx = int(pupSizeX)
     inf = pf.getdata(infFitsName)
     
-    # Pupil positions
-    px = quadPosX
-    py = quadPosY
+    # Pupil positions (only used by the commented-out re-mapping below)
+    px = quadPosX  # noqa: F841
+    py = quadPosY  # noqa: F841
+    del px, py
 
     # Pupil
     pup = daoTools.pupil(nPx)
-    pupShm = dao.shm('/tmp/wsPupil.im.shm', pup)
+    # keep a reference so the pupil SHM stays open while simulating
+    shms = [dmShm, dmMapShm, imShm, dao.shm('/tmp/wsPupil.im.shm', pup)]
 
     # First relisation (don't wait for first frame)
     # Get DM commands
@@ -141,5 +158,8 @@ if __name__ == '__main__':
         sys.stdout.write("%.3f Hz"%(1/(t1-t0)))
         sys.stdout.flush()
 #        t0=t1
-#
-#
+    del shms
+
+
+if __name__ == '__main__':
+    sys.exit(main())

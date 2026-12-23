@@ -71,8 +71,15 @@ def write_cm(imat, svd, i2mShm=None):
     return i2m
 
 
+EXAMPLES = """examples:
+  __NAME__Calibrate.py                         default poke 0.1, 20 frames per push / pull
+  __NAME__Calibrate.py --amp 0.05 --navg 3     the twin: smaller pokes, fewer frames
+  __NAME__Calibrate.py --svd 1e-2              a harder cut-off of the inversion
+"""
+
+
 def main():
-    ap = argparse.ArgumentParser(description=__doc__,
+    ap = argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--amp', type=float, default=0.1, help='poke amplitude')
     ap.add_argument('--navg', type=int, default=20, help='frames averaged per push and per pull')

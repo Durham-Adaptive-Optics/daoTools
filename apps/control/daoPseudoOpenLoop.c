@@ -38,7 +38,7 @@ static void ShowHelp(void)
 {
     printf("%s of " __DATE__ " at " __TIME__ "\n", sArgv0);
     printf("   arguments:\n");
-    printf("   -h               display this message and exit\n");
+    printf("   -h, --help       display this message and exit\n");
     printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
     printf("   -S               list of SHM (full path separated by space)\n");
     printf("   -k <delay>       the loop delay, frames (>= 1, required): the residual of frame t\n");
@@ -56,6 +56,9 @@ static void ShowHelp(void)
     printf("   When the integrator is disabled (its enable SHM at 0) it stops posting, and so does\n");
     printf("   this. daoModalGainOptimizer fits the integrator's gains on the pol.\n");
     printf("\n");
+    printf("examples:\n");
+    printf("  %s -S /tmp/modes.im.shm /tmp/modesCmd.im.shm /tmp/pol.im.shm -k 2 -L\n", sArgv0);
+    printf("  %s -k 1 -s 3 -S /tmp/modes.im.shm /tmp/modesCmd.im.shm /tmp/pol.im.shm -L\n", sArgv0);
 }
 
 /*--------------------------------------------------------------------------*/
@@ -201,9 +204,15 @@ int main(int argc, char **argv)
      **	Fetch the arguments and do what is requested
      */
 {
+    sArgv0 = *argv;
+    if (daoToolsHelpRequested(argc, argv))
+    {                    /* -h / --help: only the help, before RT priority or SHMs */
+        ShowHelp();
+        return 0;
+    }
+
     daoThreadSetRtPriority(NULL, 93); //any number from 0-99; falls back + warns if not permitted
 
-    sArgv0 = *argv;
     if (argc < 2)
     {                    /* nothing to do: say how */
         ShowHelp();

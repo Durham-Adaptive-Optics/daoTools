@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
+"""Remote DAO Shared Memory Viewer: browse and display the SHMs of another machine.
 
+Over ssh (key-based login required) it (re)starts file_server.py in a tmux session
+named file_server on the remote machine, connects to it (port 5555, or 5556 when
+5555 is taken) and lists the remote SHMs; click one to display it (image, curve or
+table; table cells can be edited). The remote server is stopped on exit.
+"""
 import sys
 import os
 import time
 import numpy as np
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem,
-    QHeaderView, QPushButton, QLabel, QSpinBox, QSplitter, QListWidget, QMessageBox,
-    QTableView, QMainWindow, QStatusBar, QToolBar, QAction, QLineEdit, QComboBox,
-    QDialog, QCheckBox, QProgressBar
+    QHeaderView, QPushButton, QLabel, QSpinBox, QSplitter, QMessageBox,
+    QTableView, QMainWindow, QStatusBar, QToolBar, QAction,
+    QDialog, QProgressBar
 )
-from PyQt5.QtCore import QDir, Qt, QTimer, QAbstractTableModel, QThread, pyqtSignal, QMutex
+from PyQt5.QtCore import Qt, QTimer, QAbstractTableModel, QThread, pyqtSignal, QMutex
 from PyQt5.QtGui import QIcon
 
-from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 import magicplot
-import dao
 import daoLaunch
 import gc
 import traceback
@@ -27,8 +31,9 @@ class ConnectionThread(QThread):
     connection_failed = pyqtSignal(str)      # Emits error message when connection fails
     status_update = pyqtSignal(str)          # Emits status messages for progress updates
     
-    def __init__(self, user, machine, port=5555, max_retries=5, retry_delay=1.5):
+    def __init__(self, user, machine, port=5555, max_retries=5, retry_delay=1.5, remote_dir="."):
         super().__init__()
+        self.remote_dir = remote_dir
         self.user = user
         self.machine = machine
         self.port = port
@@ -123,7 +128,7 @@ class ConnectionThread(QThread):
                 # Update port
                 self.port = alt_port
             else:
-                server_args = f' "file_server.py"'
+                server_args = ' "file_server.py"'
                 
             # Launch the server in a new tmux session
             daoLaunch.manage_process(
@@ -133,7 +138,7 @@ class ConnectionThread(QThread):
                 machine=self.machine,
                 processExe='python3',
                 processArgs=server_args,
-                workingDir='/Users/davidbarr/Code/dao/src'
+                workingDir=self.remote_dir
             )
             
         except Exception as e:
@@ -231,9 +236,10 @@ class NumpyTableModel(QAbstractTableModel):
 
 class daoRemoteShmViewer(QMainWindow):
     """Main application window for the Remote DAO Shared Memory Viewer."""
-    def __init__(self, user, machine):
+    def __init__(self, user, machine, remote_dir="."):
         super().__init__()
         self.setWindowTitle("Remote DAO Shared Memory Viewer")
+        self.remote_dir = remote_dir
         self.user = user
         self.machine = machine
         self.client = None
@@ -272,7 +278,7 @@ class daoRemoteShmViewer(QMainWindow):
         
         try:
             # Test SSH connection without password
-            result = daoLaunch.send_commands(
+            daoLaunch.send_commands(
                 ["echo 'Testing SSH connection'"],
                 user=self.user,
                 machine=self.machine
@@ -280,7 +286,7 @@ class daoRemoteShmViewer(QMainWindow):
             dialog.accept()
             return True
             
-        except Exception as e:
+        except Exception:
             dialog.reject()
             msg = (
                 f"SSH key-based authentication failed.\n\n"
@@ -298,8 +304,6 @@ class daoRemoteShmViewer(QMainWindow):
         self.ShowTable = False
         self.dataCounter = 0
         self.stillRunning = False
-        self.dir = QDir("/tmp")
-        self.filters = ["*.im.shm"]
 
     def init_ui(self):
         """Initialize the user interface."""
@@ -415,7 +419,8 @@ class daoRemoteShmViewer(QMainWindow):
             self.connection_thread.stop()
         
         # Create new connection thread
-        self.connection_thread = ConnectionThread(self.user, self.machine, port=5555)
+        self.connection_thread = ConnectionThread(self.user, self.machine, port=5555,
+                                                  remote_dir=self.remote_dir)
         
         # Connect signals
         self.connection_thread.connection_success.connect(self.on_connection_success)
@@ -667,7 +672,6 @@ class daoRemoteShmViewer(QMainWindow):
                         self.graphWidget.setModel(self.table_model)
                     else:
                         # Update the model's data while preserving edited cells
-                        current_data = self.table_model._data.copy()
                         new_data = self.shm.get_data()
                         # Only update the model's data reference, don't create a new model
                         # This preserves any active edits
@@ -763,13 +767,23 @@ def main():
     """Main application entry point."""
     import argparse
     
-    parser = argparse.ArgumentParser(description='Remote DAO Shared Memory Viewer')
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""examples:
+  daoRemoteShmViewer.py -u aouser -m rtc-host
+  daoRemoteShmViewer.py --user aouser --machine 192.168.1.20
+  daoRemoteShmViewer.py -u aouser -m rtc-host --remote-dir /opt/dao/python
+""")
     parser.add_argument('-u', '--user', required=True, help='Remote username')
     parser.add_argument('-m', '--machine', required=True, help='Remote machine name/IP')
+    parser.add_argument('--remote-dir', default='.',
+                        help='directory, on the remote machine, where file_server.py is started '
+                             '(default: the remote home directory)')
     
     args = parser.parse_args()
     
-    app = QApplication(sys.argv)
+    app = QApplication(sys.argv[:1])
     app.setApplicationDisplayName("Remote DAO Shared Memory Viewer")
     app.setOrganizationName("DAO")
     
@@ -780,7 +794,7 @@ def main():
         if os.path.exists(icon_path):
             app.setWindowIcon(QIcon(icon_path))
     
-    viewer = daoRemoteShmViewer(args.user, args.machine)
+    viewer = daoRemoteShmViewer(args.user, args.machine, args.remote_dir)
     viewer.show()
     
     sys.exit(app.exec_())

@@ -10,15 +10,6 @@ same channel scheme as daoDmDisp.py. One button per raw channel spawns
 daoDmCtrl.py on that channel's shm for modal poking, so you can poke a
 channel while the loop runs.
 
-Usage: daoDmChannelsCtrl.py [options]
-
-Options:
-  -s  DM command base name              (default: dmCmd)
-  -m  DM actuator map name              (default: dmMap)
-  -z  Modes-to-command (M2A) matrix name, forwarded to daoDmCtrl.py -z (default: dmM2A)
-  -l  Channel labels for 00,01,02,03, comma-separated (default: Flat,Loop,Turbulence,Pokes)
-  --light  Light mode (default: dark)
-
 Examples:
   daoDmChannelsCtrl.py
   daoDmChannelsCtrl.py -s dmCmd -m dmMap -z dmM2A
@@ -28,7 +19,7 @@ Examples:
 
 from PyQt5.uic import loadUiType
 import sys
-import getopt
+import argparse
 import os
 import subprocess
 import numpy as np
@@ -110,6 +101,8 @@ class Main(QMainWindow, Ui_MainWindow):
 
         self.shmMap = dao.shm(self.mapShmPath)
         self.dmMask = self.shmMap.get_data()
+        # the map is static: re-read it only when its own counter moves
+        self.mapCnt = self.shmMap.get_counter()
 
         # suffix -> (title, shm path, has "open channel ctrl" button)
         channels = [
@@ -129,6 +122,7 @@ class Main(QMainWindow, Ui_MainWindow):
                 'shm':    dao.shm(shmPath),
                 'view':   view,
                 'minmax': getattr(self, f'minmaxLabel_{suffix}'),
+                'cnt':    None,
             }
             if hasBtn:
                 btn = getattr(self, f'openButton_{suffix}')
@@ -165,45 +159,46 @@ class Main(QMainWindow, Ui_MainWindow):
 
     @QtCore.pyqtSlot()
     def Update(self):
-        mask = self.shmMap.get_data()
+        """Redraw only the panels whose stream counter moved (all of them if the map changed)."""
+        mapCnt = self.shmMap.get_counter()
+        force = mapCnt != self.mapCnt
+        if force:
+            self.mapCnt = mapCnt
+            self.dmMask = self.shmMap.get_data()
         for panel in self.panels.values():
+            cnt = panel['shm'].get_counter()
+            if not force and cnt == panel['cnt']:
+                continue
+            panel['cnt'] = cnt
             cmd = panel['shm'].get_data()
-            panel['view'].update_shape(cmd, mask)
+            panel['view'].update_shape(cmd, self.dmMask)
             panel['minmax'].setText('min %.3f   max %.3f' % (np.min(cmd[:, 0]), np.max(cmd[:, 0])))
 
 
+def parse_args(argv=None):
+    """Parse the command line (same options as the former getopt version)."""
+    parser = argparse.ArgumentParser(
+        prog='daoDmChannelsCtrl.py',
+        description=__doc__.split('Examples:')[0],
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='examples:' + __doc__.split('Examples:')[1].rstrip() + '\n')
+    parser.add_argument('-s', '--name', default='dmCmd', help='DM command base name (default: dmCmd)')
+    parser.add_argument('-m', '--map', default='dmMap', help='DM actuator map name (default: dmMap)')
+    parser.add_argument('-z', '--m2a', default='dmM2A',
+                        help='modes-to-command (M2A) matrix name, forwarded to daoDmCtrl.py -z (default: dmM2A)')
+    parser.add_argument('-l', '--labels', default=','.join(DEFAULT_LABELS),
+                        help='channel labels for 00,01,02,03, comma-separated (default: %(default)s)')
+    parser.add_argument('--light', action='store_true', help='light mode (default: dark)')
+    args = parser.parse_args(argv)
+    args.labels = [p.strip() for p in args.labels.split(',')]
+    if len(args.labels) != 4:
+        parser.error('-l/--labels needs exactly 4 comma-separated names (00,01,02,03)')
+    return args
+
+
 if __name__ == '__main__':
-    name    = 'dmCmd'
-    mapName = 'dmMap'
-    m2aName = 'dmM2A'
-    labels  = list(DEFAULT_LABELS)
-    light   = False
-    usage = ('daoDmChannelsCtrl.py -s <name> -m <map> -z <m2aShm> [-l <chan00,chan01,chan02,chan03>] [--light]'
-              '  (default labels: %s)' % ','.join(DEFAULT_LABELS))
-    try:
-        opts, args = getopt.getopt(sys.argv[1:], "hs:m:z:l:",
-                                    ["help", "name=", "map=", "m2a=", "labels=", "light"])
-    except getopt.GetoptError:
-        print('err, usage: ' + usage)
-        sys.exit(2)
-    for opt, arg in opts:
-        if opt == '-h':
-            print(usage)
-            sys.exit()
-        elif opt in ("-s", "--name"):
-            name = arg
-        elif opt in ("-m", "--map"):
-            mapName = arg
-        elif opt in ("-z", "--m2a"):
-            m2aName = arg
-        elif opt in ("-l", "--labels"):
-            parts = [p.strip() for p in arg.split(',')]
-            if len(parts) != 4:
-                print('err, -l/--labels needs exactly 4 comma-separated names (00,01,02,03)')
-                sys.exit(2)
-            labels = parts
-        elif opt == '--light':
-            light = True
+    args = parse_args()
+    name, mapName, m2aName, labels, light = args.name, args.map, args.m2a, args.labels, args.light
 
     if light:
         pg.setConfigOption('background', '#f0f0f0')

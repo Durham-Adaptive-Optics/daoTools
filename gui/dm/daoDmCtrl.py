@@ -13,15 +13,6 @@ first 10 M2A modes; Reset zeroes them.
 Opening the GUI shows the channel's current content without touching it;
 the channel is only written once a slider is moved.
 
-Usage: daoDmCtrl.py [options]
-
-Options:
-  -i  DM identifier, window title only (default: 1)
-  -s  DM command channel shm to drive, 468x1-style float32 (default: /tmp/dm.im.shm)
-  -m  DM actuator map shm: binary mask of the controlled actuators (default: /tmp/dmMap.im.shm)
-  -z  Modes-to-actuator (M2A) matrix shm, nAct x nModes float32 (default: /tmp/dmM2A.im.shm)
-  --light  Light mode (default: dark)
-
 Examples:
   daoDmCtrl.py
   daoDmCtrl.py -s /tmp/dmCmd01.im.shm -m /tmp/dmMap.im.shm -z /tmp/dmM2A.im.shm
@@ -30,7 +21,7 @@ Examples:
 
 from PyQt5.uic import loadUiType
 import sys
-import getopt
+import argparse
 import os
 import numpy as np
 from PyQt5.QtWidgets import QApplication
@@ -157,6 +148,9 @@ class Main(QMainWindow, Ui_MainWindow):
         self.timer.setInterval(500)
         self.timer.timeout.connect(self.Update)
 
+        # channel counter last rendered: the timer redraws only when it moves
+        self.lastCnt = None
+
         # Show the channel's current content without touching the DM: opening
         # the GUI must not write (reset) the channel.
         self._showCurrentChannel()
@@ -204,6 +198,7 @@ class Main(QMainWindow, Ui_MainWindow):
 
     def _showCurrentChannel(self):
         """Render the channel's current command in the main view (read only)."""
+        self.lastCnt = self.shmdm.get_counter()
         cur = np.nan_to_num(self.shmdm.get_data())
         self.modeShape[:] = np.nan
         self.modeShape[self.dmMap == 1] = cur[:, 0]
@@ -229,40 +224,35 @@ class Main(QMainWindow, Ui_MainWindow):
 
     @QtCore.pyqtSlot()
     def Update(self):
-        # As long as no mode is dialed in, track the channel's live content;
-        # once the sliders are used, show what this GUI is applying.
-        if not np.any(self.z):
+        # As long as no mode is dialed in, track the channel's live content
+        # (only when its counter moved); once the sliders are used, the main
+        # view already shows what this GUI applied (SendToDM redraws it).
+        if not np.any(self.z) and self.shmdm.get_counter() != self.lastCnt:
             self._showCurrentChannel()
-        else:
-            self._setMainImage(self.modeShape)
+
+
+def parse_args(argv=None):
+    """Parse the command line (same options as the former getopt version)."""
+    parser = argparse.ArgumentParser(
+        prog='daoDmCtrl.py',
+        description=__doc__.split('Examples:')[0],
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='examples:' + __doc__.split('Examples:')[1].rstrip() + '\n')
+    parser.add_argument('-i', '--dmId', default='1', help='DM identifier, window title only (default: 1)')
+    parser.add_argument('-s', '--shmDmName', default='/tmp/dm.im.shm',
+                        help='DM command channel shm to drive, nAct x 1 float32 (default: %(default)s)')
+    parser.add_argument('-m', '--shmMapArray', default='/tmp/dmMap.im.shm',
+                        help='DM actuator map shm: binary mask of the controlled actuators (default: %(default)s)')
+    parser.add_argument('-z', '--shmM2aName', default='/tmp/dmM2A.im.shm',
+                        help='modes-to-actuator (M2A) matrix shm, nAct x nModes float32 (default: %(default)s)')
+    parser.add_argument('--light', action='store_true', help='light mode (default: dark)')
+    return parser.parse_args(argv)
 
 
 if __name__ == '__main__':
-    dmId       = '1'
-    shmDmName  = '/tmp/dm.im.shm'
-    shmMapName = '/tmp/dmMap.im.shm'
-    shmM2aName = '/tmp/dmM2A.im.shm'
-    light      = False
-    try:
-        opts, args = getopt.getopt(sys.argv[1:], "hi:s:m:z:",
-                                    ["help", "dmId=", "shmDmName=", "shmMapArray=", "shmM2aName=", "light"])
-    except getopt.GetoptError:
-        print('err, usage: daoDmCtrl.py -i <dmId> -s <shmDmName> -m <shmMapArray> -z <shmM2aName> [--light]')
-        sys.exit(2)
-    for opt, arg in opts:
-        if opt == '-h':
-            print('daoDmCtrl.py -i <dmId> -s <shmDmName> -m <shmMapArray> -z <shmM2aName> [--light]')
-            sys.exit()
-        elif opt in ("-i", "--dmId"):
-            dmId = str(arg)
-        elif opt in ("-s", "--shmDmName"):
-            shmDmName = str(arg)
-        elif opt in ("-m", "--shmMapArray"):
-            shmMapName = str(arg)
-        elif opt in ("-z", "--shmM2aName"):
-            shmM2aName = str(arg)
-        elif opt == '--light':
-            light = True
+    args = parse_args()
+    dmId, shmDmName, shmMapName, shmM2aName, light = (
+        args.dmId, args.shmDmName, args.shmMapArray, args.shmM2aName, args.light)
 
     if light:
         pg.setConfigOption('background', '#f0f0f0')

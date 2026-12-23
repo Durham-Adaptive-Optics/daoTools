@@ -31,10 +31,15 @@ class daoShmRecord:
         self.shmFiles = shmFiles
         self.shmList = []
 
-        # Check that each shared memory file exists
+        # Check that each shared memory file exists and is a ready dao SHM, from its
+        # header only (daoShm.shm_info: nothing opened); daoBase without shm_info:
+        # the file's existence
+        shmInfo = getattr(daoShm, "shm_info", None)
         for file in self.shmFiles:
             if not path.exists(file):
                 raise FileNotFoundError(f"shmFile: {file} - does not exist")
+            if shmInfo is not None and shmInfo(file) is None:
+                raise RuntimeError(f"shmFile: {file} - not a dao SHM, or still being created")
 
         # Open each shared memory file and add it to a list
         for file in self.shmFiles:

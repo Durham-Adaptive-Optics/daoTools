@@ -12,9 +12,11 @@ while it runs, through the shared memories __NAME__Twin.py reads each step:
 
 The live controls are greyed until the twin has created them.
 """
+import argparse
 import os
 import subprocess
 import sys
+import time
 
 import numpy as np
 from PyQt5 import QtCore
@@ -58,21 +60,19 @@ def seeing(r0):
     return 0.98 * 0.5e-6 / r0 * 206265 if r0 > 0 else float('nan')
 
 
+RUNNING_EVERY = 2.0                                  # [s] between two tmux has-session
+
+
 def running():
     return subprocess.run(['tmux', 'has-session', '-t', f'={SESSION}'], capture_output=True).returncode == 0
-
-
-def value(path):
-    try:
-        return float(np.asarray(dao.shm(path).get_data()).ravel()[0])
-    except Exception:                                 # noqa: BLE001
-        return None
 
 
 class TwinCtrl(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f'{NAME} twin')
+        self._shms = {}                               # path -> (creation time, open dao.shm)
+        self._running, self._runningAt = False, 0.0
         self.setStyleSheet(STYLE)
         root = QWidget()
         self.setCentralWidget(root)
@@ -149,11 +149,39 @@ class TwinCtrl(QMainWindow):
         self.start()
 
     # --- live controls ---------------------------------------------------------------
+    def shm(self, path):
+        """The open handle on path, kept between refreshes; None while the SHM is not
+        there (dao.shm_info reads its header without opening it). The twin recreates
+        these SHMs at each start: a new file, a new handle."""
+        info = dao.shm_info(path)
+        if info is None:
+            self._shms.pop(path, None)
+            return None
+        created, h = self._shms.get(path, (None, None))
+        if h is None or created != info['creation_time']:
+            try:
+                h = dao.shm(path)
+            except Exception:                         # noqa: BLE001
+                return None
+            self._shms[path] = (info['creation_time'], h)
+        return h
+
+    def value(self, path):
+        h = self.shm(path)
+        try:
+            return float(np.asarray(h.get_data()).ravel()[0]) if h is not None else None
+        except Exception:                             # noqa: BLE001
+            return None
+
     def write(self, path, v, dtype):
         if self._loading:
             return
+        h = self.shm(path)
+        if h is None:
+            self.status.setText(f'{os.path.basename(path)}: not there (the twin not running?)')
+            return
         try:
-            dao.shm(path).set_data(np.array([[v]], dtype=dtype))
+            h.set_data(np.array([[v]], dtype=dtype))
         except Exception as e:                        # noqa: BLE001
             self.status.setText(f'{os.path.basename(path)}: {e}')
 
@@ -162,7 +190,7 @@ class TwinCtrl(QMainWindow):
         self.write(R0, v, np.float32)
 
     def new_screen(self):
-        seed = value(SEED)
+        seed = self.value(SEED)
         if seed is not None:
             self.write(SEED, int(seed) + 1, np.uint32)
             self.status.setText(f'new phase screen (seed {int(seed) + 1})')
@@ -171,14 +199,17 @@ class TwinCtrl(QMainWindow):
 
     def refresh(self, first=False):
         """The twin's state; the live controls from its SHMs (once they exist)."""
-        on = running()
+        now = time.monotonic()
+        if first or now - self._runningAt >= RUNNING_EVERY:     # tmux: not at every tick
+            self._running, self._runningAt = running(), now
+        on = self._running
         self.state.setText('<span style="color:#3fae63">● running</span>' if on
                            else '<span style="color:#777">● stopped</span>')
-        have = all(os.path.exists(p) for p in (ATM, R0, WIND, SEED))
+        have = all(dao.shm_info(p) is not None for p in (ATM, R0, WIND, SEED))
         self.live.setEnabled(on and have)
         if have and (first or not self.live.isEnabled() or not self.isActiveWindow()):
             self._loading = True                      # show the SHMs' values, write nothing
-            a, r, w = value(ATM), value(R0), value(WIND)
+            a, r, w = self.value(ATM), self.value(R0), self.value(WIND)
             if a is not None:
                 self.atm.setChecked(bool(a))
             if r:
@@ -189,7 +220,15 @@ class TwinCtrl(QMainWindow):
             self._loading = False
 
 
+EXAMPLES = """examples:
+  __NAME__TwinCtrl.py             the twin panel (pipeline SHMs created: __NAME__Start --sim)
+  __NAME__TwinSetAtm.py on        the same from the command line: turbulence on
+"""
+
+
 def main():
+    argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
+                            formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     app = QApplication(sys.argv[:1])
     if set_dao_icon:
         set_dao_icon(app)

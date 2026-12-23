@@ -3,9 +3,10 @@
 
 Semaphore registration identifies readers; other processes with the SHM open
 are shown as attached because dao does not record publisher PIDs in metadata.
+Light: the SHM headers are read without opening the SHMs (counters every second),
+the processes and semaphores with one /proc walk every 5 s.
 """
 import argparse
-import glob
 import math
 import os
 import subprocess
@@ -35,6 +36,8 @@ from PyQt5.QtGui import QIcon
 
 SHM_DIR = "." if os.name == "nt" else "/tmp"
 REFRESH_MS = 1000
+PROCESS_REFRESH_S = 5.0     # period of the /proc walk (attached processes, semaphores)
+SEM_LOCK_BASE = 1 << 62     # a reader holds semaphore s with a lock on byte 2**62 + s (dao.c)
 
 
 def process_command(pid):
@@ -49,6 +52,7 @@ def process_command(pid):
 
 
 def _processes_by_file(paths):
+    """Map each path to the PIDs that have it open (psutil, used off Linux)."""
     result = {path: set() for path in paths}
     lookup = {os.path.normcase(os.path.realpath(path)): path for path in paths}
     if not lookup:
@@ -82,6 +86,74 @@ def _processes_by_file(paths):
             except (psutil.Error, OSError, NotImplementedError):
                 continue
     return result
+
+
+def _proc_scan(paths):
+    """One walk of /proc (Linux): for each path, the PIDs that have it open and the
+    PIDs holding each of its semaphores ({path: {sem: [pids]}}), read from the
+    OFD lock lines of /proc/<pid>/fdinfo. Only the fdinfo of SHM files is read."""
+    attached = {path: set() for path in paths}
+    sem_pids = {path: {} for path in paths}
+    lookup = {os.path.realpath(path): path for path in paths}
+    if not lookup:
+        return attached, sem_pids
+    own_pid = str(os.getpid())
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit() or pid == own_pid:
+            continue
+        fd_dir = "/proc/%s/fd" % pid
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                path = lookup.get(os.readlink(fd_dir + "/" + fd))
+            except OSError:
+                continue
+            if path is None:
+                continue
+            attached[path].add(int(pid))
+            try:
+                with open("/proc/%s/fdinfo/%s" % (pid, fd)) as fdinfo:
+                    for line in fdinfo:
+                        if line.startswith("lock:") and "OFDLCK" in line:
+                            sem = int(line.split()[-2]) - SEM_LOCK_BASE
+                            if sem >= 0:
+                                pids = sem_pids[path].setdefault(sem, [])
+                                if int(pid) not in pids:
+                                    pids.append(int(pid))
+            except (OSError, ValueError, IndexError):
+                continue
+    return attached, sem_pids
+
+
+def _semaphores_in_use():
+    """The semaphores taken by a reader of any user, from /proc/locks:
+    {"maj:min:ino": {sem}} or None when /proc/locks is not available."""
+    try:
+        with open("/proc/locks") as locks:
+            lines = locks.readlines()
+    except OSError:
+        return None
+    in_use = {}
+    for line in lines:
+        fields = line.split()
+        if len(fields) < 8 or fields[1] != "OFDLCK":
+            continue
+        try:
+            sem = int(fields[6]) - SEM_LOCK_BASE
+        except ValueError:
+            continue
+        if sem >= 0:
+            in_use.setdefault(fields[5], set()).add(sem)
+    return in_use
+
+
+def _lock_device(path):
+    """The device:inode key /proc/locks uses for path."""
+    st = os.stat(path)
+    return "%02x:%02x:%d" % (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino)
 
 
 def _format_size(size):
@@ -125,117 +197,176 @@ def _process_name(command):
 
 
 class PipelineModel:
-    """Keep SHM handles open and sample their frame counters over time."""
+    """Sample the local dao SHMs and the processes attached to them.
 
-    def __init__(self, directory=SHM_DIR):
+    The SHM headers are read with daoShm.shm_info (no mapping, no semaphore): the
+    counters every scan. The processes and semaphore users come from one walk of
+    /proc, done at most every PROCESS_REFRESH_S seconds or when the SHM list changes.
+    No SHM is opened on Linux; elsewhere a handle is kept only for SHMs with
+    semaphores, to ask which ones are in use."""
+
+    def __init__(self, directory=SHM_DIR, process_refresh_s=PROCESS_REFRESH_S):
         self.directory = directory
+        self.process_refresh_s = process_refresh_s
         self.handles = {}
         self.samples = {}
         self.process_commands = {}
+        self._proc_time = None
+        self._proc_paths = None
+        self._attached = {}
+        self._sem_users = {}
+        self._readers = {}
+        self._writers = {}
 
-    def scan(self):
-        now = time.monotonic()
-        paths = sorted(glob.glob(os.path.join(self.directory, "*.im.shm")))
-        pending = []
-        for path in paths:
-            if path not in self.handles:
-                try:
-                    self.handles[path] = daoShm.shm(path)
-                except (OSError, ValueError, RuntimeError):
-                    continue
-            handle = self.handles[path]
-            try:
-                metadata = handle.image.md.contents
-                shape = tuple(int(metadata.size[i]) for i in range(metadata.naxis))
-                dtype = np.dtype(daoShm.daoType2NpType(metadata.atype))
-                frames = int(metadata.cnt0)
-                previous = self.samples.get(path)
-                rate = None
-                if previous is not None and now > previous[1]:
-                    rate = max(0, frames - previous[0]) / (now - previous[1])
-                self.samples[path] = (frames, now)
-
-                semaphore_users = handle.sem_users()
-                registered_readers = set()
-                for marker_path in glob.glob(path + ".readerpid.*"):
+    def _refresh_processes(self, paths, infos, names):
+        """Refresh who has the SHMs open, their semaphores and the reader/writer markers."""
+        if os.name != "nt" and os.path.isdir("/proc/self/fd"):
+            attached, sem_pids = _proc_scan(paths)
+            in_use = _semaphores_in_use()
+            sem_users = {}
+            for path in paths:
+                if in_use is None:
+                    used = set(sem_pids[path])
+                else:
                     try:
-                        registered_readers.add(int(marker_path.rsplit(".", 1)[-1]))
-                    except ValueError:
+                        used = in_use.get(_lock_device(path), set())
+                    except OSError:
+                        used = set()
+                nsem = infos[path]["nsem"]
+                sem_users[path] = {sem: sem_pids[path].get(sem, [])
+                                   for sem in sorted(used) if sem < nsem}
+        else:
+            attached = _processes_by_file(paths)
+            sem_users = {}
+            for path in paths:
+                sem_users[path] = {}
+                if infos[path]["nsem"] <= 0:
+                    continue
+                handle = self.handles.get(path)
+                if handle is None:
+                    try:
+                        handle = self.handles[path] = daoShm.shm(path)
+                    except (OSError, ValueError, RuntimeError):
                         continue
-                writer_pid = None
                 try:
-                    with open(path + ".writerpid") as writer_file:
-                        candidate = int(writer_file.read().strip())
-                except (OSError, ValueError):
-                    candidate = None
+                    sem_users[path] = handle.sem_users()
+                except (OSError, ValueError, RuntimeError):
+                    pass
+            for path in set(self.handles) - set(sem_users):
+                self.handles.pop(path).close()
 
-                frame_bytes = int(metadata.nelement) * dtype.itemsize
-                fifo_size = max(1, int(metadata.fifo_size))
-                pending.append({
-                    "shm": handle,
-                    "name": os.path.basename(path)[:-len(".im.shm")],
-                    "path": path,
-                    "shape": shape,
-                    "dtype": dtype.name,
-                    "itemsize": dtype.itemsize,
-                    "frame_bytes": frame_bytes,
-                    "total_bytes": frame_bytes * fifo_size,
-                    "fifo_size": fifo_size,
-                    "frames": frames,
-                    "rate": rate,
-                    "semaphore_users": semaphore_users,
-                    "registered_readers": registered_readers,
-                    "writer_pid": candidate,
-                    "semaphores_in_use": len(semaphore_users),
-                    "semaphores_total": int(metadata.sem),
-                })
-            except (OSError, ValueError, RuntimeError, AttributeError):
-                continue
-
-        pids_by_file = _processes_by_file([item["path"] for item in pending])
+        readers = {path: set() for path in paths}
+        writers = {}
+        for name in names:
+            if ".im.shm.readerpid." in name:
+                path = os.path.join(self.directory, name.rsplit(".readerpid.", 1)[0])
+                if path in readers:
+                    try:
+                        readers[path].add(int(name.rsplit(".", 1)[-1]))
+                    except ValueError:
+                        pass
+            elif name.endswith(".im.shm.writerpid"):
+                path = os.path.join(self.directory, name[:-len(".writerpid")])
+                if path in readers:
+                    try:
+                        with open(path + ".writerpid") as writer_file:
+                            writers[path] = int(writer_file.read().strip())
+                    except (OSError, ValueError):
+                        pass
 
         active_pids = set()
-        for item in pending:
-            attached = set(pids_by_file.get(item["path"], ()))
-            readers = {pid for pids in item["semaphore_users"].values() for pid in pids}
-            readers.update(item["registered_readers"])
-            readers.intersection_update(attached)
-            attached.update(readers)
-            attached.discard(os.getpid())
-            writer_pid = item.pop("writer_pid")
-            if writer_pid in attached:
-                item["writer_pid"] = writer_pid
-            else:
-                item["writer_pid"] = None
-            item["readers"] = len(readers)
-            item["processes"] = [
-                {"pid": pid, "reader": pid in readers, "writer": pid == item["writer_pid"]}
-                for pid in sorted(attached)
-            ]
-            active_pids.update(attached)
-            item.pop("semaphore_users")
-            item.pop("registered_readers")
-            item.pop("shm")
-
+        for pids in attached.values():
+            active_pids.update(pids)
         commands = {pid: command for pid, command in self.process_commands.items() if pid in active_pids}
         commands.update({pid: process_command(pid) for pid in active_pids - commands.keys()})
         self.process_commands = {
             pid: commands.get(pid) or "process unavailable" for pid in active_pids
         }
-        records = []
-        for item in pending:
-            visible_processes = []
-            for process in item["processes"]:
-                process["command"] = self.process_commands[process["pid"]]
-                if "daoShmPipeline.py" not in process["command"]:
-                    visible_processes.append(process)
-            item["processes"] = visible_processes
-            if visible_processes:
-                records.append(item)
+        self._attached = attached
+        self._sem_users = sem_users
+        self._readers = readers
+        self._writers = writers
 
+    def scan(self):
+        now = time.monotonic()
+        try:
+            names = os.listdir(self.directory)
+        except OSError:
+            names = []
+        infos = {}
+        for name in sorted(names):
+            if not name.endswith(".im.shm"):
+                continue
+            path = os.path.join(self.directory, name)
+            info = daoShm.shm_info(path)
+            if info is not None:
+                infos[path] = info
+        paths = list(infos)
+
+        if (self._proc_time is None or now - self._proc_time >= self.process_refresh_s
+                or self._proc_paths != paths):
+            self._refresh_processes(paths, infos, names)
+            self._proc_time = now
+            self._proc_paths = paths
+
+        records = []
+        for path in paths:
+            info = infos[path]
+            try:
+                dtype = np.dtype(info["dtype"])
+            except TypeError:
+                continue
+            frames = int(info["cnt0"])
+            previous = self.samples.get(path)
+            rate = None
+            if previous is not None and now > previous[1]:
+                rate = max(0, frames - previous[0]) / (now - previous[1])
+            self.samples[path] = (frames, now)
+
+            semaphore_users = self._sem_users.get(path, {})
+            attached = set(self._attached.get(path, ()))
+            readers = {pid for pids in semaphore_users.values() for pid in pids}
+            readers.update(self._readers.get(path, ()))
+            readers.intersection_update(attached)
+            attached.update(readers)
+            attached.discard(os.getpid())
+            writer_pid = self._writers.get(path)
+            if writer_pid not in attached:
+                writer_pid = None
+            processes = []
+            for pid in sorted(attached):
+                command = self.process_commands.get(pid, "process unavailable")
+                if "daoShmPipeline.py" in command:
+                    continue
+                processes.append({"pid": pid, "reader": pid in readers,
+                                  "writer": pid == writer_pid, "command": command})
+            if not processes:
+                continue
+
+            frame_bytes = int(info["nelement"]) * dtype.itemsize
+            fifo_size = max(1, int(info["fifo_size"]))
+            records.append({
+                "name": os.path.basename(path)[:-len(".im.shm")],
+                "path": path,
+                "shape": info["shape"],
+                "dtype": dtype.name,
+                "itemsize": dtype.itemsize,
+                "frame_bytes": frame_bytes,
+                "total_bytes": frame_bytes * fifo_size,
+                "fifo_size": fifo_size,
+                "frames": frames,
+                "rate": rate,
+                "writer_pid": writer_pid,
+                "readers": len(readers),
+                "processes": processes,
+                "semaphores_in_use": len(semaphore_users),
+                "semaphores_total": int(info["nsem"]),
+            })
+
+        for path in set(self.samples) - set(paths):
+            self.samples.pop(path, None)
         for path in set(self.handles) - set(paths):
             self.handles.pop(path).close()
-            self.samples.pop(path, None)
         return records
 
     def close(self):
@@ -654,7 +785,13 @@ def show_shm_pipeline(directory=SHM_DIR):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""examples:
+  daoShmPipeline.py                      # graph of the SHMs in /tmp and their processes
+  daoShmPipeline.py --directory /dev/shm # scan another directory
+""")
     parser.add_argument("--directory", default=SHM_DIR, help="directory to scan (default: /tmp)")
     args = parser.parse_args()
     return show_shm_pipeline(args.directory)

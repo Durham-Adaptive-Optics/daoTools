@@ -15,3 +15,6 @@ docs/_build
 # Python bytecode
 __pycache__/
 *.pyc
+
+# link to daoBase's Rust client ($DAOROOT/rust/dao), made by waf configure
+gui/shm/daoBase-rust

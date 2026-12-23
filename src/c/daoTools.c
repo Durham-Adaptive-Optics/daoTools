@@ -183,9 +183,46 @@ void daoToolsShmOpen(const char* name, IMAGE* image) {
         exit(EXIT_FAILURE);
     }
     if (daoShmOpen(name, image) != DAO_SUCCESS) {
-        daoError("Cannot open SHM %s\n", name);
+        DAO_SHM_INFO info;
+        int_fast8_t why = daoShmInfo(name, &info);
+        if (why == DAO_NOTREADY)
+        {
+            daoError("Cannot open SHM %s: the file is missing or not ready (still being created?)\n", name);
+        }
+        else if (why == DAO_ERROR)
+        {
+            daoError("Cannot open SHM %s: not a dao SHM of this layout (made by another dao version?)\n", name);
+        }
+        else
+        {
+            daoError("Cannot open SHM %s\n", name);
+        }
         exit(EXIT_FAILURE);
     }
+}
+
+/* 1 if arg is "-h" or "--help" */
+int daoToolsIsHelp(const char* arg)
+{
+    if (arg == NULL)
+    {
+        return 0;
+    }
+    return strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0;
+}
+
+/* 1 if any argument after the program name is "-h" or "--help" */
+int daoToolsHelpRequested(int argc, char** argv)
+{
+    int i;
+    for (i = 1; i < argc; i++)
+    {
+        if (daoToolsIsHelp(argv[i]))
+        {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 const char* daoToolsArgValue(int* argc, char*** argv, const char* opt)
@@ -276,6 +313,557 @@ int daoToolsWait(IMAGE* shm, int semNb, double seconds)
     }
     daoError("cannot wait for the frames of %s (see above)\n", shm->md ? shm->md[0].name : "?");
     exit(EXIT_FAILURE);
+}
+
+/* ----------------------------------------------------------------------
+ * Reading an input written in parts (see daoTools.h)
+ * ---------------------------------------------------------------------- */
+
+/** @brief Absolute CLOCK_REALTIME deadline `seconds` from now */
+static struct timespec daoToolsDeadline(double seconds)
+{
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    long ns = until.tv_nsec + (long)((seconds - (long)seconds) * 1e9);
+    until.tv_sec += (time_t)seconds + ns / 1000000000L;
+    until.tv_nsec = ns % 1000000000L;
+    return until;
+}
+
+/** @brief Newest frame number announced for packet id (being written or the last one written) */
+static uint64_t daoToolsPartEntry(IMAGE *shm, uint32_t id)
+{
+    volatile IMAGE_METADATA *md = (volatile IMAGE_METADATA *)shm->md;
+    uint32_t n = md[0].fifo_size ? md[0].fifo_size : 1;
+    uint32_t lw = md[0].fifo_last_written % n;
+    uint32_t w = (lw + 1) % n;
+    uint64_t a = md[w].lastNbArray[id] & ~DAO_PART_WAITER;
+    uint64_t b = md[lw].lastNbArray[id] & ~DAO_PART_WAITER;
+    return (int64_t)((a - b) << 1) >= 0 ? a : b;
+}
+
+int daoToolsPartReaderInit(daoToolsPartReader *r, IMAGE *shm, int64_t spinNs)
+{
+    uint32_t pos, nb, id;
+
+    memset(r, 0, sizeof(*r));
+    r->shm = shm;
+    r->spinNs = spinNs;
+    uint32_t count = shm->md[0].partCount;
+    if (count == 0)
+    {
+        return DAO_NOTREADY;
+    }
+    for (id = 0; id < count; id++)
+    {
+        if (daoShmGetPartRange(shm, (uint16_t)id, &pos, &nb) == DAO_SUCCESS && nb > 0)
+        {
+            break;
+        }
+    }
+    if (id == count)
+    {
+        return DAO_NOTREADY;    // a table with no element
+    }
+    r->first = id;
+    r->lastFrame = daoToolsPartEntry(shm, id);    // the frame being written now is skipped
+    return DAO_SUCCESS;
+}
+
+/* The frame starts: every packet id with elements is pending */
+static void daoToolsPartStart(daoToolsPartReader *r, uint64_t frame)
+{
+    uint32_t count = r->shm->md[0].partCount, k, pos, nb;
+    r->frame = r->lastFrame = frame;
+    r->next = r->first;
+    r->left = 0;
+    for (k = 0; k < count && k < DAO_PART_MAX; k++)
+    {
+        r->pending[k] = daoShmGetPartRange(r->shm, (uint16_t)k, &pos, &nb) == DAO_SUCCESS && nb > 0;
+        r->left += r->pending[k];
+    }
+}
+
+int daoToolsPartFrame(daoToolsPartReader *r, double seconds)
+{
+    struct timespec until = daoToolsDeadline(seconds);
+    struct timespec now;
+
+    for (;;)
+    {
+        uint64_t v = daoToolsPartEntry(r->shm, r->first);
+        if (v != 0 && v != r->lastFrame)
+        {
+            daoToolsPartStart(r, v);
+            return DAO_SUCCESS;
+        }
+        // the next frame number; another one (frames skipped, writer restarted) is
+        // seen above once the entry changed
+        int w = daoShmWaitPart(r->shm, r->lastFrame + 1, (uint16_t)r->first, &until, r->spinNs, NULL);
+        if (w == DAO_SUCCESS)
+        {
+            daoToolsPartStart(r, r->lastFrame + 1);
+            return DAO_SUCCESS;
+        }
+        if (w == DAO_ERROR)
+        {
+            return DAO_ERROR;
+        }
+        clock_gettime(CLOCK_REALTIME, &now);
+        if (now.tv_sec > until.tv_sec || (now.tv_sec == until.tv_sec && now.tv_nsec >= until.tv_nsec))
+        {
+            v = daoToolsPartEntry(r->shm, r->first);
+            if (v != 0 && v != r->lastFrame)
+            {
+                continue;
+            }
+            return DAO_TIMEOUT;
+        }
+    }
+}
+
+/* Give packet k: DAO_SUCCESS with its range, or DAO_ERROR if the table changed */
+static int daoToolsPartGive(daoToolsPartReader *r, uint32_t k, uint16_t *id, uint32_t *pos, uint32_t *nb)
+{
+    r->pending[k] = 0;
+    r->left--;
+    while (r->next < DAO_PART_MAX && r->next < r->shm->md[0].partCount && !r->pending[r->next])
+    {
+        r->next++;
+    }
+    *id = (uint16_t)k;
+    return daoShmGetPartRange(r->shm, (uint16_t)k, pos, nb) == DAO_SUCCESS ? DAO_SUCCESS : DAO_ERROR;
+}
+
+int daoToolsPartNext(daoToolsPartReader *r, double seconds, uint16_t *id, uint32_t *pos, uint32_t *nb,
+                     void **frame)
+{
+    struct timespec until = daoToolsDeadline(seconds);
+    int64_t spinEnd = 0;
+    uint32_t count = r->shm->md[0].partCount;
+
+    if (count > DAO_PART_MAX)
+    {
+        count = DAO_PART_MAX;
+    }
+    for (;;)
+    {
+        if (r->left == 0)
+        {
+            return DAOTOOLS_PART_DONE;
+        }
+        // the first pending packet that is there
+        for (uint32_t k = r->next; k < count; k++)
+        {
+            if (!r->pending[k])
+            {
+                continue;
+            }
+            int c = daoShmCheckPart(r->shm, r->frame, (uint16_t)k, frame);
+            if (c == DAO_SUCCESS)
+            {
+                return daoToolsPartGive(r, k, id, pos, nb);
+            }
+            if (c != DAO_NOTREADY)
+            {
+                return c;                           // DAO_OVERWRITE: this frame is lost
+            }
+        }
+        // none: spin (spinNs), then sleep on the lowest pending one, by slices of 100 us
+        // so that another one arriving first is not missed for long
+        struct timespec now;
+        clock_gettime(CLOCK_REALTIME, &now);
+        int64_t t = (int64_t)now.tv_sec * 1000000000LL + now.tv_nsec;
+        int64_t end = (int64_t)until.tv_sec * 1000000000LL + until.tv_nsec;
+        if (t >= end)
+        {
+            return DAO_TIMEOUT;
+        }
+        if (r->spinNs != 0)
+        {
+            if (spinEnd == 0)
+            {
+                spinEnd = r->spinNs < 0 ? INT64_MAX : t + r->spinNs;
+            }
+            if (t < spinEnd)
+            {
+                continue;                           // spin: look again
+            }
+        }
+        int64_t slice = end - t < 100000 ? end - t : 100000;
+        struct timespec u = { (time_t)((t + slice) / 1000000000LL), (long)((t + slice) % 1000000000LL) };
+        int w = daoShmWaitPart(r->shm, r->frame, (uint16_t)r->next, &u, 0, frame);
+        if (w == DAO_SUCCESS)
+        {
+            return daoToolsPartGive(r, r->next, id, pos, nb);
+        }
+        if (w != DAO_TIMEOUT)
+        {
+            return w;
+        }
+    }
+}
+
+void daoToolsPartCopyLayout(IMAGE *out, IMAGE *in)
+{
+    uint32_t count = in->md[0].partCount;
+    if (out->md[0].nelement != in->md[0].nelement)
+    {
+        return;
+    }
+    if (out->md[0].partCount == count
+        && memcmp((const void *)out->md[0].partStart, (const void *)in->md[0].partStart,
+                  (count + 1) * sizeof(uint32_t)) == 0)
+    {
+        return;
+    }
+    daoShmSetPartLayout(out, (const uint32_t *)in->md[0].partStart, count);
+}
+
+/* ----------------------------------------------------------------------
+ * The loop of a stage working by packets or by whole frames (see daoTools.h)
+ * ---------------------------------------------------------------------- */
+
+void daoToolsPartHelp(void)
+{
+    printf("   -P <spin_ns>     process the input packet by packet while it is written, when it has a\n");
+    printf("                    packet table (daoShmSetPartLayout; whole frames until then): each part\n");
+    printf("                    as soon as it is there, the output published at the end of the frame.\n");
+    printf("                    spin_ns: 0 sleep while waiting, -1 spin, N spin N ns then sleep\n");
+}
+
+size_t daoToolsTypeSize(int atype)
+{
+    switch (atype)
+    {
+        case _DATATYPE_UINT8: case _DATATYPE_INT8: return 1;
+        case _DATATYPE_UINT16: case _DATATYPE_INT16: return 2;
+        case _DATATYPE_UINT32: case _DATATYPE_INT32: case _DATATYPE_FLOAT: return 4;
+        case _DATATYPE_UINT64: case _DATATYPE_INT64: case _DATATYPE_DOUBLE: return 8;
+        case _DATATYPE_COMPLEX_FLOAT: return 8;
+        case _DATATYPE_COMPLEX_DOUBLE: return 16;
+        default: return 0;
+    }
+}
+
+uint32_t daoToolsExtractRange(const void *in, size_t esize, const uint32_t *mask, void *out, uint32_t pos,
+                              uint32_t nb, uint32_t outPos)
+{
+    uint32_t o = outPos, end = pos + nb, k;
+#define DAO_EXTRACT_RANGE(T)                                                            \
+    do                                                                                  \
+    {                                                                                   \
+        const T *src = (const T *)in;                                                   \
+        T *dst = (T *)out;                                                              \
+        for (k = pos; k < end; k++)                                                     \
+        {                                                                               \
+            if (mask[k] == 1)                                                           \
+            {                                                                           \
+                dst[o++] = src[k];                                                      \
+            }                                                                           \
+        }                                                                               \
+    } while (0)
+    switch (esize)
+    {
+        case 1: DAO_EXTRACT_RANGE(uint8_t); break;
+        case 2: DAO_EXTRACT_RANGE(uint16_t); break;
+        case 4: DAO_EXTRACT_RANGE(uint32_t); break;
+        case 8: DAO_EXTRACT_RANGE(uint64_t); break;
+        default:
+            for (k = pos; k < end; k++)
+            {
+                if (mask[k] == 1)
+                {
+                    memcpy((char *)out + (size_t)o++ * esize, (const char *)in + (size_t)k * esize, esize);
+                }
+            }
+    }
+#undef DAO_EXTRACT_RANGE
+    return o - outPos;
+}
+
+uint32_t daoToolsSubstractExtractRange(const void *a, const void *b, int atype, const uint32_t *mask, void *out,
+                                       uint32_t pos, uint32_t nb, uint32_t outPos, int normalize,
+                                       const void *norm)
+{
+    uint32_t o = outPos, end = pos + nb, k;
+#define DAO_SUBEXT_RANGE(T)                                                             \
+    do                                                                                  \
+    {                                                                                   \
+        const T *A = (const T *)a, *B = (const T *)b;                                   \
+        T *O = (T *)out;                                                                \
+        for (k = pos; k < end; k++)                                                     \
+            if (mask[k] == 1)                                                           \
+                O[o++] = A[k] - B[k];                                                   \
+    } while (0)
+#define DAO_SUBEXT_RANGE_NORM(T)                                                        \
+    do                                                                                  \
+    {                                                                                   \
+        const T *A = (const T *)a, *B = (const T *)b, n = ((const T *)norm)[0];          \
+        T *O = (T *)out;                                                                \
+        for (k = pos; k < end; k++)                                                     \
+            if (mask[k] == 1)                                                           \
+                O[o++] = (A[k] - B[k]) / n;                                             \
+    } while (0)
+    switch (atype)
+    {
+        case _DATATYPE_UINT8:  DAO_SUBEXT_RANGE(uint8_t); break;
+        case _DATATYPE_INT8:   DAO_SUBEXT_RANGE(int8_t); break;
+        case _DATATYPE_UINT16: DAO_SUBEXT_RANGE(uint16_t); break;
+        case _DATATYPE_INT16:  DAO_SUBEXT_RANGE(int16_t); break;
+        case _DATATYPE_UINT32: DAO_SUBEXT_RANGE(uint32_t); break;
+        case _DATATYPE_INT32:  DAO_SUBEXT_RANGE(int32_t); break;
+        case _DATATYPE_UINT64: DAO_SUBEXT_RANGE(uint64_t); break;
+        case _DATATYPE_INT64:  DAO_SUBEXT_RANGE(int64_t); break;
+        case _DATATYPE_FLOAT:
+            if (normalize) DAO_SUBEXT_RANGE_NORM(float); else DAO_SUBEXT_RANGE(float);
+            break;
+        case _DATATYPE_DOUBLE:
+            if (normalize) DAO_SUBEXT_RANGE_NORM(double); else DAO_SUBEXT_RANGE(double);
+            break;
+        default: break;
+    }
+#undef DAO_SUBEXT_RANGE
+#undef DAO_SUBEXT_RANGE_NORM
+    return o - outPos;
+}
+
+void daoToolsPartInOrderStart(daoToolsPartInOrder *o, IMAGE *in)
+{
+    uint32_t pos, nb;
+    o->count = in->md[0].partCount < DAO_PART_MAX ? in->md[0].partCount : DAO_PART_MAX;
+    o->next = 0;
+    for (uint32_t k = 0; k < o->count; k++)
+    {
+        /* empty ids are never given: as if there */
+        o->done[k] = daoShmGetPartRange(in, (uint16_t)k, &pos, &nb) != DAO_SUCCESS || nb == 0;
+    }
+}
+
+void daoToolsPartInOrderAdd(daoToolsPartInOrder *o, uint16_t id, uint32_t *from, uint32_t *to)
+{
+    if (id < o->count)
+    {
+        o->done[id] = 1;
+    }
+    *from = o->next;
+    while (o->next < o->count && o->done[o->next])
+    {
+        o->next++;
+    }
+    *to = o->next;
+}
+
+void daoToolsPartRun(daoToolsPartStage *st, int *end)
+{
+    daoToolsPartReader *pr = malloc(sizeof(daoToolsPartReader));
+    daoToolsLoopStatus status;
+    long lost = 0;
+    int warned = 0;
+    char extra[256];
+
+    daoToolsLoopStatusInit(&status);
+    while (!*end)
+    {
+        if (st->part && daoToolsPartReaderInit(pr, st->in, st->spinNs) == DAO_SUCCESS
+            && (!st->setup || st->setup(st->ctx) == DAO_SUCCESS))
+        {
+            daoInfo("%s: packet by packet\n", st->in->md[0].name);
+            warned = 0;
+            while (!*end)
+            {
+                int f = daoToolsPartFrame(pr, 1.0);
+                if (f == DAO_ERROR || st->in->md[0].partCount == 0)
+                {
+                    break;                          // the table was removed: whole frames
+                }
+                if (f != DAO_SUCCESS)
+                {
+                    daoToolsLoopStatusWait(&status);
+                    continue;
+                }
+                daoToolsLoopStatusStart(&status);
+                if (st->frameStart && st->frameStart(st->ctx, pr->frame) != DAO_SUCCESS)
+                {
+                    break;                          // set up again
+                }
+                uint16_t id;
+                uint32_t pos, nb;
+                void *in;
+                int r;
+                while ((r = daoToolsPartNext(pr, 1.0, &id, &pos, &nb, &in)) == DAO_SUCCESS)
+                {
+                    st->packet(st->ctx, pr->frame, id, pos, nb, in);
+                }
+                if (r == DAOTOOLS_PART_DONE)
+                {
+                    st->frameEnd(st->ctx, pr->frame);
+                    const char *x = st->status ? st->status(st->ctx) : NULL;
+                    snprintf(extra, sizeof extra, "%s", x ? x : "");
+                    if (lost)
+                    {
+                        daoToolsLoopStatusEnd(&status, "%s lost=%ld", extra, lost);
+                    }
+                    else
+                    {
+                        daoToolsLoopStatusEnd(&status, extra[0] ? "%s" : NULL, extra);
+                    }
+                }
+                else if (r == DAO_ERROR)
+                {
+                    break;                          // the table changed
+                }
+                else
+                {
+                    lost++;                         // late (DAO_OVERWRITE) or stalled: not published
+                }
+            }
+            continue;
+        }
+        if (st->part && !warned)
+        {
+            daoWarning("%s has no packet table (daoShmSetPartLayout): whole frames until it has one\n",
+                       st->in->md[0].name);
+            warned = 1;
+        }
+        if (st->part)
+        {
+            // posts of the frames already done packet by packet: not frames to do again
+            while (daoToolsWait(st->in, st->semNb, 0.0) == DAO_SUCCESS)
+            {
+            }
+        }
+        while (!*end)
+        {
+            if (st->part && st->in->md[0].partCount > 0)
+            {
+                break;                              // the input has a packet table now
+            }
+            if (daoToolsWait(st->in, st->semNb, 1.0) == DAO_SUCCESS)
+            {
+                daoToolsLoopStatusStart(&status);
+                st->whole(st->ctx);
+                const char *x = st->status ? st->status(st->ctx) : NULL;
+                daoToolsLoopStatusEnd(&status, x ? "%s" : NULL, x);
+            }
+            else
+            {
+                daoToolsLoopStatusWait(&status);
+            }
+        }
+    }
+    free(pr);
+}
+
+int daoToolsPartMaskPlanInit(daoToolsPartMaskPlan *p, IMAGE *in, const uint32_t *mask)
+{
+    uint32_t count = in->md[0].partCount;
+    memset(p, 0, sizeof(*p));
+    if (count == 0)
+    {
+        return DAO_NOTREADY;
+    }
+    p->count = count;
+    p->outStart = malloc(sizeof(uint32_t) * (count + 1));
+    uint32_t n = 0, id = 0;
+    uint32_t total = in->md[0].partStart[count];
+    for (uint32_t k = 0; k <= total; k++)
+    {
+        while (id <= count && in->md[0].partStart[id] == k)
+        {
+            p->outStart[id++] = n;              // the outputs before input element k
+        }
+        if (k < total && mask[k] == 1)
+        {
+            n++;
+        }
+    }
+    while (id <= count)
+    {
+        p->outStart[id++] = n;
+    }
+    p->nOut = n;
+    return DAO_SUCCESS;
+}
+
+void daoToolsPartMaskPlanFree(daoToolsPartMaskPlan *p)
+{
+    free(p->outStart);
+    memset(p, 0, sizeof(*p));
+}
+
+int daoToolsPartMaskLayout(const daoToolsPartMaskPlan *p, IMAGE *out)
+{
+    if (p->nOut > out->md[0].nelement)
+    {
+        return DAO_ERROR;
+    }
+    return daoShmSetPartLayout(out, p->outStart, p->count);
+}
+
+/**
+ * @brief Calibrate elements pos .. pos + nb - 1 (see daoTools.h)
+ */
+int_fast8_t daoToolsCalibrateRange(const void *in, int inType, IMAGE *ffShm, IMAGE *bgShm,
+                                   void *out, int outType, uint32_t pos, uint32_t nb)
+{
+    uint32_t k, end = pos + nb;
+
+/* out[k] = (in[k] - bg[k]) * ff[k] for the elements of the packet, in of type T, out of type OT */
+#define DAO_CAL_RANGE(T, OT)                                                            \
+    do                                                                                  \
+    {                                                                                   \
+        const T *src = (const T *)in;                                                   \
+        for (k = pos; k < end; k++)                                                     \
+        {                                                                               \
+            o[k] = (OT)(((OT)src[k] - bg[k]) * ff[k]);                                  \
+        }                                                                               \
+    } while (0)
+
+    if (outType == _DATATYPE_FLOAT)
+    {
+        float *o = (float *)out;
+        const float *bg = bgShm->array.F, *ff = ffShm->array.F;
+        switch (inType)
+        {
+            case _DATATYPE_UINT8:  DAO_CAL_RANGE(uint8_t, float); break;
+            case _DATATYPE_INT8:   DAO_CAL_RANGE(int8_t, float); break;
+            case _DATATYPE_UINT16: DAO_CAL_RANGE(uint16_t, float); break;
+            case _DATATYPE_INT16:  DAO_CAL_RANGE(int16_t, float); break;
+            case _DATATYPE_UINT32: DAO_CAL_RANGE(uint32_t, float); break;
+            case _DATATYPE_INT32:  DAO_CAL_RANGE(int32_t, float); break;
+            case _DATATYPE_UINT64: DAO_CAL_RANGE(uint64_t, float); break;
+            case _DATATYPE_INT64:  DAO_CAL_RANGE(int64_t, float); break;
+            case _DATATYPE_FLOAT:  DAO_CAL_RANGE(float, float); break;
+            case _DATATYPE_DOUBLE: DAO_CAL_RANGE(double, float); break;
+            default: return DAO_ERROR;
+        }
+    }
+    else if (outType == _DATATYPE_DOUBLE)
+    {
+        double *o = (double *)out;
+        const double *bg = bgShm->array.D, *ff = ffShm->array.D;
+        switch (inType)
+        {
+            case _DATATYPE_UINT8:  DAO_CAL_RANGE(uint8_t, double); break;
+            case _DATATYPE_INT8:   DAO_CAL_RANGE(int8_t, double); break;
+            case _DATATYPE_UINT16: DAO_CAL_RANGE(uint16_t, double); break;
+            case _DATATYPE_INT16:  DAO_CAL_RANGE(int16_t, double); break;
+            case _DATATYPE_UINT32: DAO_CAL_RANGE(uint32_t, double); break;
+            case _DATATYPE_INT32:  DAO_CAL_RANGE(int32_t, double); break;
+            case _DATATYPE_UINT64: DAO_CAL_RANGE(uint64_t, double); break;
+            case _DATATYPE_INT64:  DAO_CAL_RANGE(int64_t, double); break;
+            case _DATATYPE_FLOAT:  DAO_CAL_RANGE(float, double); break;
+            case _DATATYPE_DOUBLE: DAO_CAL_RANGE(double, double); break;
+            default: return DAO_ERROR;
+        }
+    }
+    else
+    {
+        return DAO_ERROR;
+    }
+#undef DAO_CAL_RANGE
+    return DAO_SUCCESS;
 }
 
 long daoToolsShmValues(IMAGE* shm)
@@ -692,91 +1280,74 @@ int_fast8_t daoToolsShmCalibrate64(IMAGE* inShm, IMAGE* ffShm, IMAGE* bgShm, IMA
  * @param calShm output calibrated image
  * @return int_fast8_t
  */
+/* cal[mask[k]] = in[k] * ff[k] - bg[k] for the elements k of pos .. pos + nb - 1 in the mask
+ * (mask[k] != -1); the code of daoToolsShmCalibratePws, by packet or on the whole frame */
+void daoToolsCalibratePwsRange(const void *in, int inType, const float *ff, const float *bg, const int32_t *mask,
+                               float *cal, uint32_t pos, uint32_t nb)
+{
+    uint32_t k, end = pos + nb;
+#define DAO_CALPWS_RANGE(T)                                                             \
+    do                                                                                  \
+    {                                                                                   \
+        const T *src = (const T *)in;                                                   \
+        for (k = pos; k < end; k++)                                                     \
+            if (mask[k] != -1)                                                          \
+                cal[mask[k]] = ((float)src[k] * ff[k]) - bg[k];                         \
+    } while (0)
+    switch (inType)
+    {
+        case _DATATYPE_UINT8:  DAO_CALPWS_RANGE(uint8_t); break;
+        case _DATATYPE_INT8:   DAO_CALPWS_RANGE(int8_t); break;
+        case _DATATYPE_UINT16: DAO_CALPWS_RANGE(uint16_t); break;
+        case _DATATYPE_INT16:  DAO_CALPWS_RANGE(int16_t); break;
+        case _DATATYPE_UINT32: DAO_CALPWS_RANGE(uint32_t); break;
+        case _DATATYPE_INT32:  DAO_CALPWS_RANGE(int32_t); break;
+        case _DATATYPE_UINT64: DAO_CALPWS_RANGE(uint64_t); break;
+        case _DATATYPE_INT64:  DAO_CALPWS_RANGE(int64_t); break;
+        case _DATATYPE_FLOAT:  DAO_CALPWS_RANGE(float); break;
+        case _DATATYPE_DOUBLE: DAO_CALPWS_RANGE(double); break;
+        default: break;
+    }
+#undef DAO_CALPWS_RANGE
+}
+
+DAO_STRICT_FP_BEGIN
+/* *flux += cal[mask[k]] for the elements k of pos .. pos + nb - 1 in the mask, one after
+ * the other (strict floating point: the same sum by packets in order as on the whole frame) */
+void daoToolsCalibratePwsFlux(const float *cal, const int32_t *mask, uint32_t pos, uint32_t nb, float *flux)
+{
+    float f = *flux;
+    for (uint32_t k = pos; k < pos + nb; k++)
+    {
+        if (mask[k] != -1)
+        {
+            f += cal[mask[k]];
+        }
+    }
+    *flux = f;
+}
+DAO_STRICT_FP_END
+
+/**
+ * @brief Calibrate an image of a pyramid by applying flatfield and background: cal[mask[k]]
+ * = in[k] * ff[k] - bg[k] over the mask (mask[k] != -1), and add the calibrated pixels to
+ * flux[0] (which is not reset: the caller does it if wanted)
+ *
+ * @param inShm raw image
+ * @param ffShm flat field
+ * @param bgShm background
+ * @param maskShm index in the calibrated image of each pixel, -1: not in it (int32)
+ * @param calShm output calibrated image
+ * @param fluxShm flux[0] += the calibrated pixels
+ * @return int_fast8_t
+ */
 int_fast8_t daoToolsShmCalibratePws(IMAGE* inShm, IMAGE* ffShm, IMAGE* bgShm, IMAGE* maskShm, IMAGE* calShm, IMAGE* fluxShm) {
     daoTrace("\n");
-    int k;
-    int inSize = inShm[0].md[0].size[0] * inShm[0].md[0].size[1];
+    uint32_t inSize = inShm[0].md[0].size[0] * inShm[0].md[0].size[1];
     calShm[0].md[0].cnt2 = inShm[0].md[0].cnt2;
-    if (inShm[0].md[0].atype == _DATATYPE_UINT8) {
-        for (k = 0; k < inSize; k++) {
-            if (maskShm[0].array.SI32[k] != -1) {
-                calShm[0].array.F[maskShm[0].array.SI32[k]] = ((float)inShm[0].array.UI8[k] * ffShm[0].array.F[k]) - bgShm[0].array.F[k];
-                fluxShm[0].array.F[0] += calShm[0].array.F[maskShm[0].array.SI32[k]];
-            }
-        }
-    }
-    else if (inShm[0].md[0].atype == _DATATYPE_INT8) {
-        for (k = 0; k < inSize; k++) {
-            if (maskShm[0].array.SI32[k] != -1) {
-                calShm[0].array.F[maskShm[0].array.SI32[k]] = ((float)inShm[0].array.SI8[k] * ffShm[0].array.F[k]) - bgShm[0].array.F[k];
-                fluxShm[0].array.F[0] += calShm[0].array.F[maskShm[0].array.SI32[k]];
-            }
-        }
-    }
-    else if (inShm[0].md[0].atype == _DATATYPE_UINT16) {
-        for (k = 0; k < inSize; k++) {
-            if (maskShm[0].array.SI32[k] != -1) {
-                calShm[0].array.F[maskShm[0].array.SI32[k]] = ((float)inShm[0].array.UI16[k] * ffShm[0].array.F[k]) - bgShm[0].array.F[k];
-                fluxShm[0].array.F[0] += calShm[0].array.F[maskShm[0].array.SI32[k]];
-            }
-        }
-    }
-    else if (inShm[0].md[0].atype == _DATATYPE_INT16) {
-        for (k = 0; k < inSize; k++) {
-            if (maskShm[0].array.SI32[k] != -1) {
-                calShm[0].array.F[maskShm[0].array.SI32[k]] = ((float)inShm[0].array.SI16[k] * ffShm[0].array.F[k]) - bgShm[0].array.F[k];
-                fluxShm[0].array.F[0] += calShm[0].array.F[maskShm[0].array.SI32[k]];
-            }
-        }
-    }
-    else if (inShm[0].md[0].atype == _DATATYPE_UINT32) {
-        for (k = 0; k < inSize; k++) {
-            if (maskShm[0].array.SI32[k] != -1) {
-                calShm[0].array.F[maskShm[0].array.SI32[k]] = ((float)inShm[0].array.SI32[k] * ffShm[0].array.F[k]) - bgShm[0].array.F[k];
-                fluxShm[0].array.F[0] += calShm[0].array.F[maskShm[0].array.SI32[k]];
-            }
-        }
-    }
-    else if (inShm[0].md[0].atype == _DATATYPE_INT32) {
-        for (k = 0; k < inSize; k++) {
-            if (maskShm[0].array.SI32[k] != -1) {
-                calShm[0].array.F[maskShm[0].array.SI32[k]] = ((float)inShm[0].array.UI32[k] * ffShm[0].array.F[k]) - bgShm[0].array.F[k];
-                fluxShm[0].array.F[0] += calShm[0].array.F[maskShm[0].array.SI32[k]];
-            }
-        }
-    }
-    else if (inShm[0].md[0].atype == _DATATYPE_UINT64) {
-        for (k = 0; k < inSize; k++) {
-            if (maskShm[0].array.SI32[k] != -1) {
-                calShm[0].array.F[maskShm[0].array.SI32[k]] = ((float)inShm[0].array.UI64[k] * ffShm[0].array.F[k]) - bgShm[0].array.F[k];
-                fluxShm[0].array.F[0] += calShm[0].array.F[maskShm[0].array.SI32[k]];
-            }
-        }
-    }
-    else if (inShm[0].md[0].atype == _DATATYPE_INT64) {
-        for (k = 0; k < inSize; k++) {
-            if (maskShm[0].array.SI32[k] != -1) {
-                calShm[0].array.F[maskShm[0].array.SI32[k]] = ((float)inShm[0].array.SI64[k] * ffShm[0].array.F[k]) - bgShm[0].array.F[k];
-                fluxShm[0].array.F[0] += calShm[0].array.F[maskShm[0].array.SI32[k]];
-            }
-        }
-    }
-    else if (inShm[0].md[0].atype == _DATATYPE_FLOAT) {
-        for (k = 0; k < inSize; k++) {
-            if (maskShm[0].array.SI32[k] != -1) {
-                calShm[0].array.F[maskShm[0].array.SI32[k]] = ((float)inShm[0].array.F[k] * ffShm[0].array.F[k]) - bgShm[0].array.F[k];
-                fluxShm[0].array.F[0] += calShm[0].array.F[maskShm[0].array.SI32[k]];
-            }
-        }
-    }
-    else if (inShm[0].md[0].atype == _DATATYPE_DOUBLE) {
-        for (k = 0; k < inSize; k++) {
-            if (maskShm[0].array.SI32[k] != -1) {
-                calShm[0].array.F[maskShm[0].array.SI32[k]] = ((float)inShm[0].array.D[k] * ffShm[0].array.F[k]) - bgShm[0].array.F[k];
-                fluxShm[0].array.F[0] += calShm[0].array.F[maskShm[0].array.SI32[k]];
-            }
-        }
-    }
+    daoToolsCalibratePwsRange(inShm[0].array.V, inShm[0].md[0].atype, ffShm[0].array.F, bgShm[0].array.F,
+                              maskShm[0].array.SI32, calShm[0].array.F, 0, inSize);
+    daoToolsCalibratePwsFlux(calShm[0].array.F, maskShm[0].array.SI32, 0, inSize, &fluxShm[0].array.F[0]);
     daoShmSetDataPartFinalize(&calShm[0]);
 
     return DAO_SUCCESS;
@@ -1179,6 +1750,56 @@ int_fast8_t daoToolsModalGainFit(const float* pol, int nbModes, int nbFrames, in
  *
  * @return DAO_SUCCESS on success
  */
+/* One subaperture of daoCentroidSpots (the same computation, in the same order) */
+static inline void daoCentroidSpot(const float *image, int imageSize, const float *ref, int boxSize, int nSuba,
+                                   float threshold, float minFlux, float *cent, int s)
+{
+    const float rx = ref[s];
+    const float ry = ref[nSuba + s];
+    float xNumerator = 0.0f;
+    float yNumerator = 0.0f;
+    float denominator = 0.0f;
+    float flux = 0.0f;
+    float pixel;
+    int x, y;
+
+    /* Compute subaperture bounds around reference position */
+    int x1 = (unsigned int)roundf(rx) - boxSize / 2;
+    int x2 = (unsigned int)roundf(rx) + boxSize / 2;
+    int y1 = (unsigned int)roundf(ry) - boxSize / 2;
+    int y2 = (unsigned int)roundf(ry) + boxSize / 2;
+
+    /* Accumulate pixel intensities and first moments */
+    for (x = x1; x <= x2; x++) {
+        for (y = y1; y <= y2; y++) {
+            pixel = (float)image[y * imageSize + x];
+            flux += pixel;
+
+            /* Apply absolute threshold */
+            if (pixel < threshold) {
+                pixel = 0.0f;
+            }
+
+            denominator += pixel;
+            xNumerator += pixel * (float)x;
+            yNumerator += pixel * (float)y;
+        }
+    }
+
+    /* Relative centroid, if the subaperture has light enough */
+    if (denominator != 0.0f && !(minFlux > 0.0f && flux < minFlux)) {
+        cent[s] = xNumerator / denominator - rx;
+        cent[nSuba + s] = yNumerator / denominator - ry;
+    }
+    else {
+        cent[s] = 0.0f;
+        cent[nSuba + s] = 0.0f;
+    }
+
+    /* Store flux */
+    cent[2 * nSuba + s] = flux;
+}
+
 int_fast8_t daoCentroidSpots(float* image,
     int imageSize,
     float* ref,
@@ -1189,75 +1810,159 @@ int_fast8_t daoCentroidSpots(float* image,
     float* cent) {
     daoTrace("\n");
 
-    /* Loop indices and subaperture bounds */
-    int x, y;
-    int x1, x2, y1, y2;
-
-    /* Accumulators for center-of-mass computation */
-    float xNumerator;
-    float yNumerator;
-    float denominator;
-    float flux;
-    float pixel;
-
-    /* Reference arrays (SoA layout) */
-    float* refX = ref;
-    float* refY = ref + nSuba;
-
-    /* Output centroid arrays (SoA layout) */
-    float* cxOut = cent;
-    float* cyOut = cent + nSuba;
-    float* denOut = cent + 2 * nSuba;
-
     /* Iterate over all subapertures */
     for (int s = 0; s < nSuba; ++s) {
-        const float rx = refX[s];
-        const float ry = refY[s];
-
-        /* Reset accumulators */
-        xNumerator = 0.0f;
-        yNumerator = 0.0f;
-        denominator = 0.0f;
-        flux = 0.0f;
-
-        /* Compute subaperture bounds around reference position */
-        x1 = (unsigned int)roundf(rx) - boxSize / 2;
-        x2 = (unsigned int)roundf(rx) + boxSize / 2;
-        y1 = (unsigned int)roundf(ry) - boxSize / 2;
-        y2 = (unsigned int)roundf(ry) + boxSize / 2;
-
-        /* Accumulate pixel intensities and first moments */
-        for (x = x1; x <= x2; x++) {
-            for (y = y1; y <= y2; y++) {
-                pixel = (float)image[y * imageSize + x];
-                flux += pixel;
-
-                /* Apply absolute threshold */
-                if (pixel < threshold) {
-                    pixel = 0.0f;
-                }
-
-                denominator += pixel;
-                xNumerator += pixel * (float)x;
-                yNumerator += pixel * (float)y;
-            }
-        }
-
-        /* Relative centroid, if the subaperture has light enough */
-        if (denominator != 0.0f && !(minFlux > 0.0f && flux < minFlux)) {
-            cxOut[s] = xNumerator / denominator - rx;
-            cyOut[s] = yNumerator / denominator - ry;
-        }
-        else {
-            cxOut[s] = 0.0f;
-            cyOut[s] = 0.0f;
-        }
-
-        /* Store flux */
-        denOut[s] = flux;
+        daoCentroidSpot(image, imageSize, ref, boxSize, nSuba, threshold, minFlux, cent, s);
     }
 
     return DAO_SUCCESS;
+}
+
+/**
+ * @brief daoCentroidSpots for the subapertures of list only (n of them): the others
+ * are left as they are. To compute a frame in parts (daoToolsPartSubaPlan).
+ */
+int_fast8_t daoCentroidSpotsList(const float *image, int imageSize, const float *ref, int boxSize, int nSuba,
+                                 float threshold, float minFlux, float *cent, const int *list, int n)
+{
+    for (int i = 0; i < n; i++) {
+        daoCentroidSpot(image, imageSize, ref, boxSize, nSuba, threshold, minFlux, cent, list[i]);
+    }
+    return DAO_SUCCESS;
+}
+
+/* ----------------------------------------------------------------------
+ * Subapertures computed in parts (see daoTools.h)
+ * ---------------------------------------------------------------------- */
+
+/* The packet of element i (the last one starting at or before it) */
+static uint32_t daoToolsPartOf(IMAGE *in, uint32_t count, uint64_t i)
+{
+    uint32_t lo = 0, hi = count;      /* partStart[lo] <= i < partStart[hi] */
+    while (hi - lo > 1)
+    {
+        uint32_t mid = (lo + hi) / 2;
+        if (in->md[0].partStart[mid] <= i)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    while (lo + 1 < count && in->md[0].partStart[lo + 1] == in->md[0].partStart[lo] && in->md[0].partStart[lo] <= i)
+        lo++;                          /* skip empty ids */
+    return lo;
+}
+
+int daoToolsPartSubaPlanInit(daoToolsPartSubaPlan *p, IMAGE *in, const uint64_t *lastPixel, int nSuba,
+                             int nComp)
+{
+    uint32_t count = in->md[0].partCount;
+    int s, g, k;
+
+    memset(p, 0, sizeof(*p));
+    if (count == 0 || nSuba <= 0 || nComp <= 0)
+    {
+        return DAO_NOTREADY;
+    }
+    p->nSuba = nSuba;
+    p->nComp = nComp;
+    p->nIn = count;
+    uint32_t *ready = malloc(sizeof(uint32_t) * nSuba);
+    for (s = 0; s < nSuba; s++)
+    {
+        ready[s] = lastPixel[s] >= in->md[0].partStart[count] ? count - 1 : daoToolsPartOf(in, count, lastPixel[s]);
+    }
+
+    /* subapertures by input packet */
+    p->subaStart = calloc(count + 1, sizeof(uint32_t));
+    p->suba = malloc(sizeof(int) * nSuba);
+    for (s = 0; s < nSuba; s++)
+        p->subaStart[ready[s] + 1]++;
+    for (k = 0; k < (int)count; k++)
+        p->subaStart[k + 1] += p->subaStart[k];
+    uint32_t *fill = malloc(sizeof(uint32_t) * count);
+    memcpy(fill, p->subaStart, sizeof(uint32_t) * count);
+    for (s = 0; s < nSuba; s++)
+        p->suba[fill[ready[s]]++] = s;
+
+    /* output groups: runs of subapertures (in index order) ready with the same packet;
+       nComp output packets per group, so at most DAO_PART_MAX / nComp groups: fixed
+       size groups beyond, each announced with its last subaperture */
+    int maxGroups = DAO_PART_MAX / nComp;
+    int runs = 1;
+    for (s = 1; s < nSuba; s++)
+        runs += ready[s] != ready[s - 1];
+    p->groupFirst = malloc(sizeof(int) * ((runs < maxGroups ? runs : maxGroups) + 1));
+    p->nGroups = 0;
+    if (runs <= maxGroups)
+    {
+        for (s = 0; s < nSuba; s++)
+            if (s == 0 || ready[s] != ready[s - 1])
+                p->groupFirst[p->nGroups++] = s;
+    }
+    else
+    {
+        int size = (nSuba + maxGroups - 1) / maxGroups;
+        for (s = 0; s < nSuba; s += size)
+            p->groupFirst[p->nGroups++] = s;
+    }
+    p->groupFirst[p->nGroups] = nSuba;
+
+    /* groups by the input packet that completes them (their last ready one) */
+    uint32_t *gReady = malloc(sizeof(uint32_t) * p->nGroups);
+    for (g = 0; g < p->nGroups; g++)
+    {
+        gReady[g] = 0;
+        for (s = p->groupFirst[g]; s < p->groupFirst[g + 1]; s++)
+            if (ready[s] > gReady[g])
+                gReady[g] = ready[s];
+    }
+    p->groupStart = calloc(count + 1, sizeof(uint32_t));
+    p->group = malloc(sizeof(int) * p->nGroups);
+    for (g = 0; g < p->nGroups; g++)
+        p->groupStart[gReady[g] + 1]++;
+    for (k = 0; k < (int)count; k++)
+        p->groupStart[k + 1] += p->groupStart[k];
+    memcpy(fill, p->groupStart, sizeof(uint32_t) * count);
+    for (g = 0; g < p->nGroups; g++)
+        p->group[fill[gReady[g]]++] = g;
+
+    free(gReady);
+    free(fill);
+    free(ready);
+    return DAO_SUCCESS;
+}
+
+void daoToolsPartSubaPlanFree(daoToolsPartSubaPlan *p)
+{
+    free(p->subaStart);
+    free(p->suba);
+    free(p->groupFirst);
+    free(p->groupStart);
+    free(p->group);
+    memset(p, 0, sizeof(*p));
+}
+
+int daoToolsPartSubaLayout(const daoToolsPartSubaPlan *p, IMAGE *out)
+{
+    uint32_t n = (uint32_t)(p->nGroups * p->nComp);
+    uint32_t *start = malloc(sizeof(uint32_t) * (n + 1));
+    int g, c;
+
+    /* packet c * nGroups + g: component c of group g, [c * nSuba + first, c * nSuba + last) */
+    for (c = 0; c < p->nComp; c++)
+        for (g = 0; g < p->nGroups; g++)
+            start[c * p->nGroups + g] = (uint32_t)(c * p->nSuba + p->groupFirst[g]);
+    start[n] = (uint32_t)(p->nComp * p->nSuba);
+    int r = daoShmSetPartLayout(out, start, n);
+    free(start);
+    return r;
+}
+
+void daoToolsPartSubaAnnounce(const daoToolsPartSubaPlan *p, IMAGE *out, uint32_t inPacket, uint64_t frame)
+{
+    for (uint32_t i = p->groupStart[inPacket]; i < p->groupStart[inPacket + 1]; i++)
+        for (int c = 0; c < p->nComp; c++)
+            daoShmAnnouncePart(out, (uint16_t)(c * p->nGroups + p->group[i]), frame);
 }
 
 /**
@@ -1306,7 +2011,7 @@ int_fast8_t daoCentroidSpots(float* image,
  * @return DAO_SUCCESS on success
  */
 DAO_STRICT_FP_BEGIN
-int_fast8_t daoCentroidSpotsRelative(float* image,
+static int_fast8_t daoCentroidSpotsRelative_impl(float* image,
     int imageSizeX,
     int imageSizeY,
     float* ref,
@@ -1314,7 +2019,8 @@ int_fast8_t daoCentroidSpotsRelative(float* image,
     int nSuba,
     float threshold,
     float minFlux,
-    float* cent) {
+    float* cent, const int *list_, int nList_)
+{
     daoTrace("\n");
     (void)imageSizeY; /* kept for signature symmetry with the other centroiders; box rows never cross imageSizeY */
     int x, y, x1, x2, y1, y2;
@@ -1333,7 +2039,8 @@ int_fast8_t daoCentroidSpotsRelative(float* image,
     float* fluxOut = cent + 2 * nSuba;
     float* wOut = cent + 3 * nSuba;
 
-    for (int s = 0; s < nSuba; ++s) {
+    for (int i_ = 0; i_ < (list_ ? nList_ : nSuba); ++i_) {
+        const int s = list_ ? list_[i_] : i_;
         const float rx = refX[s];
         const float ry = refY[s];
 
@@ -1408,6 +2115,34 @@ int_fast8_t daoCentroidSpotsRelative(float* image,
     return DAO_SUCCESS;
 }
 
+int_fast8_t daoCentroidSpotsRelative(float* image,
+    int imageSizeX,
+    int imageSizeY,
+    float* ref,
+    int boxSize,
+    int nSuba,
+    float threshold,
+    float minFlux,
+    float* cent)
+{
+    return daoCentroidSpotsRelative_impl(image, imageSizeX, imageSizeY, ref, boxSize, nSuba, threshold, minFlux, cent, NULL, 0);
+}
+
+/* daoCentroidSpotsRelative for the subapertures of list only (n of them): the others are left as they are */
+int_fast8_t daoCentroidSpotsRelativeList(float* image,
+    int imageSizeX,
+    int imageSizeY,
+    float* ref,
+    int boxSize,
+    int nSuba,
+    float threshold,
+    float minFlux,
+    float* cent, const int *list, int n)
+{
+    return daoCentroidSpotsRelative_impl(image, imageSizeX, imageSizeY, ref, boxSize, nSuba, threshold, minFlux, cent, list, n);
+}
+
+
 /**
  * @brief daoCentroidSpotsRelative, faster: same arguments, same outputs, bit for bit.
  *
@@ -1435,7 +2170,7 @@ int_fast8_t daoCentroidSpotsRelative(float* image,
 #define DAO_CENTROID_LANES 4
 #endif
 #define DAO_CENTROID_MAX_BOX 32
-int_fast8_t daoCentroidSpotsRelativeFast(float* image,
+static int_fast8_t daoCentroidSpotsRelativeFast_impl(float* image,
     int imageSizeX,
     int imageSizeY,
     float* ref,
@@ -1443,13 +2178,16 @@ int_fast8_t daoCentroidSpotsRelativeFast(float* image,
     int nSuba,
     float threshold,
     float minFlux,
-    float* cent) {
+    float* cent, const int *list_, int nList_)
+{
     daoTrace("\n");
     enum { NL = DAO_CENTROID_LANES };
     const int span = 2 * (boxSize / 2);   /* x2 - x1, as daoCentroidSpotsRelative: box of span + 1 px */
     const int w = span + 1;
     if (w > DAO_CENTROID_MAX_BOX)
-        return daoCentroidSpotsRelative(image, imageSizeX, imageSizeY, ref, boxSize, nSuba, threshold, minFlux, cent);
+        return list_ ? daoCentroidSpotsRelativeList(image, imageSizeX, imageSizeY, ref, boxSize, nSuba, threshold,
+                                                    minFlux, cent, list_, nList_)
+                     : daoCentroidSpotsRelative(image, imageSizeX, imageSizeY, ref, boxSize, nSuba, threshold, minFlux, cent);
 
     const float* refX = ref;
     const float* refY = ref + nSuba;
@@ -1461,8 +2199,11 @@ int_fast8_t daoCentroidSpotsRelativeFast(float* image,
     /* the boxes of one group, [x offset][y offset][lane] (x outer, y inner: the order of the sums) */
     float tile[DAO_CENTROID_MAX_BOX * DAO_CENTROID_MAX_BOX][NL] __attribute__((aligned(64)));
 
-    for (int s0 = 0; s0 < nSuba; s0 += NL) {
-        const int nl = (nSuba - s0 < NL) ? nSuba - s0 : NL;
+    /* the subapertures to compute: list_, or all of them; a lane computes one, alone */
+    const int total = list_ ? nList_ : nSuba;
+#define SIDX(i_) (list_ ? list_[(i_)] : (i_))
+    for (int s0 = 0; s0 < total; s0 += NL) {
+        const int nl = (total - s0 < NL) ? total - s0 : NL;
         float rx[NL], ry[NL], localMax[NL], relativeThreshold[NL], xf[NL], yf[NL];
         float xNumerator[NL], yNumerator[NL], denominator[NL], flux[NL];
         int x1[NL], y1[NL];
@@ -1470,7 +2211,7 @@ int_fast8_t daoCentroidSpotsRelativeFast(float* image,
         /* Lanes past the last subaperture repeat the last one (valid memory,
          * results not stored). Bounds computed as in daoCentroidSpotsRelative. */
         for (int l = 0; l < NL; l++) {
-            const int s = s0 + (l < nl ? l : nl - 1);
+            const int s = SIDX(s0 + (l < nl ? l : nl - 1));
             rx[l] = refX[s];
             ry[l] = refY[s];
             x1[l] = (unsigned int)roundf(rx[l]) - boxSize / 2;
@@ -1556,7 +2297,7 @@ int_fast8_t daoCentroidSpotsRelativeFast(float* image,
 #endif
 
         for (int l = 0; l < nl; l++) {
-            const int s = s0 + l;
+            const int s = SIDX(s0 + l);
             if (denominator[l] != 0.0f && !(minFlux > 0.0f && flux[l] < minFlux)) {
                 cxOut[s] = xNumerator[l] / denominator[l] - rx[l];
                 cyOut[s] = yNumerator[l] / denominator[l] - ry[l];
@@ -1570,8 +2311,37 @@ int_fast8_t daoCentroidSpotsRelativeFast(float* image,
         }
     }
 
+#undef SIDX
     return DAO_SUCCESS;
 }
+
+int_fast8_t daoCentroidSpotsRelativeFast(float* image,
+    int imageSizeX,
+    int imageSizeY,
+    float* ref,
+    int boxSize,
+    int nSuba,
+    float threshold,
+    float minFlux,
+    float* cent)
+{
+    return daoCentroidSpotsRelativeFast_impl(image, imageSizeX, imageSizeY, ref, boxSize, nSuba, threshold, minFlux, cent, NULL, 0);
+}
+
+/* daoCentroidSpotsRelativeFast for the subapertures of list only (n of them): the others are left as they are */
+int_fast8_t daoCentroidSpotsRelativeFastList(float* image,
+    int imageSizeX,
+    int imageSizeY,
+    float* ref,
+    int boxSize,
+    int nSuba,
+    float threshold,
+    float minFlux,
+    float* cent, const int *list, int n)
+{
+    return daoCentroidSpotsRelativeFast_impl(image, imageSizeX, imageSizeY, ref, boxSize, nSuba, threshold, minFlux, cent, list, n);
+}
+
 DAO_STRICT_FP_END
 
 /**
@@ -1619,7 +2389,7 @@ DAO_STRICT_FP_END
  *
  * @return DAO_SUCCESS on success
  */
-int_fast8_t daoCentroidSpotsRelativeRef(float* image,
+static int_fast8_t daoCentroidSpotsRelativeRef_impl(float* image,
     int imageSizeX,
     int imageSizeY,
     float* subApCentre,
@@ -1628,7 +2398,8 @@ int_fast8_t daoCentroidSpotsRelativeRef(float* image,
     int nSuba,
     float threshold,
     float minFlux,
-    float* cent) {
+    float* cent, const int *list_, int nList_)
+{
     daoTrace("\n");
     (void)imageSizeY; /* kept for signature symmetry with the other centroiders; box rows never cross imageSizeY */
     int x, y, x1, x2, y1, y2;
@@ -1650,7 +2421,8 @@ int_fast8_t daoCentroidSpotsRelativeRef(float* image,
     float* fluxOut = cent + 2 * nSuba;
     float* wOut = cent + 3 * nSuba;
 
-    for (int s = 0; s < nSuba; ++s) {
+    for (int i_ = 0; i_ < (list_ ? nList_ : nSuba); ++i_) {
+        const int s = list_ ? list_[i_] : i_;
         const float cx = centreX[s];
         const float cy = centreY[s];
 
@@ -1724,6 +2496,36 @@ int_fast8_t daoCentroidSpotsRelativeRef(float* image,
 
     return DAO_SUCCESS;
 }
+
+int_fast8_t daoCentroidSpotsRelativeRef(float* image,
+    int imageSizeX,
+    int imageSizeY,
+    float* subApCentre,
+    float* ref,
+    int boxSize,
+    int nSuba,
+    float threshold,
+    float minFlux,
+    float* cent)
+{
+    return daoCentroidSpotsRelativeRef_impl(image, imageSizeX, imageSizeY, subApCentre, ref, boxSize, nSuba, threshold, minFlux, cent, NULL, 0);
+}
+
+/* daoCentroidSpotsRelativeRef for the subapertures of list only (n of them): the others are left as they are */
+int_fast8_t daoCentroidSpotsRelativeRefList(float* image,
+    int imageSizeX,
+    int imageSizeY,
+    float* subApCentre,
+    float* ref,
+    int boxSize,
+    int nSuba,
+    float threshold,
+    float minFlux,
+    float* cent, const int *list, int n)
+{
+    return daoCentroidSpotsRelativeRef_impl(image, imageSizeX, imageSizeY, subApCentre, ref, boxSize, nSuba, threshold, minFlux, cent, list, n);
+}
+
 
 /* Coarse-search grid spacing used by daoCentroidSpotsCorrelation's
  * coarse-to-fine peak search (see below). Only used internally -- not part
@@ -1852,7 +2654,7 @@ static float daoCentroidCorrSum(const float* image, int imageSizeX,
  *
  * @return DAO_SUCCESS on success, DAO_ERROR if searchRange is out of range
  */
-int_fast8_t daoCentroidSpotsCorrelation(float* image,
+static int_fast8_t daoCentroidSpotsCorrelation_impl(float* image,
     int imageSizeX,
     int imageSizeY,
     float* ref,
@@ -1862,7 +2664,8 @@ int_fast8_t daoCentroidSpotsCorrelation(float* image,
     int searchRange,
     float threshold,
     float minFlux,
-    float* cent) {
+    float* cent, const int *list_, int nList_)
+{
     daoTrace("\n");
     (void)imageSizeY; /* kept for signature symmetry with the other centroiders; box rows never cross imageSizeY */
 
@@ -1883,7 +2686,8 @@ int_fast8_t daoCentroidSpotsCorrelation(float* image,
     float* cyOut   = cent + nSuba;
     float* fluxOut = cent + 2 * nSuba;
 
-    for (int s = 0; s < nSuba; ++s) {
+    for (int i_ = 0; i_ < (list_ ? nList_ : nSuba); ++i_) {
+        const int s = list_ ? list_[i_] : i_;
         const int x0 = (int)roundf(refX[s]) - boxSize / 2;
         const int y0 = (int)roundf(refY[s]) - boxSize / 2;
         const float* subRef = refImage + (size_t)s * boxSize * boxSize;
@@ -1996,6 +2800,38 @@ int_fast8_t daoCentroidSpotsCorrelation(float* image,
 
     return DAO_SUCCESS;
 }
+
+int_fast8_t daoCentroidSpotsCorrelation(float* image,
+    int imageSizeX,
+    int imageSizeY,
+    float* ref,
+    float* refImage,
+    int boxSize,
+    int nSuba,
+    int searchRange,
+    float threshold,
+    float minFlux,
+    float* cent)
+{
+    return daoCentroidSpotsCorrelation_impl(image, imageSizeX, imageSizeY, ref, refImage, boxSize, nSuba, searchRange, threshold, minFlux, cent, NULL, 0);
+}
+
+/* daoCentroidSpotsCorrelation for the subapertures of list only (n of them): the others are left as they are */
+int_fast8_t daoCentroidSpotsCorrelationList(float* image,
+    int imageSizeX,
+    int imageSizeY,
+    float* ref,
+    float* refImage,
+    int boxSize,
+    int nSuba,
+    int searchRange,
+    float threshold,
+    float minFlux,
+    float* cent, const int *list, int n)
+{
+    return daoCentroidSpotsCorrelation_impl(image, imageSizeX, imageSizeY, ref, refImage, boxSize, nSuba, searchRange, threshold, minFlux, cent, list, n);
+}
+
 
 /**
  * @brief Blend a centroid-aligned observed window into a persisted reference
@@ -2153,31 +2989,57 @@ void daoCentroidSpotsUpdateReferenceDouble(const double* image, int imageSizeX, 
  *
  * @return DAO_SUCCESS on success.
  */
+void daoCentroidPwsDiff(const float *im, const int *pixId, const int *pixIdMap, int imSize, int pupSize,
+                        const int *list, int n, float *d)
+{
+    const int total = list ? n : pupSize;
+    for (int i = 0; i < total; i++) {
+        const int id = list ? list[i] : i;
+        if (pixId[id] == -1)
+            continue;
+        const float q1 = im[pixIdMap[id]];
+        const float q2 = im[pixIdMap[id] + imSize];
+        const float q3 = im[pixIdMap[id] + imSize * 2 * imSize];
+        const float q4 = im[pixIdMap[id] + imSize * 2 * imSize + imSize];
+        d[id] = q1 + q3 - q2 - q4;
+        d[pupSize + id] = q1 + q2 - q3 - q4;
+    }
+}
+
+void daoCentroidPwsSlopes(const float *d, const int *pixId, int pupSize, const float *flux, int nbPix,
+                          const float *slopesRef, float *slopes)
+{
+    const float avg = *flux / (4 * nbPix);
+    if (!(*flux > 0))
+        return;                                     /* no light: the slopes are left as they are */
+    for (int id = 0; id < pupSize; id++) {
+        if (pixId[id] != -1) {
+            slopes[pixId[id]] = d[id] / avg - slopesRef[pixId[id]];
+            slopes[pixId[id] + nbPix] = d[pupSize + id] / avg - slopesRef[pixId[id] + nbPix];
+        }
+    }
+}
+
 int_fast8_t daoCentroidPws(float* im, float* slopes,
     float* slopesRef, int* wfsPixId, int* wfsPixIdMap,
     float* flux, int nbPix,
     int imSize, int pupSize) {
     daoTrace("\n");
-    float q1, q2, q3, q4;
-    // Get our global thread ID
-    int id = 0;
-    float avg = *flux / (4 * nbPix);
-    daoDebug("avg = %.3f\n", avg);
-    // do the comutation only if there is flux
-    for (id = 0; id < pupSize; id++) {
-        if (*flux > 0) {
-            if (wfsPixId[id] != -1) {
-                //daoInfo("id=%d, pixid[id]=%d, pixIdMap[id]=%d\n", id, wfsPixId[id], wfsPixIdMap[id]);
-                q1 = im[wfsPixIdMap[id]];
-                q2 = im[wfsPixIdMap[id] + imSize];
-                q3 = im[wfsPixIdMap[id] + imSize * 2 * imSize];
-                q4 = im[wfsPixIdMap[id] + imSize * 2 * imSize + imSize];
-                daoInfo("%f,%f,%f,%f\n", q1, q2, q3, q4);
-                slopes[wfsPixId[id]] = (q1 + q3 - q2 - q4) / avg - slopesRef[wfsPixId[id]];
-                slopes[wfsPixId[id] + nbPix] = (q1 + q2 - q3 - q4) / avg - slopesRef[wfsPixId[id] + nbPix];
-            }
-        }
+    /* the two steps of the packet by packet version: the differences of the quadrants,
+     * then the slopes from them (the same values, bit for bit) */
+    static float *d = NULL;
+    static int dSize = 0;
+    if (2 * pupSize > dSize) {
+        float *t = realloc(d, sizeof(float) * 2 * pupSize);
+        if (!t)
+            return DAO_ERROR;
+        d = t;
+        dSize = 2 * pupSize;
     }
+    daoDebug("avg = %.3f\n", *flux / (4 * nbPix));
+    if (*flux > 0)
+        daoCentroidPwsDiff(im, wfsPixId, wfsPixIdMap, imSize, pupSize, NULL, 0, d);
+    daoCentroidPwsSlopes(d, wfsPixId, pupSize, flux, nbPix, slopesRef, slopes);
 
     return DAO_SUCCESS;
 }
@@ -2412,137 +3274,19 @@ int_fast8_t daoToolsShmSubstractExtract(IMAGE *inAShm,
 
     outShm[0].md[0].cnt2 = inAShm[0].md[0].cnt2;
 
-    switch (inAShm[0].md[0].atype)
+    if (daoToolsTypeSize(inAShm[0].md[0].atype) == 0 || inAShm[0].md[0].atype == _DATATYPE_COMPLEX_FLOAT
+        || inAShm[0].md[0].atype == _DATATYPE_COMPLEX_DOUBLE)
     {
-        case _DATATYPE_UINT8:
-            for (k = 0; k < inSize; k++)
-            {
-                if (maskShm[0].array.UI32[k] == 1)
-                {
-                    outShm[0].array.UI8[cnt] = inAShm[0].array.UI8[k] - inBShm[0].array.UI8[k];
-                    cnt++;
-                }
-            }
-            break;
-
-        case _DATATYPE_INT8:
-            for (k = 0; k < inSize; k++)
-            {
-                if (maskShm[0].array.UI32[k] == 1)
-                {
-                    outShm[0].array.SI8[cnt] = inAShm[0].array.SI8[k] - inBShm[0].array.SI8[k];
-                    cnt++;
-                }
-            }
-            break;
-
-        case _DATATYPE_UINT16:
-            for (k = 0; k < inSize; k++)
-            {
-                if (maskShm[0].array.UI32[k] == 1)
-                {
-                    outShm[0].array.UI16[cnt] = inAShm[0].array.UI16[k] - inBShm[0].array.UI16[k];
-                    cnt++;
-                }
-            }
-            break;
-
-        case _DATATYPE_INT16:
-            for (k = 0; k < inSize; k++)
-            {
-                if (maskShm[0].array.UI32[k] == 1)
-                {
-                    outShm[0].array.SI16[cnt] = inAShm[0].array.SI16[k] - inBShm[0].array.SI16[k];
-                    cnt++;
-                }
-            }
-        break;
-
-        case _DATATYPE_UINT32:
-            for (k = 0; k < inSize; k++)
-            {
-                if (maskShm[0].array.UI32[k] == 1)
-                {
-                    outShm[0].array.UI32[cnt] = inAShm[0].array.UI32[k] - inBShm[0].array.UI32[k];
-                    cnt++;
-                }
-            }
-            break;
-
-        case _DATATYPE_INT32:
-            for (k = 0; k < inSize; k++)
-            {
-                if (maskShm[0].array.UI32[k] == 1)
-                {
-                    outShm[0].array.SI32[cnt] = inAShm[0].array.SI32[k] - inBShm[0].array.SI32[k];
-                    cnt++;
-                }
-            }
-            break;
-
-        case _DATATYPE_UINT64:
-            for (k = 0; k < inSize; k++)
-                {
-                    if (maskShm[0].array.UI32[k] == 1)
-                    {
-                        outShm[0].array.UI64[cnt] = inAShm[0].array.UI64[k] - inBShm[0].array.UI64[k];
-                        cnt++;
-                    }
-            }
-            break;
-
-        case _DATATYPE_INT64:
-            for (k = 0; k < inSize; k++)
-            {
-                if (maskShm[0].array.UI32[k] == 1)
-                {
-                    outShm[0].array.SI64[cnt] = inAShm[0].array.SI64[k] - inBShm[0].array.SI64[k];
-                    cnt++;
-                }
-            }
-            break;
-
-        case _DATATYPE_FLOAT:
-            for (k = 0; k < inSize; k++)
-            {
-                if (maskShm[0].array.UI32[k] == 1)
-                    {
-                        if (normalize !=0)
-                        {
-                            outShm[0].array.F[cnt] = (inAShm[0].array.F[k] - inBShm[0].array.F[k]) / normShm[0].array.F[0];
-                        }
-                        else
-                        {
-                            outShm[0].array.F[cnt] = inAShm[0].array.F[k] - inBShm[0].array.F[k];
-                        }
-                        cnt++;
-                    }
-                }
-            break;
-
-        case _DATATYPE_DOUBLE:
-            for (k = 0; k < inSize; k++)
-            {
-                if (maskShm[0].array.UI32[k] == 1)
-                {
-                    if (normalize !=0)
-                    {
-                        outShm[0].array.D[cnt] = (inAShm[0].array.D[k] - inBShm[0].array.D[k]) / normShm[0].array.D[0];
-                    }
-                    else
-                    {
-                        outShm[0].array.D[cnt] = inAShm[0].array.D[k] - inBShm[0].array.D[k];
-                    }
-                    cnt++;
-                }
-            }
-            break;
-
-        default:
-            daoError("unsupported datatype %d\n", inAShm[0].md[0].atype);
-            return DAO_ERROR;
+        daoError("unsupported datatype %d\n", inAShm[0].md[0].atype);
+        return DAO_ERROR;
     }
-
+    // the code of the packet by packet version (daoToolsSubstractExtractRange), on the
+    // whole frame: both give the same values, bit for bit
+    (void)k;
+    cnt = (int)daoToolsSubstractExtractRange(inAShm[0].array.V, inBShm[0].array.V, inAShm[0].md[0].atype,
+                                             maskShm[0].array.UI32, outShm[0].array.V, 0, (uint32_t)inSize,
+                                             0, normalize, normShm ? normShm[0].array.V : NULL);
+    (void)cnt;
     return DAO_SUCCESS;
 }
 
@@ -4155,32 +4899,33 @@ void daoRtSetup(int rt_priority)
 /* daoCalIntensityNorm / daoCalIntensity, one frame (see daoTools.h). The code of the
  * apps, moved here so that daoCpuPipeline gives the same results, bit for bit. */
 
-/* Gather the raw pixels listed in lut[] into a contiguous float buffer; the data-type
- * switch is hoisted out of the per-pixel loop so each branch is a tight gather. */
-#define DAO_GATHER_RAW(MEMBER)                                  \
+/* Gather the raw pixels lut[k0 .. k1-1] of a frame of type rawType into dst[k0 .. k1-1] (float);
+ * the data-type switch is hoisted out of the per-pixel loop so each branch is a tight gather. */
+#define DAO_GATHER_RAW(T)                                       \
     do {                                                        \
-        for (int k = 0; k < n; k++)                             \
+        const T *r = (const T *)raw;                            \
+        for (int k = k0; k < k1; k++)                           \
         {                                                       \
-            dst[k] = (float)raw->array.MEMBER[lut[k]];          \
+            dst[k] = (float)r[lut[k]];                          \
         }                                                       \
     } while (0)
 
-static void daoCalGatherRaw(float *dst, const IMAGE *raw, const int *lut, int n)
+static void daoCalGatherRaw(float *dst, const void *raw, int rawType, const int *lut, int k0, int k1)
 {
-    switch (raw->md[0].atype)
+    switch (rawType)
     {
-        case _DATATYPE_UINT16: DAO_GATHER_RAW(UI16); break;
-        case _DATATYPE_FLOAT:  DAO_GATHER_RAW(F);    break;
-        case _DATATYPE_INT16:  DAO_GATHER_RAW(SI16); break;
-        case _DATATYPE_UINT8:  DAO_GATHER_RAW(UI8);  break;
-        case _DATATYPE_INT8:   DAO_GATHER_RAW(SI8);  break;
-        case _DATATYPE_UINT32: DAO_GATHER_RAW(UI32); break;
-        case _DATATYPE_INT32:  DAO_GATHER_RAW(SI32); break;
-        case _DATATYPE_UINT64: DAO_GATHER_RAW(UI64); break;
-        case _DATATYPE_INT64:  DAO_GATHER_RAW(SI64); break;
-        case _DATATYPE_DOUBLE: DAO_GATHER_RAW(D);    break;
+        case _DATATYPE_UINT16: DAO_GATHER_RAW(uint16_t); break;
+        case _DATATYPE_FLOAT:  DAO_GATHER_RAW(float);    break;
+        case _DATATYPE_INT16:  DAO_GATHER_RAW(int16_t);  break;
+        case _DATATYPE_UINT8:  DAO_GATHER_RAW(uint8_t);  break;
+        case _DATATYPE_INT8:   DAO_GATHER_RAW(int8_t);   break;
+        case _DATATYPE_UINT32: DAO_GATHER_RAW(uint32_t); break;
+        case _DATATYPE_INT32:  DAO_GATHER_RAW(int32_t);  break;
+        case _DATATYPE_UINT64: DAO_GATHER_RAW(uint64_t); break;
+        case _DATATYPE_INT64:  DAO_GATHER_RAW(int64_t);  break;
+        case _DATATYPE_DOUBLE: DAO_GATHER_RAW(double);   break;
         default:
-            for (int k = 0; k < n; k++)
+            for (int k = k0; k < k1; k++)
             {
                 dst[k] = 0.0f;
             }
@@ -4189,6 +4934,66 @@ static void daoCalGatherRaw(float *dst, const IMAGE *raw, const int *lut, int n)
 }
 
 #undef DAO_GATHER_RAW
+
+void daoCalIntensityNormRange(const void *raw, int rawType, const int *lut, int k0, int k1, const float *w,
+                              const float *bgp, float *rawf, float *cal)
+{
+    daoCalGatherRaw(rawf, raw, rawType, lut, k0, k1);
+    // w is 0 outside the sub-aperture, so is cal: no branch in the sum
+    for (int k = k0; k < k1; k++)
+    {
+        cal[k] = (rawf[k] - bgp[k]) * w[k];
+    }
+}
+
+void daoCalIntensityRange(const void *raw, int rawType, const float *ff, const float *bg, const float *ref,
+                          const int *lut, int k0, int k1, float *rawf, float *cal, float *refBuf)
+{
+    daoCalGatherRaw(rawf, raw, rawType, lut, k0, k1);
+    for (int k = k0; k < k1; k++)
+    {
+        int idx  = lut[k];
+        float v  = (ff[idx] > 0.0f) ? (rawf[k] - bg[idx]) * ff[idx] : 0.0f;
+        cal[k] = v;
+        refBuf[k] = ref[idx];
+    }
+}
+
+DAO_STRICT_FP_BEGIN
+/* sum + v[k0] + ... + v[k1-1], one after the other (strict floating point: the same sum by
+ * packets in order as on the whole frame); with illum, only the k where illum[lut[k]] == 1 */
+float daoCalIntensitySum(const float *v, const int *lut, const uint32_t *illum, int k0, int k1, float sum)
+{
+    for (int k = k0; k < k1; k++)
+    {
+        if (!illum || illum[lut[k]] == 1)
+        {
+            sum += v[k];
+        }
+    }
+    return sum;
+}
+DAO_STRICT_FP_END
+
+void daoCalIntensityNormOut(const float *cal, int n, float sum, const float *refTerm, float *out)
+{
+    // normalize, subtract the (self-normalized) reference
+    float invSum = (sum > 0.0f) ? 1.0f / sum : 0.0f;
+    for (int k = 0; k < n; k++)
+    {
+        out[k] = cal[k] * invSum - refTerm[k];
+    }
+}
+
+void daoCalIntensityOut(const float *cal, const float *refBuf, const int *lut, const uint32_t *illum, int n,
+                        float sum, float *out)
+{
+    float invSum = (sum > 0.0f) ? 1.0f / sum : 0.0f;
+    for (int k = 0; k < n; k++)
+    {
+        out[k] = (cal[k] - refBuf[k]) * invSum * (float)illum[lut[k]];
+    }
+}
 
 void daoCalIntensityNormPack(IMAGE *ffShm, IMAGE *bgShm, IMAGE *refShm, IMAGE *illumPixShm,
                              const int *lut, int n, float *w, float *bgp, float *refTerm, float *sumRef)
@@ -4220,65 +5025,22 @@ void daoCalIntensityNormPack(IMAGE *ffShm, IMAGE *bgShm, IMAGE *refShm, IMAGE *i
 float daoCalIntensityNormFrame(IMAGE *rawShm, const int *lut, int n, const float *w, const float *bgp,
                                const float *refTerm, float *rawf, float *cal, float *out)
 {
-    daoCalGatherRaw(rawf, rawShm, lut, n);
-    // pass 1: calibrate; w is 0 outside the sub-aperture, so is cal: no branch in the sum
-    float sum = 0.0f;
-    for (int k = 0; k < n; k++)
-    {
-        float v = (rawf[k] - bgp[k]) * w[k];
-        cal[k]  = v;
-        sum    += v;
-    }
-    // pass 2: normalize, subtract the (self-normalized) reference
-    float invSum = (sum > 0.0f) ? 1.0f / sum : 0.0f;
-    for (int k = 0; k < n; k++)
-    {
-        out[k] = cal[k] * invSum - refTerm[k];
-    }
+    // the steps of the packet by packet version, on the whole frame: the same values
+    daoCalIntensityNormRange(rawShm[0].array.V, rawShm[0].md[0].atype, lut, 0, n, w, bgp, rawf, cal);
+    float sum = daoCalIntensitySum(cal, lut, NULL, 0, n, 0.0f);
+    daoCalIntensityNormOut(cal, n, sum, refTerm, out);
     return sum;
 }
 
 float daoCalIntensityFrame(IMAGE *rawShm, IMAGE *ffShm, IMAGE *bgShm, IMAGE *refShm, IMAGE *illumPixShm,
                            const int *lut, int n, float *cal, float *refBuf, float *out)
 {
-    int rawType = rawShm[0].md[0].atype;
-    // one raw pixel as float, for any data type
-    #define RAW_TO_FLOAT(shm, idx)                                          \
-        ( (rawType == _DATATYPE_UINT8)   ? (float)(shm).array.UI8[idx]  :  \
-          (rawType == _DATATYPE_INT8)    ? (float)(shm).array.SI8[idx]  :  \
-          (rawType == _DATATYPE_UINT16)  ? (float)(shm).array.UI16[idx] :  \
-          (rawType == _DATATYPE_INT16)   ? (float)(shm).array.SI16[idx] :  \
-          (rawType == _DATATYPE_UINT32)  ? (float)(shm).array.UI32[idx] :  \
-          (rawType == _DATATYPE_INT32)   ? (float)(shm).array.SI32[idx] :  \
-          (rawType == _DATATYPE_UINT64)  ? (float)(shm).array.UI64[idx] :  \
-          (rawType == _DATATYPE_INT64)   ? (float)(shm).array.SI64[idx] :  \
-          (rawType == _DATATYPE_FLOAT)   ? (shm).array.F[idx]           :  \
-          (rawType == _DATATYPE_DOUBLE)  ? (float)(shm).array.D[idx]    :  \
-          0.0f )
-    // pass 1: calibrate the valid pixels, sum over the sub-aperture pixels
-    float sum = 0.0f;
-    for (int k = 0; k < n; k++)
-    {
-        int idx  = lut[k];
-        float ff = ffShm[0].array.F[idx];
-        float bg = bgShm[0].array.F[idx];
-        float r = refShm[0].array.F[idx];
-        float raw = RAW_TO_FLOAT(rawShm[0], idx);
-        float v  = (ff > 0.0f) ? (raw - bg) * ff : 0.0f;
-        cal[k] = v;
-        refBuf[k] = r;
-        if (illumPixShm[0].array.UI32[idx] == 1)
-        {
-            sum += v;
-        }
-    }
-    #undef RAW_TO_FLOAT
-    // pass 2: normalize
-    float invSum = (sum > 0.0f) ? 1.0f / sum : 0.0f;
-    for (int k = 0; k < n; k++)
-    {
-        int idx = lut[k];
-        out[k] = (cal[k] - refBuf[k]) * invSum * (float)illumPixShm[0].array.UI32[idx];
-    }
+    // the steps of the packet by packet version, on the whole frame: the same values. The
+    // raw pixels are gathered into out first (then overwritten by the result)
+    daoCalIntensityRange(rawShm[0].array.V, rawShm[0].md[0].atype, ffShm[0].array.F, bgShm[0].array.F,
+                         refShm[0].array.F, lut, 0, n, out, cal, refBuf);
+    float sum = daoCalIntensitySum(cal, lut, illumPixShm[0].array.UI32, 0, n, 0.0f);
+    daoCalIntensityOut(cal, refBuf, lut, illumPixShm[0].array.UI32, n, sum, out);
     return sum;
 }
+

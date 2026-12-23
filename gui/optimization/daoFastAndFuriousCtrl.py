@@ -25,11 +25,15 @@ Options:
   -w  work directory (default: $DAODATA/fastAndFurious)
   --light  Light mode (default: dark)
 
-Options given override the remembered settings.
+  -h, --help  this help
 
-Examples:
+Options given override the remembered settings. The displays (5 Hz) only read a SHM
+when its counter moved.
+
+examples:
   daoFastAndFuriousCtrl.py
   daoFastAndFuriousCtrl.py -i /tmp/sciIm.im.shm -o /tmp/dmCmd06.im.shm -z /tmp/dmM2A.im.shm
+  daoFastAndFuriousCtrl.py -i /tmp/psf.im.shm -o /tmp/ffModes.im.shm -w ~/ffRuns --light
 """
 
 import os
@@ -158,6 +162,11 @@ class Main(QMainWindow):
         self.thetaShm = None
         self.thetaName = None
         self.center = None
+        self.camCnt = None           # camera counter of the PSF drawn last
+        self.psfKey = None           # what else the PSF drawn last depended on
+        self.foundCenter = None      # (camera file, ROI shape, time, centre) of findCenter
+        self.phaseCnt = None
+        self.thetaCnt = None
         self.ctrl = {}
 
         self.w = {}
@@ -452,7 +461,7 @@ class Main(QMainWindow):
     def missingShms(self, keys):
         '''The SHM fields among keys whose file does not exist; warns about them.'''
         missing = [f'{key}: {self.value(key)}' for key in keys
-                   if self.value(key) and not os.path.exists(self.value(key))]
+                   if self.value(key) and dao.shm_info(self.value(key)) is None]
         if missing:
             QMessageBox.warning(self, 'F&F', 'SHM not found (set it in the SHMs box):\n'
                                 + '\n'.join(missing))
@@ -601,8 +610,10 @@ class Main(QMainWindow):
         self.modesBars.setOpts(x=[], height=[])
         self.phaseShm = None
         self.phaseName = phaseName
+        self.phaseCnt = None
         self.thetaShm = None
         self.thetaName = thetaName
+        self.thetaCnt = None
         self.launch('run', args)
 
     def zeroOutput(self):
@@ -716,32 +727,53 @@ class Main(QMainWindow):
         self.writeZeros(self.value('abChannel'))
 
     # ------------------------------------------------------------ displays
-    def cameraFrame(self):
-        '''The camera's frame; the SHM reopened when it is another file (a new ROI re-creates it).'''
+    def cameraHandle(self):
+        '''The camera SHM; reopened when it is another file (a new ROI re-creates it). Raises
+        when it is missing or not ready (header check: nothing is opened then).'''
         name = self.value('camera')
         ino = os.stat(name).st_ino
         if self.camShm is None or self.camName != name or self.camIno != ino:
-            self.camName, self.camIno = name, ino
+            self.camShm = None
+            if dao.shm_info(name) is None:
+                raise FileNotFoundError(name)
             self.camShm = dao.shm(name)
-        return np.asarray(self.camShm.get_data(), dtype=np.float64)
+            self.camName, self.camIno = name, ino
+            self.camCnt = None
+        return self.camShm
 
     def cameraShape(self):
-        try:
-            return self.cameraFrame().shape
-        except Exception:
-            self.camShm = None
-            return None
+        '''The camera frame's shape, from its header (nothing opened), None if missing.'''
+        info = dao.shm_info(self.value('camera'))
+        return info['shape'] if info is not None else None
 
-    def updateDisplays(self):
+    def psfCenter(self, frame):
+        '''findCenter of the frame, cached until the ROI (camera file or shape) changes;
+        refreshed every 5 s meanwhile in case the PSF was not there yet.'''
+        key = (self.camName, self.camIno, frame.shape)
+        now = time.time()
+        if self.foundCenter is None or self.foundCenter[0] != key or now - self.foundCenter[1] > 5:
+            self.foundCenter = (key, now, ff.findCenter(frame))
+        return self.foundCenter[2]
+
+    def updatePsf(self):
+        '''The PSF display, redrawn only when the camera counter (or what the crop depends
+        on) changed.'''
         try:
-            frame = self.cameraFrame()
+            shm = self.cameraHandle()
+            cnt = shm.get_counter()
+            key = (self.center, None if self.calib is None else self.calib.get('frame'),
+                   self.value('size'))
+            if cnt == self.camCnt and key == self.psfKey:
+                return
+            frame = np.asarray(shm.get_data(), dtype=np.float64)
+            self.camCnt, self.psfKey = cnt, key
             # the calibrated centre is in the calibration's frame: another ROI, the PSF found
             calFrame = tuple(int(n) for n in self.calib['frame']) \
                 if self.calib and 'frame' in self.calib else None
             outside = self.center is not None and not (0 <= self.center[0] < frame.shape[0]
                                                        and 0 <= self.center[1] < frame.shape[1])
             if self.center is None or outside or (calFrame and calFrame != frame.shape):
-                center = ff.findCenter(frame)
+                center = self.psfCenter(frame)
                 title = 'PSF (log)' if self.center is None else \
                     'PSF (log): ROI changed since the calibration, calibrate again'
             else:
@@ -751,22 +783,38 @@ class Main(QMainWindow):
             self.psfImg.setImage(np.log10(np.clip(img, 0, None) + 1).T, autoLevels=True)
         except Exception:
             self.camShm = None
+
+    @staticmethod
+    def openReady(shm, name):
+        '''shm, or name opened once it is a ready dao SHM (header check, else None).'''
+        if shm is None and name and dao.shm_info(name) is not None:
+            shm = dao.shm(name)
+        return shm
+
+    def updateDisplays(self):
+        self.updatePsf()
         if self.procKind == 'run':
             try:
-                if self.phaseShm is None:
-                    self.phaseShm = dao.shm(self.phaseName)
-                self.phaseImg.setImage(np.asarray(self.phaseShm.get_data()).T, autoLevels=True)
+                self.phaseShm = self.openReady(self.phaseShm, self.phaseName)
+                if self.phaseShm is not None:
+                    cnt = self.phaseShm.get_counter()
+                    if cnt != self.phaseCnt:
+                        self.phaseCnt = cnt
+                        self.phaseImg.setImage(np.asarray(self.phaseShm.get_data()).T, autoLevels=True)
             except Exception:
-                self.phaseShm = None
+                self.phaseShm = self.phaseCnt = None
             try:
-                if self.thetaShm is None:
-                    self.thetaShm = dao.shm(self.thetaName)
-                theta = np.asarray(self.thetaShm.get_data(), dtype=np.float64).ravel()
-                self.modesBars.setOpts(x=np.arange(theta.size), height=theta)
-                self.theta = theta
-                self.scaleModes()
+                self.thetaShm = self.openReady(self.thetaShm, self.thetaName)
+                if self.thetaShm is not None:
+                    cnt = self.thetaShm.get_counter()
+                    if cnt != self.thetaCnt:
+                        self.thetaCnt = cnt
+                        theta = np.asarray(self.thetaShm.get_data(), dtype=np.float64).ravel()
+                        self.modesBars.setOpts(x=np.arange(theta.size), height=theta)
+                        self.theta = theta
+                        self.scaleModes()
             except Exception:
-                self.thetaShm = None
+                self.thetaShm = self.thetaCnt = None
 
     def scaleModes(self):
         '''The modes' vertical scale, symmetric about 0.'''

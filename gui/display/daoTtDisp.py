@@ -7,7 +7,8 @@ Usage: daoTtDisp.py <shmName> [options]
 Options:
   --range        Half-range in controller units, display spans -range..+range (default: 1.0)
   --center       Center at 0: spans -range..+range (default: 0..range)
-  --fps          Update rate in Hz (default: 100)
+  --fps          Update rate in Hz (default: 20, at most 50); the SHM counter
+                 is polled at this rate and nothing is redrawn without a new frame
   --offset       index of the tip value in the SHM, the tilt is the next one
                  (default 0: the first two values) -- a TT inside a longer
                  command vector, e.g. 292 for a DM292 + TT command of 294
@@ -28,11 +29,13 @@ Controls:
 
 The centre is saved as soon as it moves, keyed by SHM name, and restored at the
 next start. Delete the file to forget the centres.
+"""
 
-Examples:
+EXAMPLES = """examples:
   daoTtDisp.py /tmp/ttm1Cmd.im.shm
-  daoTtDisp.py /tmp/ttm1Cmd.im.shm --range 0.5
+  daoTtDisp.py /tmp/ttm1Cmd.im.shm --range 0.5 --center
   daoTtDisp.py /tmp/flCmd.im.shm --offset 292    # the last two of a DM292 + TT command
+  daoTtDisp.py /tmp/ttm1Cmd.im.shm --fps 10
 """
 
 import dao
@@ -57,23 +60,28 @@ BUF_MAX = 10000
 AUTO_MARGIN = 1.5
 AUTO_MIN_HALF = 1e-3
 AUTO_HYST = 0.05
+FPS_MAX = 50.0  # Hz, the QTimer interval never goes below 20 ms
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description='Tip-Tilt Display - Real-time X,Y position display')
+    p = argparse.ArgumentParser(description=__doc__, epilog=EXAMPLES,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('shmName', help='Shared memory path (e.g. /tmp/ttm1Cmd.im.shm)')
     p.add_argument('--range',  type=float, default=1.0,
                    help='Display range (default: 1.0)')
     p.add_argument('--center', action='store_true',
                    help='Center at 0: spans -range..+range (default: 0..range)')
-    p.add_argument('--fps',    type=float, default=100.0, help='Update rate in Hz (default: 100)')
+    p.add_argument('--fps',    type=float, default=20.0,
+                   help='Update rate in Hz, at most 50 (default: 20)')
     p.add_argument('--offset', type=int, default=0,
                    help='index of the tip value in the SHM, the tilt is the next one '
                         '(default 0: the first two values)')
     p.add_argument('--centre-file', default=None,
                    help='where target centres are remembered '
                         '(default $DAODATA/config/daoTtDispCentre.json)')
-    return p.parse_args()
+    args = p.parse_args()
+    args.fps = min(max(args.fps, 0.1), FPS_MAX)
+    return args
 
 
 def centre_file_path(override=None):
@@ -253,9 +261,14 @@ class TtDisplay:
         self.plot.addItem(self.marker)
         self.marker.setData([self.cx], [self.cy])
 
-        # Trail
-        self.trail_x = np.zeros(TRAIL_LEN)
-        self.trail_y = np.zeros(TRAIL_LEN)
+        # Trail: each sample is written at i and i + TRAIL_LEN of a double-length
+        # buffer, so the oldest-to-newest trail is the contiguous slice
+        # [i, i + TRAIL_LEN) -- no np.roll copy per frame. trail_x/y are views
+        # of the first half (sample k of the ring at k % TRAIL_LEN).
+        self.trail_bx = np.zeros(2 * TRAIL_LEN)
+        self.trail_by = np.zeros(2 * TRAIL_LEN)
+        self.trail_x = self.trail_bx[:TRAIL_LEN]
+        self.trail_y = self.trail_by[:TRAIL_LEN]
         self.trail_plot = self.plot.plot(self.trail_x, self.trail_y,
                                          pen=pg.mkPen(color=(0, 150, 255, 80), width=1))
 
@@ -278,6 +291,11 @@ class TtDisplay:
         self.ravg_idx = 0
         self.ravg_count = 0
         self.idx = 0
+        # last SHM counter seen (None: nothing read yet), last sample, and a
+        # flag forcing a redraw of the readout after a UI change
+        self.lastCnt = None
+        self.last = None
+        self.dirty = False
 
         self._applyRange()
         saved = load_centres(self.centrePath).get(self.centreKey)
@@ -287,6 +305,8 @@ class TtDisplay:
             except (TypeError, ValueError):
                 pass
 
+        self.ravg_check.toggled.connect(self._markDirty)
+        self.ravg_spin.valueChanged.connect(self._markDirty)
         self.setCentreButton.clicked.connect(self._commitPending)
         self.centreButton.clicked.connect(self._resetCentre)
         self.plot.scene().sigMouseClicked.connect(self._onClick)
@@ -299,7 +319,12 @@ class TtDisplay:
             r = self.half * frac
             circle.setRect(self.cx - r, self.cy - r, r * 2, r * 2)
 
+    def _markDirty(self, *_):
+        """Redraw the readout at the next tick even without a new frame."""
+        self.dirty = True
+
     def _setCentre(self, x, y, save=True):
+        self.dirty = True
         self.cx, self.cy = float(x), float(y)
         self.hLine.setPos(self.cy)
         self.vLine.setPos(self.cx)
@@ -311,6 +336,7 @@ class TtDisplay:
     def _clearPending(self):
         """Forget the proposal, but leave the cross where it is."""
         self.pending = None
+        self.dirty = True
         self.setCentreButton.setEnabled(False)
 
     def _onClick(self, ev):
@@ -323,6 +349,7 @@ class TtDisplay:
             return
         pos = self.vb.mapSceneToView(ev.scenePos())
         self.pending = (pos.x(), pos.y())
+        self.dirty = True
         self.marker.setData([pos.x()], [pos.y()])
         self.setCentreButton.setEnabled(True)
         ev.accept()
@@ -357,19 +384,36 @@ class TtDisplay:
             self._applyRange()
 
     def update(self):
+        """Timer slot: a new sample only when the SHM counter moved; the
+        readout is otherwise redrawn only after a UI change."""
         try:
-            cmd = np.ravel(self.ttm.get_data())
-            a = float(cmd[self.offset])
-            b = float(cmd[self.offset + 1])
+            cnt = self.ttm.get_counter()
         except Exception:
             return
+        if cnt != self.lastCnt:
+            try:
+                cmd = np.ravel(self.ttm.get_data())
+                a = float(cmd[self.offset])
+                b = float(cmd[self.offset + 1])
+            except Exception:
+                return
+            self.lastCnt = cnt
+            self.last = (a, b)
+            self._addSample(a, b)
+        elif not self.dirty or self.last is None:
+            return
+        self.dirty = False
+        self._redraw(*self.last)
 
+    def _addSample(self, a, b):
+        """Push one sample into the trail and the rolling-average buffers."""
         # --- Trail ---
-        self.trail_x[self.idx % TRAIL_LEN] = a
-        self.trail_y[self.idx % TRAIL_LEN] = b
+        j = self.idx % TRAIL_LEN
+        self.trail_bx[j] = self.trail_bx[j + TRAIL_LEN] = a
+        self.trail_by[j] = self.trail_by[j + TRAIL_LEN] = b
         self.idx += 1
         i = self.idx % TRAIL_LEN
-        self.trail_plot.setData(np.roll(self.trail_x, -i), np.roll(self.trail_y, -i))
+        self.trail_plot.setData(self.trail_bx[i:i + TRAIL_LEN], self.trail_by[i:i + TRAIL_LEN])
 
         if self.autoButton.isChecked():
             self._autoscale()
@@ -377,16 +421,17 @@ class TtDisplay:
         # --- Raw dot ---
         self.dot.setData([a], [b])
 
-        # --- Rolling average ---
-        use_ravg = self.ravg_check.isChecked()
-        self.dot_avg.setVisible(use_ravg)
-
-        n = self.ravg_spin.value()
         ri = self.ravg_idx % BUF_MAX
         self.ravg_buf_a[ri] = a
         self.ravg_buf_b[ri] = b
         self.ravg_idx += 1
         self.ravg_count = min(self.ravg_count + 1, BUF_MAX)
+
+    def _redraw(self, a, b):
+        """Rolling-average dot and the text readout."""
+        use_ravg = self.ravg_check.isChecked()
+        self.dot_avg.setVisible(use_ravg)
+        n = self.ravg_spin.value()
 
         centre = ""
         if (self.cx, self.cy) != (self.origin, self.origin):
@@ -425,7 +470,7 @@ def main():
 
     timer = QtCore.QTimer()
     timer.timeout.connect(display.update)
-    timer.start(int(1000 / args.fps))
+    timer.start(max(20, int(1000 / args.fps)))
 
     display.win.adjustSize()
     display.win.show()

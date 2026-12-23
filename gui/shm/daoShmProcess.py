@@ -215,7 +215,15 @@ def run_qt(monitor, interval):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""examples:
+  daoShmProcess.py                 # terminal table refreshed every second
+  daoShmProcess.py --once          # one snapshot, then exit
+  daoShmProcess.py --qt --interval 2
+  daoShmProcess.py --directory /dev/shm --once
+""")
     parser.add_argument("--qt", action="store_true", help="show the process table in a Qt window")
     parser.add_argument("--once", action="store_true", help="print one terminal snapshot and exit")
     parser.add_argument("--interval", type=float, default=1.0, help="refresh period in seconds")

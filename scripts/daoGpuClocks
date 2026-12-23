@@ -25,6 +25,14 @@
 #
 # Usage: sudo daoGpuClocks [-i <gpu>] [-n] [-u]
 #        daoGpuClocks -q
+#
+# examples:
+#   daoGpuClocks -q
+#   daoGpuClocks -n
+#   sudo daoGpuClocks -i 0
+#   sudo daoGpuClocks -u
+
+[ "${1:-}" = --help ] && { sed -n '3,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
 
 gpus=""
 dry=0
@@ -36,8 +44,8 @@ while getopts "i:nuqh" opt; do
         n) dry=1 ;;
         u) undo=1 ;;
         q) query=1 ;;
-        h) sed -n '3,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        *) sed -n '3,27p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+        h) sed -n '3,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) sed -n '3,33p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
     esac
 done
 

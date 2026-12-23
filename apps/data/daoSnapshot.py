@@ -1,4 +1,18 @@
 #!/usr/bin/env python
+"""Save or restore a snapshot of the running DAO system.
+
+create: records the command running in every tmux pane and a copy of the data
+        of every ready, CPU-side /tmp/*.im.shm into a pickle file (default
+        name timestamp_<date>_<time>.dao). SHMs that are not ready (missing,
+        half-created) or that live on the GPU are skipped.
+load:   recreates the SHMs from the snapshot and relaunches the recorded
+        commands in tmux sessions/windows of the same names.
+
+examples:
+  daoSnapshot.py create
+  daoSnapshot.py create /data/snapshots/before_test.dao
+  daoSnapshot.py load /data/snapshots/before_test.dao
+"""
 import dao
 import subprocess
 import yaml
@@ -139,10 +153,23 @@ def create_process_snapshot():
 
 def create_shm_snapshot(output_file, config_data):
     snapshot = {'config': config_data, 'data': {}}
-    for filename in glob.glob(f"/tmp/*im.shm"):
-        shm = dao.shm(filename)
-        data = shm.get_data()
-        snapshot['data'][filename] = data
+    for filename in sorted(glob.glob("/tmp/*im.shm")):
+        # header-only check first: skip missing / not-ready / non-dao files
+        # without mapping them
+        info = dao.shm_info(filename)
+        if info is None:
+            print(f"skipping {filename}: not ready")
+            continue
+        # a GPU SHM too: libdao reads it through the host copy it refreshes
+        try:
+            shm = dao.shm(filename)
+        except Exception as e:
+            print(f"skipping {filename}: {e}")
+            continue
+        try:
+            snapshot['data'][filename] = shm.get_data()  # returns a copy
+        finally:
+            shm.close()
     with open(output_file, 'wb') as f:
         pickle.dump(snapshot, f)
         
@@ -198,9 +225,13 @@ def create_snapshot(snapshot_file):
     create_shm_snapshot(snapshot_file, process_data)
 
 def main():
-    parser = argparse.ArgumentParser(description='Process some shared memory files.')
+    parser = argparse.ArgumentParser(
+        description=__doc__[:__doc__.index("examples:")].strip(),
+        epilog=__doc__[__doc__.index("examples:"):],
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('cmd', choices=['load', 'create'], help='Command to execute: load or create')
-    parser.add_argument('yaml_file', nargs='?', default=None, help='Path to the YAML configuration file (optional)')
+    parser.add_argument('yaml_file', nargs='?', default=None,
+                        help='snapshot file (required for load; optional for create)')
 
     args = parser.parse_args()
 

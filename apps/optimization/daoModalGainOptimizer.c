@@ -46,7 +46,7 @@ static void ShowHelp(void)
 {
     printf("%s of " __DATE__ " at " __TIME__ "\n", sArgv0);
     printf("   arguments:\n");
-    printf("   -h               display this message and exit\n");
+    printf("   -h, --help       display this message and exit\n");
     printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
     printf("   -S               list of SHM (full path separated by space)\n");
     printf("   -k <delay>       the loop delay, frames (>= 1, required; as daoPseudoOpenLoop's)\n");
@@ -74,6 +74,10 @@ static void ShowHelp(void)
     printf("   A mode whose replay diverged for every gain keeps its gain. Not real time: a missed\n");
     printf("   pol frame restarts the collection.\n");
     printf("\n");
+    printf("examples:\n");
+    printf("  %s -S /tmp/pol.im.shm /tmp/modesGain.im.shm -k 2 -L\n", sArgv0);
+    printf("  %s -k 2 -n 2000 -g 0.05 0.8 16 -K /tmp/modesLeak.im.shm -S /tmp/pol.im.shm /tmp/modesGain.im.shm -L\n", sArgv0);
+    printf("  %s -k 2 -G /tmp/g.im.shm -e /tmp/omgiEnable.im.shm -S /tmp/pol.im.shm /tmp/modesGain.im.shm -L\n", sArgv0);
 }
 
 /*--------------------------------------------------------------------------*/
@@ -355,8 +359,14 @@ int main(int argc, char **argv)
      **	Fetch the arguments and do what is requested
      */
 {
-    // not real time: normal priority, the fits never take the CPU from the loop
     sArgv0 = *argv;
+    if (daoToolsHelpRequested(argc, argv))
+    {                    /* -h / --help: only the help, before RT priority or SHMs */
+        ShowHelp();
+        return 0;
+    }
+
+    // not real time: normal priority, the fits never take the CPU from the loop
     if (argc < 2)
     {                    /* nothing to do: say how */
         ShowHelp();

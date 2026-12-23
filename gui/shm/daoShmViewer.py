@@ -1,9 +1,26 @@
 #!/usr/bin/env python3
+"""
+daoShmViewer.py: the DAO shared memories of /tmp, live, with the DAQ, snapshots, tmux,
+SHM-to-SHM latency, semaphores and system tabs (PyQt).
+
+    daoShmViewer.py [--light]
+
+The list shows each SHM's shape, type and update rate, read from its header every second
+(dao.shm_info: nothing opened); the SHM clicked is opened (dao.shm) and shown, its frames
+read when its counter changes (10 times a second at most). Writes (Set Data, table edits,
+Create SHM, loads) go through libdao.
+
+examples:
+  daoShmViewer.py                 # dark theme
+  daoShmViewer.py --light         # light theme
+  daoShmViewer -py                # the same through the daoShmViewer launcher
+"""
 
 ################################################
 #                  IMPORTS
 ################################################
 
+import argparse
 import gc
 import os
 import signal
@@ -11,6 +28,7 @@ import subprocess
 import sys
 
 import dao
+import time
 import yaml
 import magicplot
 import numpy as np
@@ -29,7 +47,8 @@ from PyQt5.QtGui import QIcon
 from PyQt5.QtWidgets import (
     QAction, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog,
     QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox,
-    QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QStyle, QStyledItemDelegate,
+    QStyleOptionViewItem,
     QMainWindow, QMessageBox, QPushButton, QRadioButton, QSpinBox,
     QStackedWidget, QStatusBar, QSplitter, QTabWidget, QTableView,
     QAbstractItemView, QTextEdit, QToolBar, QVBoxLayout, QWidget,
@@ -453,6 +472,52 @@ class SetDataDialog(QDialog):
 #           daoShmViewer UI
 ################################################
 
+SHM_INFO_ROLE = Qt.UserRole + 1          # (shape, type, rate, GPU) of an SHM list item
+
+
+class ShmListDelegate(QStyledItemDelegate):
+    """An SHM list row: the name on the left (elided), then aligned columns on the right:
+    shape, type, rate, GPU (as the Rust viewers' lists)."""
+
+    @staticmethod
+    def widths(fm):
+        return (fm.horizontalAdvance("9999x9999"), fm.horizontalAdvance("complex128"),
+                fm.horizontalAdvance("99999 Hz"), fm.horizontalAdvance(" GPU"))
+
+    def paint(self, painter, option, index):
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        name, opt.text = opt.text, ""
+        widget = opt.widget
+        style = widget.style() if widget else QApplication.style()
+        style.drawControl(QStyle.CE_ItemViewItem, opt, painter, widget)
+        selected = bool(opt.state & QStyle.State_Selected)
+        text = opt.palette.highlightedText().color() if selected else opt.palette.text().color()
+        muted = opt.palette.placeholderText().color() if not selected else text
+        rect = opt.rect.adjusted(4, 0, -4, 0)
+        painter.save()
+        painter.setFont(opt.font)
+        cols = index.data(SHM_INFO_ROLE)
+        right = rect.right()
+        if cols:
+            ws = self.widths(opt.fontMetrics)
+            aligns = (Qt.AlignRight, Qt.AlignLeft, Qt.AlignRight, Qt.AlignRight)
+            x = right
+            painter.setPen(muted)
+            for value, w, align in reversed(list(zip(cols, ws, aligns))):
+                x -= w
+                cell = rect.adjusted(x - rect.left(), 0, 0, 0)
+                cell.setWidth(w)
+                painter.drawText(cell, align | Qt.AlignVCenter, value)
+                x -= 6
+            right = x
+        painter.setPen(text)
+        nameRect = rect.adjusted(0, 0, right - rect.right(), 0)
+        painter.drawText(nameRect, Qt.AlignLeft | Qt.AlignVCenter,
+                         opt.fontMetrics.elidedText(name, Qt.ElideRight, max(0, nameRect.width())))
+        painter.restore()
+
+
 class daoShmViewer(QMainWindow):
     """Main application window for the DAO Shared Memory Viewer."""
     def __init__(self):
@@ -577,6 +642,12 @@ class daoShmViewer(QMainWindow):
         
         self.file_list_widget = QListWidget(self)
         self.file_list_widget.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        # name, then shape, type, rate and GPU columns (ShmListDelegate), a little smaller
+        listFont = self.file_list_widget.font()
+        listFont.setPointSizeF(max(7.0, listFont.pointSizeF() - 1))
+        self.file_list_widget.setFont(listFont)
+        self.file_list_widget.setItemDelegate(ShmListDelegate(self.file_list_widget))
+        self._listWidthSet = False
         
         # Add keyboard navigation support
         self.file_list_widget.keyPressEvent = self.shmListKeyPressEvent
@@ -587,8 +658,13 @@ class daoShmViewer(QMainWindow):
         # Store reference to the container widget
         self.file_browser_widget = file_browser_widget
         
-        # Initial file listing
+        # Initial file listing; then the shape, type and rate of each SHM, read from its
+        # header every second (dao.shm_info: no SHM opened)
+        self._listCounts = {}
         self.updateFileList()
+        self.listInfoTimer = QTimer(self)
+        self.listInfoTimer.timeout.connect(self.refreshListInfo)
+        self.listInfoTimer.start(1000)
 
     def shmListKeyPressEvent(self, event):
         """Handle key press events in the tableWidget for navigation.
@@ -662,7 +738,7 @@ class daoShmViewer(QMainWindow):
         
         self.daqTimer = QTimer()
         self.daqTimer.timeout.connect(self.daqSync)
-        self.daqTimer.setInterval(250)
+        self.daqTimer.setInterval(1000)                    # 1 s: a DAQ session lasts minutes
         
         self.daqSourceNames = []
         self.daqWidgetArea = QStackedWidget()
@@ -923,7 +999,7 @@ class daoShmViewer(QMainWindow):
         if item is None:
             self.show_error("Select a SHM in the list on the left first")
             return
-        path = f"/tmp/{item.text()}"
+        path = f"/tmp/{self.itemName(item)}"
         if which == 1:
             self.latencyShm1Edit.setText(path)
         else:
@@ -1233,13 +1309,63 @@ class daoShmViewer(QMainWindow):
         # Get updated file list
         fileList = self.dir.entryInfoList(self.filters, QDir.Files)
         
-        # Populate table
+        # Populate table: each item keeps its file name (Qt.UserRole), its text adds the
+        # shape, type and rate (refreshListInfo)
         for fileInfo in fileList:
             filename = fileInfo.fileName()
-            self.file_list_widget.addItem(filename)
+            item = QListWidgetItem(filename)
+            item.setData(Qt.UserRole, filename)
+            self.file_list_widget.addItem(item)
+        self.refreshListInfo()
         
         # Apply current search filter
         self.filter_files()
+
+    @staticmethod
+    def itemName(item):
+        """The file name of an item of the SHM list."""
+        name = item.data(Qt.UserRole)
+        return name if name else item.text()
+
+    def refreshListInfo(self):
+        """Shape, type and update rate of each SHM of the list, from its header (dao.shm_info:
+        no SHM opened, no semaphore, no GPU attach)."""
+        shm_info = getattr(dao, "shm_info", None)          # a daoBase with daoShmInfo
+        if shm_info is None:
+            return
+        now = time.monotonic()
+        names = [self.itemName(self.file_list_widget.item(r)) for r in range(self.file_list_widget.count())]
+        counts = {}
+        for row, name in enumerate(names):
+            item = self.file_list_widget.item(row)
+            item.setText(name[:-7] if name.endswith(".im.shm") else name)
+            info = shm_info(f"/tmp/{name}")
+            if info is None:
+                item.setData(SHM_INFO_ROLE, None)
+                item.setToolTip(f"{name}: not ready, or not a dao SHM")
+                continue
+            hz = ""
+            prev = self._listCounts.get(name)
+            if prev is not None and now > prev[1]:
+                hz = "%.0f Hz" % max(0.0, (info["cnt0"] - prev[0]) / (now - prev[1]))
+            counts[name] = (info["cnt0"], now)
+            shape = "x".join(str(n) for n in info["shape"])
+            dtype = np.dtype(info["dtype"]).name if info["dtype"] is not None else "?"
+            item.setData(SHM_INFO_ROLE, (shape, dtype, hz, "GPU" if info["gpu"] else ""))
+            item.setToolTip("%s: %s %s, cnt0 %d%s" % (name, shape, dtype, info["cnt0"],
+                            ", FIFO %d" % info["fifo_size"] if info["fifo_size"] > 1 else ""))
+        self._listCounts = counts
+        # once: the list wide enough for the names and the columns (the rate included)
+        if counts and not self._listWidthSet and hasattr(self, "top_splitter"):
+            fm = self.file_list_widget.fontMetrics()
+            longest = max(fm.horizontalAdvance(self.file_list_widget.item(r).text())
+                          for r in range(self.file_list_widget.count()))
+            need = min(longest, fm.horizontalAdvance("x" * 28)) + sum(ShmListDelegate.widths(fm)) + 4 * 6 \
+                + self.file_list_widget.verticalScrollBar().sizeHint().width() + 20
+            sizes = self.top_splitter.sizes()
+            if sum(sizes) > 0 and sizes[0] < need:
+                self.top_splitter.setSizes([need, max(200, sum(sizes) - need)])
+            self._listWidthSet = sum(sizes) > 0
 
     def onShmSelectionChanged(self):
         """ Handle when the user changes the cell selected in the shm table """
@@ -1266,11 +1392,15 @@ class daoShmViewer(QMainWindow):
             gc.collect()
             
         try:
-            filename = item.text()
+            filename = self.itemName(item)
             
             # Open the shared memory
             self.shm = dao.shm(f"/tmp/{filename}", logLevel=0)
             self.lastCounter = self.shm.get_counter()
+            self._shmName = filename
+            self._rate = 0.0
+            self._rateRef = (time.monotonic(), self.lastCounter)
+            self._metaStats = ("", "")
             
             # reset and show quick-record form for this shm.
             self.quickRecSampleInput.setValue(1)
@@ -1280,7 +1410,7 @@ class daoShmViewer(QMainWindow):
             self.quickRecordButton.show()
             
             # Update metadata and selected files list
-            self.updateMetadata(filename)
+            self.updateMetadata(filename, 0.0, self.shm.get_data())
             if self.tabWidget.currentWidget() is self.semTab:
                 self.update_semaphores()
             
@@ -1408,32 +1538,48 @@ class daoShmViewer(QMainWindow):
             self.graphWidget.updatePanBounds()
 
     def on_timer_triggered(self):
-        """Handle timer tick events for data updates."""
+        """Timer tick: the counter first (daoShmGetCounter, under a microsecond); the frame
+        is read once, and only when the counter changed; the rate is measured over >= 0.5 s."""
         if not self.shm:
             return
-            
+
         try:
+            now = time.monotonic()
             self.newCounter = self.shm.get_counter()
             diff = self.newCounter - self.lastCounter
             self.lastCounter = self.newCounter
-            
-            shmSource = self.shm.get_meta_data()["name"].decode("utf-8")
-            frequency = 0 if diff == 0 else 10*diff
-            self.updateMetadata(shmSource, frequency)
-            
-            if diff != 0:
-                if self.TABLE or self.ShowTable:
-                    self.graphWidget.setModel(NumpyTableModel(self.shm.get_data(), self.shm))
-                else:
-                    if self.FLAT:
-                        self._update_1d_display(self.shm.get_data().flatten())
+            t0, c0 = getattr(self, "_rateRef", (now, self.newCounter))
+            if now - t0 >= 0.5:
+                self._rate = max(0.0, (self.newCounter - c0) / (now - t0))
+                self._rateRef = (now, self.newCounter)
+            elif not hasattr(self, "_rateRef"):
+                self._rateRef = (now, self.newCounter)
+
+            if diff == 0:
+                if now - getattr(self, "_metaShown", 0.0) >= 0.5:
+                    self.updateMetadata(self._shmName, getattr(self, "_rate", 0.0))
+                return
+
+            data = self.shm.get_data()                      # one copy per new frame
+            self.updateMetadata(self._shmName, getattr(self, "_rate", 0.0), data)
+            if self.TABLE or self.ShowTable:
+                # keep the model (and a cell being edited): new values, same model
+                if self.graphWidget.state() != QAbstractItemView.EditingState:
+                    model = self.graphWidget.model()
+                    if isinstance(model, NumpyTableModel) and model._data.shape == np.shape(data):
+                        model._data = data
+                        model.dataChanged.emit(model.index(0, 0),
+                                               model.index(model.rowCount() - 1, model.columnCount() - 1))
                     else:
-                        data = self.shm.get_data()
-                        if self.is_3d:
-                            rotated_data = self._apply_rotation(data[self.current_slice])
-                        else:
-                            rotated_data = self._apply_rotation(data)
-                        self.im.setData(rotated_data)
+                        self.graphWidget.setModel(NumpyTableModel(data, self.shm))
+            elif self.FLAT:
+                self._update_1d_display(data.flatten())
+            else:
+                if self.is_3d:
+                    rotated_data = self._apply_rotation(data[self.current_slice])
+                else:
+                    rotated_data = self._apply_rotation(data)
+                self.im.setData(rotated_data)
         except Exception as e:
             self.timer.stop()
             self.show_error(f"Error updating data: {e}")
@@ -1487,7 +1633,7 @@ class daoShmViewer(QMainWindow):
         selectedShms = self.file_list_widget.selectedItems()
         if len(selectedShms):
             for shmItem in selectedShms:
-                shmSource = f"/tmp/{shmItem.text()}"
+                shmSource = f"/tmp/{self.itemName(shmItem)}"
                 if not shmSource in self.daqSourceNames:
                     configUI = SmemDaqConfig(shmSource)
                     self.daqAddSource(configUI)
@@ -1672,13 +1818,16 @@ class daoShmViewer(QMainWindow):
     def daqSync(self):
         ''' Periodically invoked by the DAQ timer when a session is in progress to sync the UI with the DAQ tool '''
         try:
-            client = DAQClient()
+            if getattr(self, "_daqClient", None) is None:
+                self._daqClient = DAQClient()                # one client, reused
+            client = self._daqClient
             if client.state() == DAQState.Ready:
                 self.daqBtn.clicked.disconnect(self.finishDaq)
                 self.daqBtn.clicked.connect(self.startDaq)
                 self.daqBtn.setText("Start DAQ")
                 self.daqTimer.stop()
         except Exception as e:
+             self._daqClient = None
              self.daqTimer.stop()
              self.show_error(f"failed to sync DAQ session: {e}")
 
@@ -1738,36 +1887,34 @@ class daoShmViewer(QMainWindow):
         if folderName:
             self.multiRecordFilenameEdit.setText(folderName)
 
-    def updateMetadata(self, filename, frequency=0):
-        """Update the metadata display."""
+    def updateMetadata(self, filename, frequency=0, data=None):
+        """Update the metadata display: the statistics of the frame given (computed once per
+        new frame), else the last ones with the current rate."""
         if not self.shm:
             return
-            
+        self._metaShown = time.monotonic()
         try:
-            shape = self.shm.get_data().shape
-            dtype = self.shm.get_data().dtype
-            counter = self.shm.get_counter()
-            
+            if data is not None:
+                stats = (f"- Shape: {data.shape}\n"
+                         f"- Dtype: {data.dtype}\n")
+                if np.issubdtype(data.dtype, np.number):
+                    stats_tail = (f"- Min: {np.min(data)}\n"
+                                  f"- Max: {np.max(data)}\n"
+                                  f"- Mean: {np.mean(data)}\n"
+                                  f"- Std Dev: {np.std(data)}\n")
+                else:
+                    stats_tail = ""
+                self._metaStats = (stats, stats_tail)
+            stats, stats_tail = getattr(self, "_metaStats", ("", ""))
             metadata = (
                 f"Metadata for {filename}:\n"
-                f"- Shape: {shape}\n"
-                f"- Dtype: {dtype}\n"
-                f"- Counter: {counter}\n"
+                + stats
+                + f"- Counter: {self.lastCounter}\n"
                 f"- Update Frequency: {frequency:.2f} Hz\n"
+                + stats_tail
             )
-            
-            # Add statistics if data is numerical
-            data = self.shm.get_data()
-            if np.issubdtype(data.dtype, np.number):
-                metadata += (
-                    f"- Min: {np.min(data)}\n"
-                    f"- Max: {np.max(data)}\n"
-                    f"- Mean: {np.mean(data)}\n"
-                    f"- Std Dev: {np.std(data)}\n"
-                )
-            
             self.metadataText.setText(metadata)
-            
+
         except Exception as e:
             self.metadataText.setText(f"Error getting metadata: {e}")
 
@@ -2125,7 +2272,7 @@ class daoShmViewer(QMainWindow):
         for row in range(self.file_list_widget.count()):
             filenameItem = self.file_list_widget.item(row)
             if filenameItem:
-                filename = filenameItem.text().lower()
+                filename = self.itemName(filenameItem).lower()
                 # Show row if search text is empty or if filename contains search text
                 show_row = not search_text or search_text in filename
                 self.file_list_widget.setRowHidden(row, not show_row)
@@ -2133,9 +2280,12 @@ class daoShmViewer(QMainWindow):
 def main():
     """Main application entry point."""
     global LIGHT
-    light = '--light' in sys.argv
-    if light:
-        sys.argv.remove('--light')
+    parser = argparse.ArgumentParser(description="the DAO shared memories of /tmp, live (PyQt)",
+                                     formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    parser.add_argument("--light", action="store_true", help="light theme (default: dark)")
+    args, qt_args = parser.parse_known_args()
+    sys.argv = [sys.argv[0]] + qt_args                # the rest goes to Qt
+    light = args.light
     LIGHT = light
 
     app = QApplication(sys.argv)
