@@ -18,7 +18,8 @@
  * has a packet table (daoShmSetPartLayout, written with daoShmSetDataPart; whole frames
  * until it has one): each packet as soon as it is there, so that at the end of the
  * frame only its last packet is left to copy before the graph is launched (the whole
- * frame's copy, ~30 us for 600 KB, mostly done during the readout). For a host trigger
+ * frame's copy, ~30 us for 600 KB, mostly done during the readout), once the frame is
+ * published (its counters: the stages read them). For a host trigger
  * SHM copied to the GPU (hostAccess: copy); the stages still run on the whole frame.
  * spin_ns: how to wait for a packet, 0 sleep, -1 spin, N spin N ns then sleep (also
  * trigger: {..., part: spin_ns}). The loop's times then count from the last packet.
@@ -687,6 +688,10 @@ struct PartTrigger {
     bool on = false;                                 // reading by packets now
     size_t esize = 0;
     long frames = 0, lost = 0;
+    uint64_t startCnt0 = 0;                          // the trigger's cnt0 at the frame's first packet
+    int64_t delta = 0;                               // cnt0 once a frame is published - its packets' frame
+    bool deltaKnown = false;                         // (constant for a writer: learnt once)
+    bool unpublishedSaid = false;
 
     /* 1: the trigger has a packet table: read by packets (from its next frame) */
     bool start(Pipeline &p, IMAGE *trigger)
@@ -695,10 +700,47 @@ struct PartTrigger {
             || daoToolsPartReaderInit(&r, trigger, p.partSpinNs) != DAO_SUCCESS)
             return on;
         esize = daoToolsTypeSize(trigger->md[0].atype);
+        deltaKnown = false;
         on = true;
         daoInfo("%s has a packet table (%u packets): copied to the GPU packet by packet\n", trigger->name,
                 (unsigned) trigger->md[0].partCount);
         return true;
+    }
+
+    /* After the last packet, until the writer has published the frame (its cnt0, cnt2,
+     * timestamp: daoShmSetDataPartFinalize, right after its last packet): the stages
+     * read them before the graph (e.g. the frame number to wait for), and would see the
+     * previous frame's. The frame is published when cnt0 reaches its packets' frame
+     * number + delta (learnt on the first frame: then a cnt0 past the one at its first
+     * packet), so a frame already published (this loop late) is not waited for. 1 ms
+     * at most (a writer that does not publish, or restarted: said once, learnt again).
+     * Waits as for the packets (spin_ns): 0 sleeps 2 us at a time, -1 spins, N spins N ns
+     * then sleeps (a real-time loop spinning on the writer's core would keep it from
+     * publishing). */
+    void waitPublished(IMAGE *trigger, int64_t spinNs)
+    {
+        volatile IMAGE_METADATA *md = (volatile IMAGE_METADATA *) trigger->md;
+        int64_t target = deltaKnown ? (int64_t) r.frame + delta : (int64_t) startCnt0 + 1;
+        double t0 = nowUs(), until = t0 + 1000.0, spinUntil = spinNs < 0 ? until : t0 + spinNs * 1e-3;
+        const struct timespec pause = {0, 2000};
+        for (unsigned i = 1; (int64_t) md->cnt0 - target < 0; i++) {
+            if (spinNs < 0 || nowUs() < spinUntil)
+                cpuRelax();
+            else
+                nanosleep(&pause, nullptr);
+            if (((i & 255) == 0 || spinNs >= 0) && nowUs() > until) {
+                if (!unpublishedSaid)
+                    daoWarning("%s: frame not published 1 ms after its last packet: its counters "
+                               "(cnt0, cnt2) may be the previous frame's\n", trigger->name);
+                unpublishedSaid = true;
+                deltaKnown = false;
+                return;
+            }
+        }
+        if (!deltaKnown) {
+            delta = (int64_t) md->cnt0 - (int64_t) r.frame;
+            deltaKnown = true;
+        }
     }
 
     /* A frame's packets queued on st as they arrive: DAO_SUCCESS once every packet is
@@ -708,6 +750,7 @@ struct PartTrigger {
     {
         int w = daoToolsPartFrame(&r, 1.0);
         if (w == DAO_SUCCESS) {
+            startCnt0 = ((volatile IMAGE_METADATA *) trigger->md)->cnt0;   // the frame before, published
             uint16_t id;
             uint32_t pos, nb;
             void *data;
@@ -715,6 +758,7 @@ struct PartTrigger {
                 cudaMemcpyAsync((char *) p.partPort->d + pos * esize, (const char *) data + pos * esize,
                                 nb * esize, cudaMemcpyHostToDevice, st);
             if (w == DAOTOOLS_PART_DONE) {
+                waitPublished(trigger, p.partSpinNs);
                 frames++;
                 return DAO_SUCCESS;
             }

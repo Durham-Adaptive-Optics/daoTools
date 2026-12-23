@@ -102,11 +102,11 @@ stages:
     def image(self):
         return np.clip(self.rng.normal(1000, 200, (NX, NX)), 0, 65535).astype(np.uint16)
 
-    def write(self, img, readout_us=0.0):
-        """One frame, packet by packet, the packets spread over readout_us; its cnt2 set first."""
+    def write(self, img, readout_us=0.0, publish_after_us=0.0):
+        """One frame, packet by packet, the packets spread over readout_us; its cnt2 set and
+        the frame published (cnt0, timestamp) publish_after_us after the last packet."""
         im = self.shm["im"]
         self.frame += 1
-        im.image.md.contents.cnt2 = self.frame
         flat = img.ravel()
         step = readout_us * 1e-6 / self.parts
         t = time.perf_counter()
@@ -116,6 +116,10 @@ stages:
                 t += step
                 while time.perf_counter() < t:
                     pass
+        t = time.perf_counter() + publish_after_us * 1e-6
+        while time.perf_counter() < t:
+            pass
+        im.image.md.contents.cnt2 = self.frame
         im.set_data_part_finalize()
 
 
@@ -159,7 +163,7 @@ def test_gpu_pipeline_with_and_without_P(spin):
         wait_ready(procs, logs)
         for f in range(15):
             c0 = {k: b.shm[k].get_counter() for k in ("actA", "actB")}
-            b.write(b.image(), 300)
+            b.write(b.image(), 300, publish_after_us=200)
             t0 = time.time()
             while any(b.shm[k].get_counter() == c0[k] for k in c0):
                 assert time.time() - t0 < 5, f"frame {f}: no output from both pipelines"
@@ -170,6 +174,8 @@ def test_gpu_pipeline_with_and_without_P(spin):
                 np.testing.assert_allclose(b.shm[n + "B"].get_data(), b.shm[n + "A"].get_data(), rtol=1e-4,
                                            atol=1e-6, err_msg=f"frame {f}: {n}")
             assert b.shm["calB"].image.md[0].cnt2 == b.frame, "cnt2 of the calibrated frame"
+            # the stages ran on the published frame (its counters), not before its publication
+            assert atime_us(b.shm["actB"]) >= atime_us(b.shm["im"]), f"frame {f}: output before the frame"
         logs[1].flush()
         logs[1].seek(0)
         text = logs[1].read()

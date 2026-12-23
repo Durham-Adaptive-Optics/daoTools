@@ -264,15 +264,19 @@ Running
   same care as ``-W``), ``N`` spins up to ``N`` ns then sleeps. Until the trigger
   has a packet table (the camera may start later) the pipeline reads whole
   frames, and switches when it gets one (``-d 1`` says so); back if it is
-  removed. The loop's times (status line) then count from the last packet (no
-  *wake*: the camera timestamps its frame once written), and the status line adds
-  the frames lost (a frame the loop was too late for).
+  removed. After the last packet the pipeline waits for the camera to publish the
+  frame (``daoShmSetDataPartFinalize``: its ``cnt0``, ``cnt2``, timestamp, right
+  after the last packet), as ``spin_ns`` says, so the stages see this frame's
+  counters (e.g. the frame number a stage waits for), not the previous one's. The
+  loop's times (status line) then count from the last packet (no *wake*: the camera
+  timestamps its frame once written), and the status line adds the frames lost (a
+  frame the loop was too late for).
 
   Measured on an RTX 5060 Ti, 560 x 560 uint16 frames in 30 packets written over
   300 µs, calIntensityNorm (36564 pixels) -> mvm (97 modes) -> applyGain -> mvm
   (96 actuators), from the end of the camera frame to the last output (median /
-  90th percentile): 121 / 163 µs by whole frames, 99 / 115 µs with ``-W``,
-  58 / 76 µs with ``-P 0``, 46 / 57 µs with ``-P -1``
+  90th percentile): 144 / 171 µs by whole frames, 108 / 131 µs with ``-W``,
+  76 / 88 µs with ``-P 0``, 62 / 72 µs with ``-P -1``
   (``tests/test_part_gpu_pipeline.py --bench``).
 
 Once per second the pipeline prints its average and worst latency per frame,
