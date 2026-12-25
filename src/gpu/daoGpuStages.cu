@@ -116,7 +116,7 @@ extern "C" void daoGpuPortDownload(daoGpuPort *p, cudaStream_t s)
  * in the background instead: its SHM is pinned, the copy goes on a stream of its
  * own into a second buffer while the frames go on, and the buffers are swapped
  * between two frames once it is done. The copy goes 1 MB at a time, the next piece
- * queued (at the next update) once the last one is done: a frame's own copies (the
+ * queued (at the next update, see daoGpuSetParamPhase) once the last one is done: a frame's own copies (the
  * camera frame with hostAccess: copy) share the copy engine, and wait at most for
  * one piece (tens of us) instead of the whole copy. The kernels then read another buffer: the
  * stage's update says DAO_GPU_RECAPTURE (daoGpuStageUpdate), the runner captures
@@ -125,6 +125,7 @@ static int gAsyncUpload = 0;
 static size_t gAsyncMinBytes = (size_t) 1 << 20;
 static const size_t gAsyncChunk = (size_t) 1 << 20;  /* bytes queued at a time */
 static cudaStream_t gUploadStream = NULL;            /* the background copies, lowest priority */
+static int gParamPhase = DAO_GPU_PARAMS_ALL;
 static unsigned long gParamSwaps = 0;                 /* buffers swapped: a graph to capture again */
 
 extern "C" void daoGpuSetParamUpload(int async, size_t minBytes)
@@ -132,6 +133,8 @@ extern "C" void daoGpuSetParamUpload(int async, size_t minBytes)
     gAsyncUpload = async;
     gAsyncMinBytes = minBytes;
 }
+
+extern "C" void daoGpuSetParamPhase(int phase) { gParamPhase = phase; }
 
 struct Param {
     IMAGE *im;
@@ -194,6 +197,9 @@ static int paramInit(Param *p, IMAGE *im, size_t bytes)
 /* 1: reloaded (d holds the new values), 0: unchanged (or still copying), -1: error */
 static int paramSync(Param *p)
 {
+    int background = p->async && p->loaded;
+    if (gParamPhase == (background ? DAO_GPU_PARAMS_BEFORE_FRAME : DAO_GPU_PARAMS_BACKGROUND))
+        return 0;
     if (p->async && p->copying) {
         cudaError_t e = cudaEventQuery(p->done);
         if (e == cudaErrorNotReady)
