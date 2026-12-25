@@ -141,6 +141,12 @@ daoGpuStage *daoGpuLeakyIntegratorCreate(daoGpuPort *in, IMAGE *loop, IMAGE *gai
  * (the kernels read the other buffer: the graph is captured again, once). Twice the
  * GPU memory for those parameters. */
 void daoGpuSetParamUpload(int async, size_t minBytes);
+/* Which parameters the next daoGpuStageUpdate calls look at: all (default), only those
+ * uploaded before a frame, or only the background ones. A runner that calls the update
+ * a second time once the frame is published keeps the copies and the new graph out of
+ * the frames. */
+enum { DAO_GPU_PARAMS_ALL, DAO_GPU_PARAMS_BEFORE_FRAME, DAO_GPU_PARAMS_BACKGROUND };
+void daoGpuSetParamPhase(int phase);
 
 const char *daoGpuStageName(const daoGpuStage *s);
 daoGpuPort *daoGpuStageOutput(daoGpuStage *s);
