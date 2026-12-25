@@ -166,6 +166,7 @@ static void ocamFrameEnd(void *c, uint64_t frame)
 static void ocamWhole(void *c)
 {
     OcamCtx *x = c;
+    x->out[0].md[0].cnt2 = x->raw[0].md[0].cnt2;   // frame ID: the input's frame number
     if (x->binning == 2)
     {
         uint8_t  *src = x->raw[0].array.UI8;

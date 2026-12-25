@@ -149,6 +149,7 @@ static void mvmFrameEnd(void *c, uint64_t frame)
 static void mvmWhole(void *c)
 {
     MvmCtx *x = c;
+    x->out[0].md[0].cnt2 = x->in[0].md[0].cnt2;   // frame ID: the input's frame number
     // y = M x   with M row-major [nOutputs x nInputs], lda = nInputs
     if (x->isFloat)
         cblas_sgemv(CblasRowMajor, CblasNoTrans, x->nOutputs, x->nInputs, 1.0f, x->matrix[0].array.F, x->nInputs,

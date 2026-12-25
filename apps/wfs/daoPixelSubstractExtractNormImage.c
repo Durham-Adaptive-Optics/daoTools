@@ -202,6 +202,7 @@ static void normFrameEnd(void *c, uint64_t frame)
 static void normWhole(void *c)
 {
     NormCtx *x = c;
+    x->out[0].md[0].cnt2 = x->a[0].md[0].cnt2;   // frame ID: the input's frame number
     daoToolsShmSubstractExtractNormImage(x->a, x->b, x->mask, x->out);
 }
 
