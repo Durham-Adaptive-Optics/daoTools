@@ -739,6 +739,7 @@ extern "C" daoGpuStage *daoGpuMvmCreate(daoGpuPort *in, IMAGE *matrix, daoGpuPor
     m->base.name = "mvm";
     m->base.in = in;
     m->base.out = out;
+    m->base.cnt2FromIn = 1;
     m->base.update = mvmUpdate;
     m->base.run = mvmRun;
     m->base.destroy = mvmDestroy;
@@ -1408,6 +1409,7 @@ extern "C" daoGpuStage *daoGpuDescrambleOcam2Create(daoGpuPort *raw, IMAGE *lut,
     d->base.name = "descrambleOcam2";
     d->base.in = raw;
     d->base.out = out;
+    d->base.cnt2FromIn = 1;
     d->base.update = descrambleUpdate;
     d->base.run = descrambleRun;
     d->base.destroy = descrambleDestroy;

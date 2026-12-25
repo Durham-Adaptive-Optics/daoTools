@@ -115,6 +115,7 @@ static int realTimeLoop()
         if (daoToolsWait(ocamRawShm, semNb, 1.0) == DAO_SUCCESS)
         {
             daoToolsLoopStatusStart(&status);
+            ocamShm[0].md[0].cnt2 = ocamRawShm[0].md[0].cnt2;   // frame ID: the input's frame number
             if (binning == 2)
             {
                 uint8_t  *src = ocamRawShm[0].array.UI8;

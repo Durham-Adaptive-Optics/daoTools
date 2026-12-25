@@ -101,6 +101,7 @@ static int realTimeLoop()
         if (daoToolsWait(inAShm, semNb, 1.0) == DAO_SUCCESS)
         {
             daoToolsLoopStatusStart(&status);
+            extractShm[0].md[0].cnt2 = inAShm[0].md[0].cnt2;   // frame ID: the input's frame number
             daoToolsShmSubstractExtractNormImage(inAShm, inBShm, maskShm, extractShm);
 
             float sum = 0.0f;                        // total flux, for the status line

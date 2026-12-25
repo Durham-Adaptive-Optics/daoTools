@@ -150,6 +150,7 @@ static int realTimeLoop()
         if (daoToolsWait(inShm, semNb, 1.0) == DAO_SUCCESS)
         {
             daoToolsLoopStatusStart(&status);
+            calShm[0].md[0].cnt2 = inShm[0].md[0].cnt2;   // frame ID: the input's frame number
             if (calShm[0].md[0].atype == _DATATYPE_FLOAT)
             {
                 daoToolsShmCalibrate(inShm, ffShm, bgShm, calShm);

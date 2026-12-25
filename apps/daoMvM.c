@@ -156,6 +156,7 @@ void * realTimeLoop(void *thread_data)
             continue;
         }
         daoToolsLoopStatusStart(&status);
+        outputShm[0].md[0].cnt2 = inputShm[0].md[0].cnt2;   // frame ID: the input's frame number
         // y = M x   with M row-major [nOutputs x nInputs], lda = nInputs
         if (isFloat)
             cblas_sgemv(CblasRowMajor, CblasNoTrans, nOutputs, nInputs, alpha_f,
