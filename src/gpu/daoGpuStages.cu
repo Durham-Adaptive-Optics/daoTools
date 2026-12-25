@@ -395,6 +395,8 @@ struct CustomStage {
 static int customUpdate(daoGpuStage *b, cudaStream_t st)
 {
     CustomStage *c = (CustomStage *) b;
+    if (gParamPhase == DAO_GPU_PARAMS_BACKGROUND)    /* once per frame, before it */
+        return 0;
     return c->ops.update ? c->ops.update(c->self, st) : 0;
 }
 static int customRun(daoGpuStage *b, cudaStream_t st) { return ((CustomStage *) b)->ops.run(((CustomStage *) b)->self, st); }
@@ -914,6 +916,8 @@ static int integUpdate(daoGpuStage *b, cudaStream_t)
     int r1 = paramSync(&g->gain), r2 = paramSync(&g->leak), r3 = g->hasOffset ? paramSync(&g->offset) : 0;
     if (r1 < 0 || r2 < 0 || r3 < 0)
         return -1;
+    if (gParamPhase == DAO_GPU_PARAMS_BACKGROUND)    /* the switches are read once per frame, before it */
+        return r1 || r2 || r3;
     const int enabled = !g->enable || scalarValue(g->enable) == 1;
     const int closed = scalarValue(g->loop) == 1;
     int publish = 1;
