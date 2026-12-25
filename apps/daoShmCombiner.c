@@ -115,6 +115,10 @@ void * shmNRealTimeLoop(void *thread_data)
             {
                 daoToolsLoopStatusStart(&status);
             }
+            if (args->shmId == masterChannel)      // the master channel's frame number, before publishing
+            {
+                shm[0].md[0].cnt2 = shmIn[masterChannel][0].md[0].cnt2;
+            }
             if (daoShmCombine(shmIn, shm, nbShm, nbVal) == DAO_ERROR)
             {
                 daoError("Combiner failed for thread %d\n", args->shmId);
@@ -128,7 +132,7 @@ void * shmNRealTimeLoop(void *thread_data)
         {
             daoToolsLoopStatusWait(&status);
         }
-        if (args->shmId == 1)                      // as before: thread 1 sets the frame number
+        if (masterChannel == -1 && args->shmId == 1)   // any channel: thread 1 sets the frame number
         {
             shm[0].md[0].cnt2 = shmIn[0][0].md[0].cnt2;
         }
