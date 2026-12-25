@@ -333,12 +333,14 @@ void * realTimeLoop(void *thread_data)
             continue;
         }
         daoToolsLoopStatusStart(&status);
+        uint64_t frame = inputShm[0].md[0].cnt2;
         if (useGraph)
             cudaGraphLaunch(graphExec, gStream);
         else
             mvmIssue();
         cudaStreamSynchronize(gStream);
-        // Publish the output.
+        // Publish the output, with the input's frame number.
+        outputShm[0].md[0].cnt2 = frame;
         daoShmSetDataPartFinalize(&outputShm[0]);
         daoToolsLoopStatusEnd(&status, NULL);
         // Off the critical path: refresh the matrix on the GPU if it changed.

@@ -53,9 +53,9 @@ How it works
   With ``paramUpload: async``, a parameter of 1 MB or more is copied in the
   background instead (its SHM pinned, into a second GPU buffer) while the
   frames go on with the old values; the first frame after the copy uses the
-  new ones, and the graph is captured again then (about 0.1 ms, once). The copy
-  goes 1 MB at a time, so that a frame's own copies (the camera frame with
-  ``hostAccess: copy``) never wait for more than one piece. It takes twice the
+  new ones, and the graph is captured again before it (about 0.1 ms, once). The
+  copy goes 1 MB at a time, one piece after each published frame, so that it stays
+  out of the frames' way (unless they follow each other without a pause). It takes twice the
   GPU memory for those parameters; smaller ones are still copied between
   frames. With a 200 MB matrix rewritten while the frames ran
   (``tests/bench_param_upload.py``, a 0.5 ms frame): the frame of each reload

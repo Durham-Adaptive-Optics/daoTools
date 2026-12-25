@@ -98,9 +98,9 @@
  *   paramUpload: async                 # (default: sync)
  * a parameter of 1 MB or more is copied in the background instead, into a second GPU
  * buffer, while the frames go on with the old values; the first frame after the copy
- * uses the new ones (the graph captured again then, about 0.1 ms once). The copy goes
- * 1 MB at a time: a frame's own copies wait for one piece at most. Twice the GPU
- * memory for those parameters; smaller ones are still copied between frames.
+ * uses the new ones (the graph captured again before it, about 0.1 ms once). The copy
+ * goes 1 MB at a time, one piece after each published frame, out of the frames' way.
+ * Twice the GPU memory for those parameters; smaller ones are still copied between frames.
  *
  * A stage can be silent for a frame (e.g. a disabled integrator): its output is not
  * published. A stage whose input comes from a silent stage is silent too, and is not
@@ -934,6 +934,7 @@ static int run(const char *configPath, int cpu, int onlyStage, bool stageTimesta
             accWake += ((double)(rt.tv_sec - ts.tv_sec) * 1e9 + (double)(rt.tv_nsec - ts.tv_nsec)) * 1e-3;
         }
         bool paramsOk = true, recapture = false;
+        daoGpuSetParamPhase(DAO_GPU_PARAMS_BEFORE_FRAME);
         for (daoGpuStage *s : p.stages) {                // rare: new flat, matrix, gain...
             int r = daoGpuStageUpdate(s, st);
             paramsOk = r >= 0 && paramsOk;
@@ -978,6 +979,15 @@ static int run(const char *configPath, int cpu, int onlyStage, bool stageTimesta
         double dt = nowUs() - t0;
         for (daoGpuStage *s : p.stages)                  // after publishing: reference updates...
             daoGpuStagePost(s, st);
+        daoGpuSetParamPhase(DAO_GPU_PARAMS_BACKGROUND);  // ... and a piece of a large new matrix
+        recapture = false;
+        for (daoGpuStage *s : p.stages)
+            recapture = daoGpuStageUpdate(s, st) == DAO_GPU_RECAPTURE || recapture;
+        if (recapture && useGraph && !capture()) {
+            cudaGetLastError();
+            useGraph = false;
+            daoWarning("CUDA graph capture failed, launching the stages one by one\n");
+        }
         accUpd += t1 - t0;
         accGpu += t2 - t1;
         accPub += nowUs() - t2;

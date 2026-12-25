@@ -157,6 +157,7 @@ static void calFrameEnd(void *c, uint64_t frame)
 static void calWhole(void *c)
 {
     CalCtx *x = c;
+    x->cal[0].md[0].cnt2 = x->in[0].md[0].cnt2;   // frame ID: the input's frame number
     if (x->cal[0].md[0].atype == _DATATYPE_FLOAT)
     {
         daoToolsShmCalibrate(x->in, x->ff, x->bg, x->cal);
