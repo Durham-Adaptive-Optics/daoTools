@@ -182,7 +182,11 @@ channels, written by other processes, are read as they are after the frame (a
 change shows at the next frame, as with ``daoShmCombiner -m 0``). It is silent
 with the stage writing its first pipeline-written channel, whose ``cnt2`` it
 copies (else the first channel's). Combine steps come after every GPU stage, and
-not with ``-s``. The same stage runs in :doc:`cpu_pipeline`.
+not with ``-s``. With ``first: true``, when the last stage writes one of the
+channels, only what the command needs is done before it: the other outputs are
+copied to the host and published after it, in the order of the stages. A reader
+woken by the command must then wait for the other outputs of its frame (same
+``cnt2``). ``first`` is ignored with ``stageTimestamps``. The same stage (without ``first``) runs in :doc:`cpu_pipeline`.
 
 With ``alpha > 0``, the correlation centroiders update their reference image
 after each frame is published (off the critical path), as the ``-a`` option of

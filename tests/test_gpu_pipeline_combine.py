@@ -5,7 +5,8 @@ daoGpuPipeline combine: the DM channels summed on the host after the GPU stages.
 A pipeline slice (GPU, host SHMs) -> combine (nb: 3): the slice writes dmCmd00, the
 test writes dmCmd01 and dmCmd02 (other processes in a real loop). Each frame dmCmd must
 be dmCmd00 + dmCmd01 + dmCmd02 (daoShmCombine's sum, in channel order: bit for bit),
-with dmCmd00's cnt2, including after the other channels change.
+with dmCmd00's cnt2, including after the other channels change. A stage before it writes
+another output, which must be complete with the same cnt2. Then again with first: true.
 
     python3 tests/test_gpu_pipeline_combine.py        (after waf build; exit code = failures)
 """
@@ -28,7 +29,7 @@ D = "/dev/shm/daoGpuCombineTest"
 N = 97
 
 
-def main():
+def main(first):
     os.makedirs(D, exist_ok=True)
     P = lambda n: f"{D}/{n}.im.shm"
     rng = np.random.default_rng(0)
@@ -36,12 +37,14 @@ def main():
     ch = [daoShm.shm(P(f"gcDmCmd{k:02d}"), (0.1 * rng.standard_normal((N, 1))).astype(np.float32))
           for k in range(3)]
     out = daoShm.shm(P("gcDmCmd"), np.zeros((N, 1), np.float32))
+    mid = daoShm.shm(P("gcMid"), np.zeros((2 * N - 5, 1), np.float32))
     with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
         f.write(f"""device: 0
 trigger: {{shm: {P('gcIn')}}}
 stages:
-  - slice: {{in: {P('gcIn')}, out: {P('gcDmCmd00')}, offset: 10}}
-  - combine: {{out: {P('gcDmCmd')}, nb: 3}}
+  - slice: {{in: {P('gcIn')}, out: {P('gcMid')}, offset: 5}}
+  - slice: {{in: {P('gcMid')}, out: {P('gcDmCmd00')}, offset: 5}}
+  - combine: {{out: {P('gcDmCmd')}, nb: 3, first: {str(first).lower()}}}
 """)
         cfg = f.name
     env = dict(os.environ, LD_LIBRARY_PATH=os.path.join(BUILD, "src") + ":" + os.environ.get("LD_LIBRARY_PATH", ""))
@@ -74,7 +77,12 @@ stages:
             if out.image.md[0].cnt2 != 100 * step + i:
                 print(f"step {step} frame {i}: cnt2 {out.image.md[0].cnt2}, expected {100 * step + i}")
                 failures += 1
-        print(f"step {step} (other channels {'changed' if step else 'initial'}): "
+            while ch[0].image.md[0].cnt2 != 100 * step + i and time.time() - t0 < 2:
+                time.sleep(0.0005)                    # the last output published
+            if mid.image.md[0].cnt2 != 100 * step + i or not np.array_equal(mid.get_data(), x[5:]):
+                print(f"step {step} frame {i}: wrong intermediate output, cnt2 {mid.image.md[0].cnt2}")
+                failures += 1
+        print(f"first: {first}, step {step} (other channels {'changed' if step else 'initial'}): "
               f"{'PASS' if failures == before else 'FAIL'}")
     p.send_signal(signal.SIGINT)
     try:
@@ -98,4 +106,4 @@ stages:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(False) + main(True))

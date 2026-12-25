@@ -88,6 +88,9 @@
  *       a host SHM, as channel 00): the DM command without waking another process.
  *       Silent with the stage writing one of its channels (the first such); cnt2 from
  *       that channel, else from the first. Last in the list; not with -s
+ *       first: true (default false), when the last stage writes one of the channels: only
+ *       what the command needs is done before it. The other outputs are copied to the host
+ *       and published after it, the last stage's included, in the order of the stages.
  *
  * Stage types from other libraries (see daoGpuStages.h, daoGpuRegisterStage):
  *   plugins: [/path/to/libmyStages.so]    # each exports daoGpuPluginRegister()
@@ -191,6 +194,7 @@ struct Pipeline {
     std::vector<char> upstream;                               // its input was published this frame: run it
     std::vector<char> pub;                                    // its output is published this frame
     std::vector<HostCombine> combines;                        // after the stages, on the host
+    bool commandFirst = false;                                // combine.first: before the other outputs
 
     IMAGE *shm(const std::string &name)
     {
@@ -368,7 +372,13 @@ static void build(Pipeline &p, const YAML::Node &cfg)
         if (type == "combine") {                         // a host step after the GPU stages
             if (p.onlyStage >= 0)
                 throw std::runtime_error("combine runs in the whole pipeline only (else daoShmCombiner)");
+            const bool no = false;
             p.combines.push_back(makeCombine(p, a));
+            if (num<bool>(a, "first", type, &no)) {
+                if (p.combines.size() > 1 || p.combines[0].producer != (int) p.stages.size() - 1)
+                    throw std::runtime_error("combine: first needs one combine, of the last stage's output");
+                p.commandFirst = true;
+            }
             continue;
         }
         if (!p.combines.empty())
@@ -617,6 +627,8 @@ static bool enqueueFrame(Pipeline &p, cudaStream_t st)
         if (!p.pub[k])                                   // not published this frame: host SHM left alone
             continue;
         bool last = k + 1 == p.stages.size();
+        if (p.commandFirst && !last)                     // copied after the command (copyOutputs)
+            continue;
         if (!needsCopyOut(o)) {                          // written in place: ready now
             if (last)
                 stamps.atEnd(k);
@@ -653,6 +665,36 @@ static bool enqueueFrame(Pipeline &p, cudaStream_t st)
         cudaStreamWaitEvent(st, stamps.joined, 0);
     }
     return true;
+}
+
+/* commandFirst: the copies left out of the frame by enqueueFrame */
+static bool copyOutputs(Pipeline &p, cudaStream_t st)
+{
+    for (size_t k = 0; k + 1 < p.stages.size(); k++)
+        if (p.pub[k] && needsCopyOut(p.outputs[k]))
+            daoGpuPortDownload(p.outputs[k], st);
+    return cudaStreamSynchronize(st) == cudaSuccess;
+}
+
+/* The cnt2 stage k's output gets in publish(), known before it */
+static uint64_t outputCnt2(const Pipeline &p, int k)
+{
+    long long cnt2 = daoGpuStageOutputCnt2(p.stages[k]);
+    if (cnt2 < 0)                                        // the stage keeps it
+        return p.outputs[k]->shm->md[0].cnt2;
+    return p.producer[k] < 0 ? (uint64_t) cnt2 : outputCnt2(p, p.producer[k]);
+}
+
+/* The DM command, without another process */
+static void combine(Pipeline &p)
+{
+    for (HostCombine &c : p.combines) {
+        if (c.producer >= 0 && !p.pub[c.producer])       // its channel's stage is silent
+            continue;
+        c.out->md[0].cnt2 = p.commandFirst ? outputCnt2(p, c.producer) : c.in->md[0].cnt2;
+        if (daoShmCombine(c.chans.data(), c.out, (int) c.chans.size(), (int) c.n) == DAO_ERROR)
+            daoError("combine: %s failed\n", c.out->name);
+    }
 }
 
 /* tEnd: CLOCK_REALTIME (ns) right after the frame's synchronisation, i.e. at the end
@@ -878,6 +920,10 @@ static int run(const char *configPath, int cpu, int onlyStage, bool stageTimesta
                && enqueueFrame(p, st) && cudaStreamEndCapture(st, &graph) == cudaSuccess
                && cudaGraphInstantiateWithFlags(&exec, graph, 0) == cudaSuccess;
     };
+    if (p.commandFirst && (prof.on || stamps.on)) {
+        daoWarning("combine: first ignored with the stage timestamps or the profile\n");
+        p.commandFirst = false;
+    }
     bool useGraph = !prof.on && capture();
     if (!useGraph) {
         cudaGetLastError();
@@ -968,15 +1014,17 @@ static int run(const char *configPath, int cpu, int onlyStage, bool stageTimesta
         double t2 = nowUs();
         if (prof.on)
             prof.collect();
-        publish(p, tEnd);
-        for (HostCombine &c : p.combines) {              // the DM command, without another process
-            if (c.producer >= 0 && !p.pub[c.producer])   // its channel's stage is silent
-                continue;
-            c.out->md[0].cnt2 = c.in->md[0].cnt2;
-            if (daoShmCombine(c.chans.data(), c.out, (int) c.chans.size(), (int) c.n) == DAO_ERROR)
-                daoError("combine: %s failed\n", c.out->name);
+        if (!p.commandFirst)
+            publish(p, tEnd);
+        combine(p);
+        double dt = nowUs() - t0;                        // the command is out
+        if (p.commandFirst) {
+            if (!copyOutputs(p, st)) {
+                daoError("GPU error: %s\n", cudaGetErrorString(cudaGetLastError()));
+                break;
+            }
+            publish(p, realtimeNs());
         }
-        double dt = nowUs() - t0;
         for (daoGpuStage *s : p.stages)                  // after publishing: reference updates...
             daoGpuStagePost(s, st);
         daoGpuSetParamPhase(DAO_GPU_PARAMS_BACKGROUND);  // ... and a piece of a large new matrix
