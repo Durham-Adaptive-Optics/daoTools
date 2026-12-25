@@ -995,6 +995,200 @@ extern "C" daoGpuStage *daoGpuLeakyIntegratorCreate(daoGpuPort *in, IMAGE *loop,
     return &g->base;
 }
 
+/* ----------------------------------------------------------- modalFilter */
+/* The controller of each mode, a filter of order M <= FILTER_MAX (the coefficients and
+ * their layout are those of daoChaosController):
+ *   a0 u[k] = -(b0 y'[k] + ... + bM y'[k-M]) - a1 u[k-1] - ... - aM u[k-M],  y' = y - offset
+ * The kernel only does u = c - g * y (g = b0 / a0). c, everything that comes from the
+ * past, is computed on the host once the frame is published (filterPost), in double.
+ *   advanced == 0:  b0 = gain, a0 = 1, a1 = -leak: the leaky integrator, unclipped
+ *   advanced == 1:  the coefficients of A and B, read when `advanced` is written
+ * Loop open: u = 0, published every frame, and the past is forgotten.
+ * Where the DM command passes +-limit, the past keeps what the DM received (anti-windup):
+ * u -= C2M . (command - clipped command). */
+#define FILTER_MAX 3
+
+struct FilterStage {
+    daoGpuStage base;
+    IMAGE *loop, *gain, *leak, *ctrlA, *ctrlB, *advanced, *offset, *command, *c2m;
+    double limit;
+    int n, order, on, past;                          /* past: frames since the loop closed, <= order */
+    uint64_t c0advanced;
+    double *a, *b;                                   /* n x (order + 1), copies of A and B */
+    double *u, *y;                                   /* n x order: the last frames, newest first */
+    double *c, *g;
+    int closed, *dClosed;                            /* the loop switch, and its copy on the GPU */
+    float *hCgy, *dCg;                               /* c, g and y (n values each), pinned; c, g on the GPU */
+};
+
+__global__ void modalFilterKernel(const int *closed, const float *cg, const float *y, float *u, int n)
+{
+    const int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= n)
+        return;
+    const float v = cg[k] - cg[n + k] * (isfinite(y[k]) ? y[k] : 0.f);
+    u[k] = *closed && isfinite(v) ? v : 0.f;
+}
+
+static double coefficient(const IMAGE *im, long k)
+{
+    return im->md[0].atype == _DATATYPE_DOUBLE ? im->array.D[k] : im->array.F[k];
+}
+
+/* c and g of the next frame */
+static int filterPrepare(FilterStage *f)
+{
+    const int M = f->order;
+    if (f->c0advanced != cnt0(f->advanced)) {
+        f->c0advanced = cnt0(f->advanced);
+        f->on = scalarValue(f->advanced) == 1;
+        for (long k = 0; k < (long) f->n * (M + 1) && f->on; k++) {
+            f->a[k] = coefficient(f->ctrlA, k);
+            f->b[k] = coefficient(f->ctrlB, k);
+        }
+        daoInfo("modalFilter: %s\n", f->on ? "filter coefficients (re)loaded" : "gain and leak");
+    }
+    for (int j = 0; j < f->n; j++) {
+        const double classicA[FILTER_MAX + 1] = {1, -f->leak->array.F[j]}, classicB[FILTER_MAX + 1] = {f->gain->array.F[j]};
+        const double *a = f->on ? f->a + j * (M + 1) : classicA, *b = f->on ? f->b + j * (M + 1) : classicB;
+        const double *u = f->u + j * M, *y = f->y + j * M, offset = f->offset ? f->offset->array.F[j] : 0;
+        double sum = offset * b[0];
+        for (int i = 1; i <= f->past; i++)
+            sum -= b[i] * (y[i - 1] - offset) + a[i] * u[i - 1];
+        f->c[j] = a[0] != 0 ? sum / a[0] : 0;        /* a0 = 0: a mode without filter, u = 0 */
+        f->g[j] = a[0] != 0 ? b[0] / a[0] : 0;
+        f->hCgy[j] = (float) f->c[j];
+        f->hCgy[f->n + j] = (float) f->g[j];
+    }
+    /* on the GPU before the next frame: read over PCIe by the kernel, they cost it several us */
+    return cudaMemcpy(f->dCg, f->hCgy, 2 * f->n * sizeof(float), cudaMemcpyHostToDevice) == cudaSuccess;
+}
+
+/* The frame's command and input become the past */
+static int filterPost(daoGpuStage *s, cudaStream_t st)
+{
+    FilterStage *f = (FilterStage *) s;
+    const int n = f->n, M = f->order;
+    float *y = f->hCgy + 2 * n;
+    if (cudaMemcpyAsync(y, s->in->d, n * sizeof(float), cudaMemcpyDefault, st) != cudaSuccess
+        || cudaStreamSynchronize(st) != cudaSuccess)
+        return 0;
+    if (!f->closed) {
+        f->past = 0;
+        return filterPrepare(f);
+    }
+    for (int j = 0; j < n; j++) {
+        const double yj = isfinite(y[j]) ? y[j] : 0, uj = f->c[j] - f->g[j] * yj;
+        memmove(f->u + j * M + 1, f->u + j * M, (M - 1) * sizeof(double));
+        memmove(f->y + j * M + 1, f->y + j * M, (M - 1) * sizeof(double));
+        f->u[j * M] = isfinite(uj) ? uj : 0;
+        f->y[j * M] = yj;
+    }
+    if (f->past < M)
+        f->past++;
+    const long nAct = f->command ? f->command->md[0].nelement : 0;
+    for (long i = 0; i < nAct; i++) {                /* usually none is beyond the limit */
+        const double v = f->command->array.F[i], excess = v - fmin(fmax(v, -f->limit), f->limit);
+        for (int j = 0; j < n && excess != 0 && isfinite(excess); j++)
+            f->u[j * M] -= f->c2m->array.F[j * nAct + i] * excess;
+    }
+    return filterPrepare(f);
+}
+
+static int filterUpdate(daoGpuStage *b, cudaStream_t)
+{
+    FilterStage *f = (FilterStage *) b;
+    const int closed = scalarValue(f->loop) == 1;
+    if (gParamPhase == DAO_GPU_PARAMS_BACKGROUND || closed == f->closed)   /* read once per frame, before it */
+        return 0;
+    f->closed = closed;
+    return cudaMemcpy(f->dClosed, &closed, sizeof closed, cudaMemcpyHostToDevice) == cudaSuccess ? 0 : -1;
+}
+
+static int filterRun(daoGpuStage *b, cudaStream_t st)
+{
+    FilterStage *f = (FilterStage *) b;
+    modalFilterKernel<<<(f->n + 255) / 256, 256, 0, st>>>(f->dClosed, f->dCg, (const float *) b->in->d,
+                                                          (float *) b->out->d, f->n);
+    return cudaGetLastError() == cudaSuccess;
+}
+
+static void filterDestroy(daoGpuStage *b)
+{
+    FilterStage *f = (FilterStage *) b;
+    cudaFree(f->dClosed);
+    cudaFreeHost(f->hCgy);
+    cudaFree(f->dCg);
+    free(f->a);                                      /* one block for all the double arrays */
+    free(f);
+}
+
+extern "C" daoGpuStage *daoGpuModalFilterCreate(daoGpuPort *in, IMAGE *loop, IMAGE *gain, IMAGE *leak,
+                                                IMAGE *ctrlA, IMAGE *ctrlB, IMAGE *advanced, IMAGE *offset,
+                                                IMAGE *command, IMAGE *c2m, float limit, daoGpuPort *out)
+{
+    const long n = nelem(in), taps = ctrlA->md[0].size[0], M = taps - 1;
+    auto isCoeff = [&](const IMAGE *im) {
+        return (isFloat(im) || im->md[0].atype == _DATATYPE_DOUBLE) && im->md[0].size[0] == ctrlA->md[0].size[0]
+               && (long) im->md[0].nelement == n * taps;
+    };
+    if (!isFloat(in) || !isFloat(out) || !isFloat(gain) || !isFloat(leak) || nelem(out) < n || nelem(gain) < n
+        || nelem(leak) < n || (offset && (!isFloat(offset) || nelem(offset) < n))) {
+        daoError("modalFilter: float SHMs of %ld values expected (%s -> %s)\n", n, in->shm->name, out->shm->name);
+        return NULL;
+    }
+    if (M < 1 || M > FILTER_MAX || !isCoeff(ctrlA) || !isCoeff(ctrlB)) {
+        daoError("modalFilter: %s and %s must be (order + 1) x %ld, order 1 to %d, float or double\n", ctrlA->name,
+                 ctrlB->name, n, FILTER_MAX);
+        return NULL;
+    }
+    if (command && (!c2m || !isFloat(command) || !isFloat(c2m) || (long) c2m->md[0].size[0] < n
+                    || c2m->md[0].size[1] != command->md[0].nelement)) {
+        daoError("modalFilter: %s needs a float c2m of %ld modes x its %ld values\n", command->name, n,
+                 (long) command->md[0].nelement);
+        return NULL;
+    }
+    FilterStage *f = (FilterStage *) calloc(1, sizeof *f);
+    f->base.name = "modalFilter";
+    f->base.in = in;
+    f->base.out = out;
+    f->base.cnt2FromIn = 1;
+    f->base.update = filterUpdate;
+    f->base.run = filterRun;
+    f->base.post = filterPost;
+    f->base.destroy = filterDestroy;
+    f->loop = loop;
+    f->gain = gain;
+    f->leak = leak;
+    f->ctrlA = ctrlA;
+    f->ctrlB = ctrlB;
+    f->advanced = advanced;
+    f->offset = offset;
+    f->command = command;
+    f->c2m = c2m;
+    f->limit = limit;
+    f->n = (int) n;
+    f->order = (int) M;
+    f->c0advanced = ~cnt0(advanced);                 /* read at once */
+    f->a = (double *) calloc(n * (2 * taps + 2 * M + 2), sizeof(double));
+    f->b = f->a + n * taps;
+    f->u = f->b + n * taps;
+    f->y = f->u + n * M;
+    f->c = f->y + n * M;
+    f->g = f->c + n;
+    f->closed = -1;                                  /* copied at the first update */
+    if (cudaMalloc(&f->dClosed, sizeof(int)) != cudaSuccess
+        || cudaHostAlloc((void **) &f->hCgy, 3 * n * sizeof(float), cudaHostAllocDefault) != cudaSuccess
+        || cudaMalloc(&f->dCg, 2 * n * sizeof(float)) != cudaSuccess || !filterPrepare(f)) {
+        daoError("modalFilter: allocation failed\n");
+        filterDestroy(&f->base);
+        return NULL;
+    }
+    daoInfo("modalFilter: %s -> %s, %ld modes, order %ld at most, loop %s%s%s\n", in->shm->name, out->shm->name, n,
+            M, loop->name, command ? ", anti-windup on " : "", command ? command->name : "");
+    return &f->base;
+}
+
 /* ======================================================== pixel stages */
 /* ------------------------------------------------------- pixelCalibrate */
 /* daoPixelCalibrate: out = (raw - bg) * ff over the output's size */
