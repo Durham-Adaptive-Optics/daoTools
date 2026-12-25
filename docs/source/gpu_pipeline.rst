@@ -152,6 +152,13 @@ parameters.
      - ``daoLeakyIntegrator``
      - ``in``, ``out`` (the state), ``loop``, ``gain``, ``leak``, optional ``enable``,
        ``offset``, ``modal`` (``-m``), ``keepPiston`` (``-P``), ``clip`` (``-c``, default 10)
+   * - ``modalFilter``
+     - ``daoChaosController``'s control law, order 3 at most
+     - ``in``, ``out``, ``loop``, ``gain``, ``leak`` (one per value), ``ctrlA``, ``ctrlB``
+       (order + 1 coefficients per value), ``advanced`` (0: gain and leak, 1: ``ctrlA`` and
+       ``ctrlB``, read when ``advanced`` is written), optional ``offset``, ``command`` and
+       ``c2m`` (total DM command and command-to-modes matrix: beyond +- ``limit``, default 1,
+       the filter remembers the limited command; not with one process per stage)
    * - ``combine`` (host, last)
      - ``daoShmCombiner``
      - ``out``, ``channels`` (a list), or ``nb`` (``<out>00`` .. ``<out>NN``, as

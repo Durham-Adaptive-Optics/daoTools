@@ -442,6 +442,13 @@ static void build(Pipeline &p, const YAML::Node &cfg)
                                             num<bool>(a, "keepPiston", type, &no), num<float>(a, "clip", type, &clip),
                                             out);
         }
+        else if (type == "modalFilter") {
+            const float limit = 1.f;
+            // one process per stage: the DM command is not yet this frame's, no anti-windup
+            s = daoGpuModalFilterCreate(in, shm("loop"), shm("gain"), shm("leak"), shm("ctrlA"), shm("ctrlB"),
+                                        shm("advanced"), optShm("offset"), p.onlyStage < 0 ? optShm("command") : nullptr,
+                                        optShm("c2m"), num<float>(a, "limit", type, &limit), out);
+        }
         else if (type == "slice") {
             const long zero = 0, all = -1;
             s = daoGpuSliceCreate(in, num<long>(a, "offset", type, &zero), num<long>(a, "count", type, &all), out);

@@ -721,6 +721,87 @@ int main(int argc, char **argv)
         daoGpuStageDestroy(s);
     }
 
+    /* ---------------------------------------------------- modalFilter */
+    /* The difference equation written out: gain and leak, then an order 3 filter loaded in
+     * closed loop, open, closed again; the DM command (command = c2m^T . modes here, c2m
+     * orthogonal) beyond the limit on some frames, the limited one then remembered. */
+    for (int windup = 0; windup < 2; windup++) {
+        const int n = 97, M = 3;
+        auto name = [&](const char *what) { return std::string(windup ? "w" : "f") + what; };
+        IMAGE *in = mk(name("In").c_str(), n, 1, _DATATYPE_FLOAT), *out = mk(name("Out").c_str(), n, 1, _DATATYPE_FLOAT);
+        IMAGE *loop = mk(name("Loop").c_str(), 1, 1, _DATATYPE_UINT32), *adv = mk(name("Adv").c_str(), 1, 1, _DATATYPE_UINT32);
+        IMAGE *gain = mk(name("Gain").c_str(), n, 1, _DATATYPE_FLOAT), *leak = mk(name("Leak").c_str(), n, 1, _DATATYPE_FLOAT);
+        IMAGE *off = mk(name("Off").c_str(), n, 1, _DATATYPE_FLOAT), *cmd = mk(name("Cmd").c_str(), n, 1, _DATATYPE_FLOAT);
+        IMAGE *A = mk(name("A").c_str(), M + 1, n, _DATATYPE_DOUBLE), *B = mk(name("B").c_str(), M + 1, n, _DATATYPE_DOUBLE);
+        IMAGE *c2m = mk(name("C2m").c_str(), n, n, _DATATYPE_FLOAT);
+        for (int j = 0; j < n; j++) {
+            gain->array.F[j] = uni(0.1f, 0.6f);
+            leak->array.F[j] = uni(0.9f, 1.f);
+            off->array.F[j] = uni(-0.01f, 0.01f);
+            for (int r = 0; r <= M; r++) {
+                A->array.D[j * (M + 1) + r] = r ? uni(-0.3f, 0.3f) : (j == 3 ? 0. : uni(0.8f, 1.2f));   /* mode 3: a0 = 0 */
+                B->array.D[j * (M + 1) + r] = uni(-0.5f, 0.5f);
+            }
+            for (int i = 0; i < n; i++)                          /* a permutation */
+                c2m->array.F[j * n + i] = i == (j + 5) % n;
+        }
+        const float limit = 0.3f;
+        daoGpuStage *s = daoGpuModalFilterCreate(port(in), loop, gain, leak, A, B, adv, off, windup ? cmd : nullptr,
+                                                 windup ? c2m : nullptr, limit, port(out));
+        std::vector<std::vector<double>> u, y;                   /* newest last, since the loop closed */
+        std::vector<float> expect(100 * n), got(100 * n);
+        long limited = 0;
+        for (int step = 0; step < 100 && s; step++) {
+            loop->array.UI32[0] = step >= 5 && (step < 60 || step >= 65);
+            if (step == 40) {
+                adv->array.UI32[0] = 1;
+                touch(adv);
+            }
+            const bool filter = step > 40;                       /* read after frame 40: used from the next one */
+            for (int j = 0; j < n; j++)
+                in->array.F[j] = uni(-0.2f, 0.2f);
+            if (step == 7)
+                in->array.F[5] = NAN;
+            if (!runStage(s, st))
+                break;
+            memcpy(&got[step * n], out->array.F, n * sizeof(float));
+            std::vector<double> un(n, 0.), yn(n);
+            for (int j = 0; j < n; j++) {
+                yn[j] = std::isnan(in->array.F[j]) ? 0. : in->array.F[j];
+                const double *a = A->array.D + j * (M + 1), *b = B->array.D + j * (M + 1);
+                const double o = off->array.F[j], a0 = filter ? a[0] : 1.;
+                double v = -(filter ? b[0] : (double) gain->array.F[j]) * (yn[j] - o);
+                for (int i = 1; i <= M && i <= (int) u.size(); i++)
+                    v -= (filter ? b[i] : 0.) * (y[y.size() - i][j] - o)
+                         + (filter ? a[i] : i == 1 ? -(double) leak->array.F[j] : 0.) * u[u.size() - i][j];
+                un[j] = a0 != 0 ? v / a0 : 0.;
+                if (!loop->array.UI32[0])
+                    un[j] = 0.;
+                expect[step * n + j] = (float) un[j];
+                cmd->array.F[(j + 5) % n] = out->array.F[j];
+                if (windup) {
+                    limited += fabs(un[j]) > limit;
+                    un[j] = std::fmin(std::fmax(un[j], -(double) limit), (double) limit);
+                }
+            }
+            daoGpuStagePost(s, st);
+            if (loop->array.UI32[0]) {
+                u.push_back(un);
+                y.push_back(yn);
+            } else {
+                u.clear();
+                y.clear();
+            }
+        }
+        check(windup ? "modalFilter, limited DM command remembered" : "modalFilter, gain/leak then order 3",
+              got.data(), expect.data(), 100 * n, 1e-5);
+        if (windup && !limited) {
+            printf("modalFilter: the limit was never reached\n");
+            failures++;
+        }
+        daoGpuStageDestroy(s);
+    }
+
     for (auto &c : created) {
         daoShmClose(c.second);
         unlink(c.first.c_str());
