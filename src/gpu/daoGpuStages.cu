@@ -136,6 +136,12 @@ extern "C" void daoGpuSetParamUpload(int async, size_t minBytes)
 
 extern "C" void daoGpuSetParamPhase(int phase) { gParamPhase = phase; }
 
+/* The pass after a published frame (DAO_GPU_PARAMS_BACKGROUND): only the background
+ * copies go on there. Everything else an update does (small parameters, LUTs, the
+ * integrator's enable / loop state, plugins) stays in the pass before the frame, once
+ * per frame, as without this pass. */
+static bool backgroundPass() { return gParamPhase == DAO_GPU_PARAMS_BACKGROUND; }
+
 struct Param {
     IMAGE *im;
     uint64_t c0;                                      /* the cnt0 of what d holds */
@@ -395,6 +401,8 @@ struct CustomStage {
 static int customUpdate(daoGpuStage *b, cudaStream_t st)
 {
     CustomStage *c = (CustomStage *) b;
+    if (backgroundPass())                             /* plugins: once per frame, before it */
+        return 0;
     return c->ops.update ? c->ops.update(c->self, st) : 0;
 }
 static int customRun(daoGpuStage *b, cudaStream_t st) { return ((CustomStage *) b)->ops.run(((CustomStage *) b)->self, st); }
@@ -524,6 +532,8 @@ static int calUpdate(daoGpuStage *b, cudaStream_t st)
 {
     CalStage *c = (CalStage *) b;
     (void) st;
+    if (backgroundPass())
+        return 0;
     if (c->c0ff == cnt0(c->ff) && c->c0bg == cnt0(c->bg) && c->c0ref == cnt0(c->ref)
         && c->c0illum == cnt0(c->illum))
         return 0;
@@ -796,6 +806,8 @@ static int gainUpdate(daoGpuStage *b, cudaStream_t st)
 {
     GainStage *g = (GainStage *) b;
     (void) st;
+    if (backgroundPass())
+        return 0;
     if (g->c0 == cnt0(g->gain))
         return 0;
     CUDA_OK(cudaMemcpy(g->dGain, g->gain->array.F, (g->modal ? g->n : 1) * sizeof(float),
@@ -914,6 +926,8 @@ static int integUpdate(daoGpuStage *b, cudaStream_t)
     int r1 = paramSync(&g->gain), r2 = paramSync(&g->leak), r3 = g->hasOffset ? paramSync(&g->offset) : 0;
     if (r1 < 0 || r2 < 0 || r3 < 0)
         return -1;
+    if (backgroundPass())                            /* enable / loop: before the frame that uses them */
+        return r1 || r2 || r3;
     const int enabled = !g->enable || scalarValue(g->enable) == 1;
     const int closed = scalarValue(g->loop) == 1;
     int publish = 1;
@@ -1116,6 +1130,8 @@ static int lutSync(IMAGE *mask, uint64_t *c0, long imSize, int **dLut, int *n, c
 static int extractUpdate(daoGpuStage *b, cudaStream_t)
 {
     ExtractStage *e = (ExtractStage *) b;
+    if (backgroundPass())
+        return 0;
     return lutSync(e->mask, &e->c0mask, nelem(b->in), &e->dLut, &e->n, b->out, b->name);
 }
 
@@ -1228,7 +1244,7 @@ __global__ void subExtractNormKernel(const float *in, const float *sub, const in
 static int subxUpdate(daoGpuStage *b, cudaStream_t)
 {
     SubExtractStage *e = (SubExtractStage *) b;
-    int r = lutSync(e->mask, &e->c0mask, nelem(b->in), &e->dLut, &e->n, b->out, b->name);
+    int r = backgroundPass() ? 0 : lutSync(e->mask, &e->c0mask, nelem(b->in), &e->dLut, &e->n, b->out, b->name);
     int r1 = paramSync(&e->sub), r2 = e->hasNorm ? paramSync(&e->norm) : 0;
     return r < 0 || r1 < 0 || r2 < 0 ? -1 : r | r1 | r2;
 }
@@ -1359,6 +1375,8 @@ __global__ void descrambleKernel(const uint8_t *raw, const int *off, uint16_t *o
 static int descrambleUpdate(daoGpuStage *b, cudaStream_t)
 {
     DescrambleStage *d = (DescrambleStage *) b;
+    if (backgroundPass())
+        return 0;
     if (d->c0lut == cnt0(d->lut))
         return 0;
     d->c0lut = cnt0(d->lut);

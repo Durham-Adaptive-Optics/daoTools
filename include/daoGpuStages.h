@@ -144,7 +144,9 @@ void daoGpuSetParamUpload(int async, size_t minBytes);
 /* Which parameters the next daoGpuStageUpdate calls look at: all (default), only those
  * uploaded before a frame, or only the background ones. A runner that calls the update
  * a second time once the frame is published keeps the copies and the new graph out of
- * the frames. */
+ * the frames. That second pass (DAO_GPU_PARAMS_BACKGROUND) only moves the background
+ * copies on: the rest of an update (small parameters, enable / loop state, the update
+ * of a stage written elsewhere) runs in the pass before the frame only. */
 enum { DAO_GPU_PARAMS_ALL, DAO_GPU_PARAMS_BEFORE_FRAME, DAO_GPU_PARAMS_BACKGROUND };
 void daoGpuSetParamPhase(int phase);
 
@@ -173,7 +175,8 @@ int  daoGpuStagePublishes(const daoGpuStage *s);
 void daoGpuStampTime(unsigned long long *t, cudaStream_t st);
 
 /* ------------------------------------------------ stages written elsewhere */
-/* A stage is its own functions and state. update() returns 0 (nothing
+/* A stage is its own functions and state. update() is called once per frame, before
+ * it (not in the DAO_GPU_PARAMS_BACKGROUND pass), and returns 0 (nothing
  * changed), 1 (parameters reloaded), DAO_GPU_RECAPTURE (the work run() enqueues
  * changed, e.g. new sizes: the runner captures its graph again) or < 0 (error:
  * the frame is skipped). run() returns 1 on success. post() is optional. */
