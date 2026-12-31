@@ -90,6 +90,7 @@
 #include <signal.h>
 #include <string.h>
 #include <time.h>
+#include <cmath>
 #include <algorithm>
 #include <atomic>
 #include <functional>
