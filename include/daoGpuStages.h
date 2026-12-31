@@ -138,10 +138,12 @@ daoGpuStage *daoGpuLeakyIntegratorCreate(daoGpuPort *in, IMAGE *loop, IMAGE *gai
  * read when advanced is written. advanced == 0: the leaky integrator of gain and leak (one per
  * value). Only u = c - g * y is done in the frame, the rest in daoGpuStagePost: call it after
  * each frame. command, c2m (NULL: none): the total DM command and its command-to-modes matrix;
- * beyond +-limit, the filter remembers the limited command. */
+ * beyond +-limit, the filter remembers the limited command. truncate (NULL: none), with the m2c:
+ * a switch; 1: the last modes are also forgotten then, 25 by 25, until the command without them
+ * peaks below 0.9 limit (cnt1: times since the loop closed, cnt2: modes kept). */
 daoGpuStage *daoGpuModalFilterCreate(daoGpuPort *in, IMAGE *loop, IMAGE *gain, IMAGE *leak, IMAGE *ctrlA,
                                      IMAGE *ctrlB, IMAGE *advanced, IMAGE *offset, IMAGE *command, IMAGE *c2m,
-                                     float limit, daoGpuPort *out);
+                                     float limit, IMAGE *m2c, IMAGE *truncate, daoGpuPort *out);
 
 /* How changed parameter SHMs are uploaded, for the stages created afterwards.
  * async 0 (default): between two frames, the frame waiting for the copy (about

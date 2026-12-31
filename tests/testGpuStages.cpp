@@ -727,16 +727,18 @@ int main(int argc, char **argv)
     /* ---------------------------------------------------- modalFilter */
     /* The difference equation written out: gain and leak, then an order 3 filter loaded in
      * closed loop, open, closed again; the DM command (command = c2m^T . modes here, c2m
-     * orthogonal) beyond the limit on some frames, the limited one then remembered. */
-    for (int windup = 0; windup < 2; windup++) {
+     * orthogonal) beyond the limit on some frames, the limited one then remembered; last, the truncation. */
+    for (int windup = 0; windup < 3; windup++) {
         const int n = 97, M = 3;
-        auto name = [&](const char *what) { return std::string(windup ? "w" : "f") + what; };
+        auto name = [&](const char *what) { return std::string(1, "fwt"[windup]) + what; };
         IMAGE *in = mk(name("In").c_str(), n, 1, _DATATYPE_FLOAT), *out = mk(name("Out").c_str(), n, 1, _DATATYPE_FLOAT);
         IMAGE *loop = mk(name("Loop").c_str(), 1, 1, _DATATYPE_UINT32), *adv = mk(name("Adv").c_str(), 1, 1, _DATATYPE_UINT32);
         IMAGE *gain = mk(name("Gain").c_str(), n, 1, _DATATYPE_FLOAT), *leak = mk(name("Leak").c_str(), n, 1, _DATATYPE_FLOAT);
         IMAGE *off = mk(name("Off").c_str(), n, 1, _DATATYPE_FLOAT), *cmd = mk(name("Cmd").c_str(), n, 1, _DATATYPE_FLOAT);
         IMAGE *A = mk(name("A").c_str(), M + 1, n, _DATATYPE_DOUBLE), *B = mk(name("B").c_str(), M + 1, n, _DATATYPE_DOUBLE);
-        IMAGE *c2m = mk(name("C2m").c_str(), n, n, _DATATYPE_FLOAT);
+        IMAGE *c2m = mk(name("C2m").c_str(), n, n, _DATATYPE_FLOAT), *m2c = mk(name("M2c").c_str(), n, n, _DATATYPE_FLOAT);
+        IMAGE *cut = mk(name("Cut").c_str(), 1, 1, _DATATYPE_UINT32);
+        cut->array.UI32[0] = 1;
         for (int j = 0; j < n; j++) {
             gain->array.F[j] = uni(0.1f, 0.6f);
             leak->array.F[j] = uni(0.9f, 1.f);
@@ -746,14 +748,14 @@ int main(int argc, char **argv)
                 B->array.D[j * (M + 1) + r] = uni(-0.5f, 0.5f);
             }
             for (int i = 0; i < n; i++)                          /* a permutation */
-                c2m->array.F[j * n + i] = i == (j + 5) % n;
+                m2c->array.F[i * n + j] = c2m->array.F[j * n + i] = i == (j + 5) % n;
         }
         const float limit = 0.3f;
         daoGpuStage *s = daoGpuModalFilterCreate(port(in), loop, gain, leak, A, B, adv, off, windup ? cmd : nullptr,
-                                                 windup ? c2m : nullptr, limit, port(out));
+                                                 windup ? c2m : nullptr, limit, m2c, windup == 2 ? cut : nullptr, port(out));
         std::vector<std::vector<double>> u, y;                   /* newest last, since the loop closed */
         std::vector<float> expect(100 * n), got(100 * n);
-        long limited = 0;
+        long limited = 0, cuts = 0, partial = 0;
         for (int step = 0; step < 100 && s; step++) {
             loop->array.UI32[0] = step >= 5 && (step < 60 || step >= 65);
             if (step == 40) {
@@ -787,18 +789,41 @@ int main(int argc, char **argv)
                     un[j] = std::fmin(std::fmax(un[j], -(double) limit), (double) limit);
                 }
             }
+            int keep = n;
+            auto peak = [&](int modes) {                         /* of the command of the first modes */
+                float p = 0;
+                for (int j = 0; j < modes; j++)
+                    p = fmaxf(p, fabsf(out->array.F[j]));
+                return p;
+            };
+            if (windup == 2 && peak(n) > limit)
+                for (keep = n; keep > 0 && peak(keep) >= 0.9 * limit;)
+                    keep = keep > 25 ? keep - 25 : 0;
             daoGpuStagePost(s, st);
             if (loop->array.UI32[0]) {
                 u.push_back(un);
                 y.push_back(yn);
+                for (int j = keep; j < n; j++)
+                    for (size_t k = 0; k < u.size(); k++) {
+                        u[k][j] = 0;
+                        y[k][j] = off->array.F[j];
+                    }
+                cuts = (u.size() == 1 ? 0 : cuts) + (keep < n);
+                partial += keep < n && keep > 0;
+                if (windup == 2 && ((long) cut->md[0].cnt1 != cuts || (keep < n && (int) cut->md[0].cnt2 != keep))) {
+                    printf("modalFilter: %ld truncations to %ld modes, expected %ld to %d\n", (long) cut->md[0].cnt1,
+                           (long) cut->md[0].cnt2, cuts, keep);
+                    failures++;
+                }
             } else {
                 u.clear();
                 y.clear();
             }
         }
-        check(windup ? "modalFilter, limited DM command remembered" : "modalFilter, gain/leak then order 3",
+        check(windup == 2 ? "modalFilter, last modes forgotten beyond the limit"
+              : windup ? "modalFilter, limited DM command remembered" : "modalFilter, gain/leak then order 3",
               got.data(), expect.data(), 100 * n, 1e-5);
-        if (windup && !limited) {
+        if ((windup && !limited) || (windup == 2 && !partial)) {
             printf("modalFilter: the limit was never reached\n");
             failures++;
         }

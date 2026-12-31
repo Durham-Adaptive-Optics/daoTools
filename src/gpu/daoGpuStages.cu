@@ -1005,15 +1005,21 @@ extern "C" daoGpuStage *daoGpuLeakyIntegratorCreate(daoGpuPort *in, IMAGE *loop,
  *   advanced == 1:  the coefficients of A and B, read when `advanced` is written
  * Loop open: u = 0, published every frame, and the past is forgotten.
  * Where the DM command passes +-limit, the past keeps what the DM received (anti-windup):
- * u -= C2M . (command - clipped command). */
+ * u -= C2M . (command - clipped command).
+ * truncate == 1: on such a frame, the last modes are also forgotten, TRUNCATE_STEP by TRUNCATE_STEP
+ * until the command without them peaks below TRUNCATE_PEAK * limit (never: all kept), as
+ * daoChaosController does. cnt1 of truncate: how many times since the loop closed, cnt2: modes kept. */
 #define FILTER_MAX 3
+#define TRUNCATE_STEP 25
+#define TRUNCATE_PEAK 0.9
 
 struct FilterStage {
     daoGpuStage base;
-    IMAGE *loop, *gain, *leak, *ctrlA, *ctrlB, *advanced, *offset, *command, *c2m;
+    IMAGE *loop, *gain, *leak, *ctrlA, *ctrlB, *advanced, *offset, *command, *c2m, *m2c, *truncate;
     double limit;
     int n, order, on, past;                          /* past: frames since the loop closed, <= order */
-    uint64_t c0advanced;
+    uint64_t c0advanced, c0m2c;
+    float *modes, *rest;                             /* M2C, mode after mode (n x nAct); the command without some */
     double *a, *b;                                   /* n x (order + 1), copies of A and B */
     double *u, *y;                                   /* n x order: the last frames, newest first */
     double *c, *g;
@@ -1064,6 +1070,43 @@ static int filterPrepare(FilterStage *f)
     return cudaMemcpy(f->dCg, f->hCgy, 2 * f->n * sizeof(float), cudaMemcpyHostToDevice) == cudaSuccess;
 }
 
+/* The M2C, mode after mode: the products below then run on contiguous values */
+static void filterReadModes(FilterStage *f)
+{
+    if (!f->truncate || f->c0m2c == cnt0(f->m2c))
+        return;
+    f->c0m2c = cnt0(f->m2c);
+    const long nAct = f->command->md[0].nelement, w = f->m2c->md[0].size[1];
+    for (long i = 0; i < nAct; i++)
+        for (int j = 0; j < f->n; j++)
+            f->modes[j * nAct + i] = f->m2c->array.F[i * w + j];
+}
+
+/* The number of modes to keep on a limited frame, from the command and the u it was made with */
+static int filterKeep(FilterStage *f)
+{
+    const long nAct = f->command->md[0].nelement;
+    int keep = f->n;
+    while (keep > 0 && f->u[(keep - 1) * f->order] == 0)     /* slots without a mode */
+        keep--;
+    memcpy(f->rest, f->command->array.F, nAct * sizeof(float));
+    while (keep > 0) {
+        const int from = keep > TRUNCATE_STEP ? keep - TRUNCATE_STEP : 0;
+        for (int j = from; j < keep; j++) {
+            const float u = (float) f->u[j * f->order], *mode = f->modes + j * nAct;
+            for (long i = 0; i < nAct; i++)
+                f->rest[i] -= mode[i] * u;
+        }
+        keep = from;
+        float peak = 0;
+        for (long i = 0; i < nAct; i++)
+            peak = fmaxf(peak, fabsf(f->rest[i]));
+        if (peak < TRUNCATE_PEAK * f->limit)
+            return keep;
+    }
+    return f->n;
+}
+
 /* The frame's command and input become the past */
 static int filterPost(daoGpuStage *s, cudaStream_t st)
 {
@@ -1073,6 +1116,7 @@ static int filterPost(daoGpuStage *s, cudaStream_t st)
     if (cudaMemcpyAsync(y, s->in->d, n * sizeof(float), cudaMemcpyDefault, st) != cudaSuccess
         || cudaStreamSynchronize(st) != cudaSuccess)
         return 0;
+    filterReadModes(f);
     if (!f->closed) {
         f->past = 0;
         return filterPrepare(f);
@@ -1084,13 +1128,30 @@ static int filterPost(daoGpuStage *s, cudaStream_t st)
         f->u[j * M] = isfinite(uj) ? uj : 0;
         f->y[j * M] = yj;
     }
+    if (f->truncate && f->past == 0)
+        f->truncate->md[0].cnt1 = 0;
     if (f->past < M)
         f->past++;
     const long nAct = f->command ? f->command->md[0].nelement : 0;
+    int keep = n;
+    if (f->truncate && scalarValue(f->truncate) == 1)
+        for (long i = 0; i < nAct; i++)
+            if (fabsf(f->command->array.F[i]) > f->limit) {
+                keep = filterKeep(f);                /* before u is corrected below */
+                break;
+            }
     for (long i = 0; i < nAct; i++) {                /* usually none is beyond the limit */
         const double v = f->command->array.F[i], excess = v - fmin(fmax(v, -f->limit), f->limit);
         for (int j = 0; j < n && excess != 0 && isfinite(excess); j++)
             f->u[j * M] -= f->c2m->array.F[j * nAct + i] * excess;
+    }
+    if (keep < n) {
+        for (int k = keep * M; k < n * M; k++) {
+            f->u[k] = 0;
+            f->y[k] = f->offset ? f->offset->array.F[k / M] : 0;
+        }
+        f->truncate->md[0].cnt1++;
+        f->truncate->md[0].cnt2 = keep;
     }
     return filterPrepare(f);
 }
@@ -1119,13 +1180,15 @@ static void filterDestroy(daoGpuStage *b)
     cudaFree(f->dClosed);
     cudaFreeHost(f->hCgy);
     cudaFree(f->dCg);
+    free(f->modes);
     free(f->a);                                      /* one block for all the double arrays */
     free(f);
 }
 
 extern "C" daoGpuStage *daoGpuModalFilterCreate(daoGpuPort *in, IMAGE *loop, IMAGE *gain, IMAGE *leak,
                                                 IMAGE *ctrlA, IMAGE *ctrlB, IMAGE *advanced, IMAGE *offset,
-                                                IMAGE *command, IMAGE *c2m, float limit, daoGpuPort *out)
+                                                IMAGE *command, IMAGE *c2m, float limit, IMAGE *m2c, IMAGE *truncate,
+                                                daoGpuPort *out)
 {
     const long n = nelem(in), taps = ctrlA->md[0].size[0], M = taps - 1;
     auto isCoeff = [&](const IMAGE *im) {
@@ -1148,6 +1211,11 @@ extern "C" daoGpuStage *daoGpuModalFilterCreate(daoGpuPort *in, IMAGE *loop, IMA
                  (long) command->md[0].nelement);
         return NULL;
     }
+    if (truncate && (!command || !m2c || !isFloat(m2c) || m2c->md[0].size[0] != command->md[0].nelement
+                     || (long) m2c->md[0].size[1] < n)) {
+        daoError("modalFilter: %s needs the command and a float m2c of its values x %ld modes\n", truncate->name, n);
+        return NULL;
+    }
     FilterStage *f = (FilterStage *) calloc(1, sizeof *f);
     f->base.name = "modalFilter";
     f->base.in = in;
@@ -1167,6 +1235,8 @@ extern "C" daoGpuStage *daoGpuModalFilterCreate(daoGpuPort *in, IMAGE *loop, IMA
     f->command = command;
     f->c2m = c2m;
     f->limit = limit;
+    f->m2c = m2c;
+    f->truncate = truncate;
     f->n = (int) n;
     f->order = (int) M;
     f->c0advanced = ~cnt0(advanced);                 /* read at once */
@@ -1176,6 +1246,13 @@ extern "C" daoGpuStage *daoGpuModalFilterCreate(daoGpuPort *in, IMAGE *loop, IMA
     f->y = f->u + n * M;
     f->c = f->y + n * M;
     f->g = f->c + n;
+    if (truncate) {
+        const long nAct = command->md[0].nelement;
+        f->modes = (float *) malloc((n + 1) * nAct * sizeof(float));
+        f->rest = f->modes + n * nAct;
+        f->c0m2c = ~cnt0(m2c);
+        filterReadModes(f);
+    }
     f->closed = -1;                                  /* copied at the first update */
     if (cudaMalloc(&f->dClosed, sizeof(int)) != cudaSuccess
         || cudaHostAlloc((void **) &f->hCgy, 3 * n * sizeof(float), cudaHostAllocDefault) != cudaSuccess
