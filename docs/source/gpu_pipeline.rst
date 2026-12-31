@@ -158,7 +158,9 @@ parameters.
        (order + 1 coefficients per value), ``advanced`` (0: gain and leak, 1: ``ctrlA`` and
        ``ctrlB``, read when ``advanced`` is written), optional ``offset``, ``command`` and
        ``c2m`` (total DM command and command-to-modes matrix: beyond +- ``limit``, default 1,
-       the filter remembers the limited command; not with one process per stage)
+       the filter remembers the limited command; not with one process per stage), ``truncate``
+       and ``m2c`` (a switch; 1: beyond the limit the last modes are also forgotten, 25 by 25,
+       until the command without them peaks below 0.9 ``limit``)
    * - ``combine`` (host, last)
      - ``daoShmCombiner``
      - ``out``, ``channels`` (a list), or ``nb`` (``<out>00`` .. ``<out>NN``, as
