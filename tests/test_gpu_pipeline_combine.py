@@ -6,7 +6,8 @@ A pipeline slice (GPU, host SHMs) -> combine (nb: 3): the slice writes dmCmd00, 
 test writes dmCmd01 and dmCmd02 (other processes in a real loop). Each frame dmCmd must
 be dmCmd00 + dmCmd01 + dmCmd02 (daoShmCombine's sum, in channel order: bit for bit),
 with dmCmd00's cnt2, including after the other channels change. A stage before it writes
-another output, which must be complete with the same cnt2. Then again with first: true.
+another output, which must be complete with the same cnt2. Then again with first: true, and
+with clip: dmCmd limited, the sum itself in another SHM.
 
     python3 tests/test_gpu_pipeline_combine.py        (after waf build; exit code = failures)
 """
@@ -29,7 +30,7 @@ D = "/dev/shm/daoGpuCombineTest"
 N = 97
 
 
-def main(first):
+def main(first, clip=None):
     os.makedirs(D, exist_ok=True)
     P = lambda n: f"{D}/{n}.im.shm"
     rng = np.random.default_rng(0)
@@ -37,6 +38,7 @@ def main(first):
     ch = [daoShm.shm(P(f"gcDmCmd{k:02d}"), (0.1 * rng.standard_normal((N, 1))).astype(np.float32))
           for k in range(3)]
     out = daoShm.shm(P("gcDmCmd"), np.zeros((N, 1), np.float32))
+    total = daoShm.shm(P("gcSum"), np.zeros((N, 1), np.float32))
     mid = daoShm.shm(P("gcMid"), np.zeros((2 * N - 5, 1), np.float32))
     with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
         f.write(f"""device: 0
@@ -44,7 +46,7 @@ trigger: {{shm: {P('gcIn')}}}
 stages:
   - slice: {{in: {P('gcIn')}, out: {P('gcMid')}, offset: 5}}
   - slice: {{in: {P('gcMid')}, out: {P('gcDmCmd00')}, offset: 5}}
-  - combine: {{out: {P('gcDmCmd')}, nb: 3, first: {str(first).lower()}}}
+  - combine: {{out: {P('gcDmCmd')}, nb: 3, first: {str(first).lower()}{f", clip: {clip}, sum: " + P("gcSum") if clip else ""}}}
 """)
         cfg = f.name
     env = dict(os.environ, LD_LIBRARY_PATH=os.path.join(BUILD, "src") + ":" + os.environ.get("LD_LIBRARY_PATH", ""))
@@ -71,6 +73,11 @@ stages:
                 continue
             expect = (x[10:10 + N] + ch[1].get_data()) + ch[2].get_data()
             got = out.get_data()
+            if clip:
+                if not np.array_equal(total.get_data(), expect) or total.image.md[0].cnt2 != 100 * step + i:
+                    print(f"step {step} frame {i}: wrong sum, cnt2 {total.image.md[0].cnt2}")
+                    failures += 1
+                expect = np.clip(expect, -clip, clip)
             if not np.array_equal(got, expect):
                 print(f"step {step} frame {i}: max error {np.abs(got - expect).max():.3g}")
                 failures += 1
@@ -82,7 +89,7 @@ stages:
             if mid.image.md[0].cnt2 != 100 * step + i or not np.array_equal(mid.get_data(), x[5:]):
                 print(f"step {step} frame {i}: wrong intermediate output, cnt2 {mid.image.md[0].cnt2}")
                 failures += 1
-        print(f"first: {first}, step {step} (other channels {'changed' if step else 'initial'}): "
+        print(f"first: {first}, clip: {clip}, step {step} (other channels {'changed' if step else 'initial'}): "
               f"{'PASS' if failures == before else 'FAIL'}")
     p.send_signal(signal.SIGINT)
     try:
@@ -106,4 +113,4 @@ stages:
 
 
 if __name__ == "__main__":
-    sys.exit(main(False) + main(True))
+    sys.exit(main(False) + main(True) + main(True, clip=0.5))

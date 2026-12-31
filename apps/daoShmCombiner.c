@@ -54,6 +54,9 @@ double tlastupdatedouble;
 
 IMAGE *shm;
 char shmName[DAO_SHM_NAME_LEN];
+IMAGE *shmSum;                      // -c: the sum before it is clipped
+char shmSumName[DAO_SHM_NAME_LEN];
+float clipping = 0;                 // -c: 0 = no clip
 int nbShm;
 int masterChannel=-1;
 // Max 16 different SHM to combine
@@ -90,10 +93,12 @@ static void ShowHelp(void)
     printf("   -h               display this message and exit\n");
     printf("   -d <level>       log level: 0 warnings and errors (default), 1 info, 2 debug, 3 trace\n");
     printf("   -m <channel>     only this input triggers a combination (default -1: any)\n");
+    printf("   -c <clip> <sum SHM>  clip the output to +-<clip>; the sum itself goes to <sum SHM>\n");
+    printf("                    (float SHMs, needs -m)\n");
     printf("   -S <out SHM> <nb>  the output SHM and its number of inputs (1 to 16)\n");
     printf("   -L               start the real-time loop (after the other options)\n");
     printf("   usage:\n");
-    printf("   [-m <channel>] -S <out SHM> <nb> -L\n");
+    printf("   [-m <channel>] [-c <clip> <sum SHM>] -S <out SHM> <nb> -L\n");
     printf("\n");
 }
 /*--------------------------------------------------------------------------*/
@@ -119,7 +124,8 @@ void * shmNRealTimeLoop(void *thread_data)
             {
                 shm[0].md[0].cnt2 = shmIn[masterChannel][0].md[0].cnt2;
             }
-            if (daoShmCombine(shmIn, shm, nbShm, nbVal) == DAO_ERROR)
+            if ((shmSum ? daoToolsShmCombineClip(shmIn, shmSum, shm, nbShm, nbVal, clipping)
+                        : daoShmCombine(shmIn, shm, nbShm, nbVal)) == DAO_ERROR)
             {
                 daoError("Combiner failed for thread %d\n", args->shmId);
             }
@@ -161,6 +167,22 @@ static int prepRealTime()
     }
     shm = (IMAGE*) malloc(sizeof(IMAGE));
     daoToolsShmOpen(shmName, &shm[0]);
+    if (shmSumName[0])
+    {
+        if (!(clipping > 0) || masterChannel == -1)      // -m: one thread writes the sum
+        {
+            daoError("-c: a clip above 0, and -m <channel>\n");
+            exit(2);
+        }
+        shmSum = (IMAGE*) malloc(sizeof(IMAGE));
+        daoToolsShmOpen(shmSumName, &shmSum[0]);
+        if (shmSum[0].md[0].atype != _DATATYPE_FLOAT || shm[0].md[0].atype != _DATATYPE_FLOAT
+            || shmSum[0].md[0].nelement < shm[0].md[0].nelement)
+        {
+            daoError("-c: %s and %s must be float, of the same size\n", shmSumName, shmName);
+            exit(2);
+        }
+    }
     daoInfo("%s shm created", shmName);
     
     // create shm (/tmp/<shmName><nameId>.im.shm)
@@ -230,6 +252,10 @@ static int prepRealTime()
 
     printf("\n");
     daoToolsShmRelease(&shm);
+    if (shmSum)
+    {
+        daoToolsShmRelease(&shmSum);
+    }
     for (k = 0; k < nbShm; k++)
     {
         daoToolsShmRelease(&shmIn[k]);
@@ -276,6 +302,10 @@ static void DecodeArgs(int argc, char **argv)
                 break;
             case 'm':
                 masterChannel = daoToolsArgInt(&argc, &argv, str);
+                break;
+            case 'c':
+                clipping = daoToolsArgDouble(&argc, &argv, str);
+                daoToolsArgNameNext(&argc, &argv, str, shmSumName, sizeof shmSumName);
                 break;
             case 'S':
                 daoToolsArgNameNext(&argc, &argv, str, shmName, sizeof shmName);

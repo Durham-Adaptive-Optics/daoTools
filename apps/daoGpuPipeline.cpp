@@ -76,6 +76,8 @@
  *       first: true (default false), when the last stage writes one of the channels: only
  *       what the command needs is done before it. The other outputs are copied to the host
  *       and published after it, the last stage's included, in the order of the stages.
+ *       clip: c, sum: <SHM> (float): out is within +-c, the sum itself goes to the SHM sum: what
+ *       modalFilter's command must be, its anti-windup needs what is beyond the limit.
  *
  * Stage types from other libraries (see daoGpuStages.h, daoGpuRegisterStage):
  *   plugins: [/path/to/libmyStages.so]    # each exports daoGpuPluginRegister()
@@ -101,6 +103,7 @@
 #include <signal.h>
 #include <string.h>
 #include <time.h>
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <set>
@@ -155,6 +158,8 @@ static int spinWait(IMAGE *shm, uint64_t *last, double seconds)
  * channels (daoShmCombine), host SHMs, after the frame's outputs are published. */
 struct HostCombine {
     IMAGE *out = nullptr, *in = nullptr;                      // in: the channel it follows (cnt2)
+    IMAGE *sum = nullptr;                                     // clip: the sum before it, else null
+    float clip = 0;
     std::vector<IMAGE *> chans;
     long n = 0;
     int producer = -1;                                        // the stage writing in, or -1
@@ -316,8 +321,19 @@ static HostCombine makeCombine(Pipeline &p, const YAML::Node &a)
         c.chans.push_back(im);
     }
     c.n = (long) c.out->md[0].size[0] * c.out->md[0].size[1];   // as daoShmCombiner
+    if (!a["clip"] != !a["sum"])
+        throw std::runtime_error("combine: clip and sum go together");
+    if (a["clip"]) {
+        c.clip = num<float>(a, "clip", "combine");
+        c.sum = p.shm(need(a, "sum", "combine"));
+        if (!(c.clip > 0) || c.out->md[0].atype != _DATATYPE_FLOAT || c.sum == c.out
+            || std::count(c.chans.begin(), c.chans.end(), c.sum))
+            throw std::runtime_error("combine: clip above 0, float SHMs, and a sum of its own");
+    }
     std::vector<IMAGE *> all = c.chans;
     all.push_back(c.out);
+    if (c.sum)
+        all.push_back(c.sum);
     for (IMAGE *im : all) {
         if (daoShmIsGpu(im))
             throw std::runtime_error(std::string("combine: ") + im->name
@@ -676,7 +692,8 @@ static void combine(Pipeline &p)
         if (c.producer >= 0 && !p.pub[c.producer])       // its channel's stage is silent
             continue;
         c.out->md[0].cnt2 = p.commandFirst ? outputCnt2(p, c.producer) : c.in->md[0].cnt2;
-        if (daoShmCombine(c.chans.data(), c.out, (int) c.chans.size(), (int) c.n) == DAO_ERROR)
+        if ((c.sum ? daoToolsShmCombineClip(c.chans.data(), c.sum, c.out, (int) c.chans.size(), (int) c.n, c.clip)
+                   : daoShmCombine(c.chans.data(), c.out, (int) c.chans.size(), (int) c.n)) == DAO_ERROR)
             daoError("combine: %s failed\n", c.out->name);
     }
 }
