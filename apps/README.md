@@ -110,7 +110,7 @@ correlation centroiders).
 | Tool | Inputs | Outputs | Notes |
 |---|---|---|---|
 | `daoShmAdd` | `in1`, `in2` | `out` | Element-wise `out = in1 + in2`. `-S <out> <in1> <in2>`; `-m <1\|2>` finalizes only on that input's update instead of on either. |
-| `daoShmCombiner` | `<name>00 .. <name>(N-1)` | `<name>` | Sums N channels into the base-named SHM. `-m <masterChannel#> -S <name> <nbShm>` |
+| `daoShmCombiner` | `<name>00 .. <name>(N-1)` | `<name>` | Sums N channels into the base-named SHM. `-m <masterChannel#> [-c <clip> <sum>] -S <name> <nbShm>`; `-c`: clipped, the unclipped sum in `<sum>` |
 | `daoDmCombiner` | `<name>00 .. <name>(N-1)` | `<name>` | Same, DM-command specific: optional piston removal and clipping. `-m <masterChannel#> -p -c <clip> -S <name> <nbShm>` |
 | `daoShmConcatenate` | `in1`, `in2` | `out` | Concatenates two arrays along the first axis into `out`. `-S <out> <in1> <in2>`; same `-m` semantics as `daoShmAdd`. |
 | `daoShmConcatenateFine` | `SHM1 .. SHMn` | `out` | N-way concatenation with an explicit count. `-n <nbShm> -O <out> -S <SHM1>..<SHMn>` |

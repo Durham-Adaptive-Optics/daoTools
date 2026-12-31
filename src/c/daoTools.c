@@ -266,6 +266,24 @@ double daoToolsArgDouble(int* argc, char*** argv, const char* opt)
     return x;
 }
 
+int_fast8_t daoToolsShmCombineClip(IMAGE **channels, IMAGE *sum, IMAGE *out, int nbChannel, int nbVal, float clip)
+{
+    float clipped[nbVal];
+
+    if (sum->md[0].atype != _DATATYPE_FLOAT || out->md[0].atype != _DATATYPE_FLOAT)
+    {
+        daoError("%s, %s: float SHMs expected\n", sum->name, out->name);
+        return DAO_ERROR;
+    }
+    sum->md[0].cnt2 = out->md[0].cnt2;
+    if (daoShmCombine(channels, sum, nbChannel, nbVal) == DAO_ERROR)
+        return DAO_ERROR;
+    const float *v = sum->array.F + sum->md[0].nelement * (uint64_t) sum->md[0].fifo_last_written;
+    for (int i = 0; i < nbVal; i++)
+        clipped[i] = v[i] > clip ? clip : v[i] < -clip ? -clip : v[i];
+    return daoShmSetData(out, clipped, nbVal);
+}
+
 void daoToolsArgNameNext(int* argc, char*** argv, const char* opt, char* dst, size_t size)
 {
     daoToolsArgName(dst, size, daoToolsArgValue(argc, argv, opt));

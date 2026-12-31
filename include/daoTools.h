@@ -89,6 +89,10 @@ int daoToolsHelpRequested(int argc, char **argv);
 const char *daoToolsArgValue(int *argc, char ***argv, const char *opt);          /**< the next argument  */
 long daoToolsArgInt(int *argc, char ***argv, const char *opt);            /**< a whole number     */
 double daoToolsArgDouble(int *argc, char ***argv, const char *opt);         /**< a number           */
+
+/** daoShmCombine, then clipped: sum = the sum of the channels, out = sum within +-clip (NaN kept).
+ *  sum and out: float host SHMs of nbVal values; sum gets the frame number (cnt2) of out and is published first. */
+int_fast8_t daoToolsShmCombineClip(IMAGE **channels, IMAGE *sum, IMAGE *out, int nbChannel, int nbVal, float clip);
 void daoToolsArgNameNext(int *argc, char ***argv, const char *opt,
     char *dst, size_t size);                        /**< an SHM name        */
 
